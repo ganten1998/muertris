@@ -271,16 +271,17 @@ pub fn draw_static(host: &mut dyn Host, s: &Scene, title: &str) {
         host.fill_rect(0, 0, l.body.0, l.body.1, p.paper);
     }
     let hd = l.header;
-    let m = l.pause.x - (l.body.0 - l.pause.right());
+    let m = l.body.0 - l.pause.right();
     let px = (hd.h / 2 / 12).max(2);
     let mark = 12 * px;
     ornaments::calavera(host, m.max(0), (hd.h - mark) / 2, px, p.ink);
     let tx = m.max(0) + mark + px * 3;
     let tw = host.kit_text(tx, 0, l.pause.x - tx, hd.h, title, role::TITLE, s.tone(flags::LEFT));
     let _ = tw;
-    // (a papel picado rule under the header, between the margins)
-    let rule_x = m.max(0);
-    ornaments::papel_picado(host, rule_x, hd.bottom() - 8 * px.min(3), l.body.0 - 2 * rule_x, px.min(3), p.ink);
+    // (a papel picado rule under the header, as wide as the well: across the whole body it would cost a few
+    // hundred commands a pass in landscape)
+    let fpx = px.min(4);
+    ornaments::papel_picado(host, l.well.x, hd.bottom() - 8 * fpx, l.well.w, fpx, p.ink);
     // The pause mark: two bars in a square.
     let r = l.pause;
     host.outline_rect(r.x, r.y, r.w, r.h, 3, p.ink);

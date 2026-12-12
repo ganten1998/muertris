@@ -701,6 +701,18 @@ fn the_worst_play_pass_is_within_budget_everywhere() {
                         other => panic!("play drew {other:?}"),
                     }
                 }
+                // (nothing but the pause mark itself is drawn on the pause mark)
+                let pm = run.layout.unwrap().pause;
+                for c in &host.commands {
+                    let r = match c {
+                        Cmd::FillRect { x, y, w, h, .. } | Cmd::OutlineRect { x, y, w, h, .. } => (*x, *y, *w, *h),
+                        Cmd::KitText { x, y, w, h, .. } => (*x, *y, *w, *h),
+                        _ => continue,
+                    };
+                    let r = crate::render::layout::Rect::new(r.0, r.1, r.2, r.3);
+                    // (the paper under everything holds it whole)
+                    assert!(pm.holds(&r) || r.holds(&pm) || !pm.overlaps(&r), "{w}x{h}: {c:?} over the pause mark");
+                }
                 if host.fuel > worst.1 {
                     worst = (n, host.fuel);
                 }
