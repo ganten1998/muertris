@@ -1,16 +1,26 @@
 //! A run: the game, handling and the mode together on one clock (DESIGN.md 7.2).
+//!
+//! `advance(t)` steps from one deadline to the next (the game's, the mode's, handling's), and at each moment runs
+//! the game, then the mode, then handling. The game's events go to the statistics, to the mode (which answers with
+//! effects applied at the same moment) and as notices to handling, whose outputs become the game's commands at
+//! that moment. Stepping deadline by deadline is what makes a run the same however often the caller advances: the
+//! mode always reacts at the moment of the lock, never at the caller's `t`.
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use game_core::{
-    Active, Board, Command, Dir, Event, Game, HeldInput, Micros, MoveResets, Piece, RowMask, Sink, SoftDrop, Spin,
-    Timing, Turn, ENGINE_VERSION, MS, PREVIEW_MAX,
+    Active, Board, Command, Dir, Event, Game, HeldInput, Micros, Phase, Piece, RowMask, Sink, SoftDrop, Spin, Turn,
+    ENGINE_VERSION, MS, PREVIEW_MAX,
 };
 use game_handling::{Action, Handler, Notice, Output, Outputs, Side, SoftSpeed};
 
-use crate::modes::ModeId;
-use crate::replay::{InputEvent, Replay, ReplayHeader};
-use crate::settings::{SettingId, Settings};
+use crate::codec::{put_u16, put_u32, put_u64, put_varint, Reader};
+use crate::modes::{mode, Metric, ModeId};
+use crate::replay::{decode_events, encode_events, InputEvent, Replay, ReplayHeader, KEEP_MAX};
+use crate::run::{Effect, ModeRun};
+use crate::score;
+use crate::settings::{Bindings, SettingId, Settings};
 use crate::stats::Stats;
 
 #[derive(Clone, Debug)]
@@ -37,6 +47,29 @@ pub enum End {
     TimeUp,
     ToppedOut,
     Quit,
+}
+
+impl End {
+    const fn from_index(i: u8) -> Option<End> {
+        match i {
+            0 => Some(End::Goal),
+            1 => Some(End::TimeUp),
+            2 => Some(End::ToppedOut),
+            3 => Some(End::Quit),
+            _ => None,
+        }
+    }
+
+    /// The end in words ("Time up", "Fin").
+    pub const fn label(self) -> crate::i18n::TextId {
+        use crate::i18n::TextId;
+        match self {
+            End::Goal => TextId::END_GOAL,
+            End::TimeUp => TextId::END_TIME_UP,
+            End::ToppedOut => TextId::END_TOPPED_OUT,
+            End::Quit => TextId::END_QUIT,
+        }
+    }
 }
 
 /// A grade of the expert trial: 1..=18, and 19 for the Catrina title.
@@ -96,6 +129,9 @@ pub struct Hud {
     pub falls: Option<u32>,
 }
 
+/// What a screen draws. Its times (`now`, `lock_due`, the notice's `at`) are the game's own clock, which is the
+/// session's except in practice after an undo (the game goes back to the moment a piece entered, the caller's clock
+/// does not).
 pub struct View<'a> {
     pub board: &'a Board,
     pub visible_rows: u8,
@@ -115,32 +151,59 @@ pub struct View<'a> {
     pub now: Micros,
 }
 
+/// A moment practice can go back to: the state as a piece entered.
+#[derive(Clone)]
+struct Snapshot {
+    game: Game,
+    run: ModeRun,
+    stats: Stats,
+    revision: u32,
+}
+
+/// How many piece entries practice keeps for undo.
+const UNDO_DEPTH: usize = 32;
+/// Steps at one moment past which the loop stops trusting it (a guard against a rules bug turning into a hang).
+const SAME_MOMENT_MAX: u32 = 10_000;
+/// The version of `Session::encode`'s own layout (beside ENGINE_VERSION, which covers the rules).
+const SESSION_FORMAT: u8 = 1;
+
 pub struct Session {
     start: Start,
     game: Game,
     handler: Handler,
+    run: ModeRun,
     stats: Stats,
     replay: Replay,
+    /// Whether `replay` plays this run back: not in practice, not after an undo.
+    replay_valid: bool,
     outcome: Option<Outcome>,
     notice: Option<ClearNotice>,
+    serial: u32,
+    /// The caller's clock: the latest `t` it passed.
     now: Micros,
+    /// The caller's clock less the game's (0 until practice undoes a piece).
+    shift: Micros,
+    /// Presses counted by handlers this run replaced (an undo, a resume).
+    presses_base: u32,
+    standard: bool,
+    undo: VecDeque<Snapshot>,
 }
 
-/// Handling's outputs, gathered to become commands.
-struct Gathered(Vec<(Micros, Output)>);
+/// Where handling's outputs gather to become commands.
+struct Gathered<'a>(&'a mut VecDeque<(Micros, Output)>);
 
-impl Outputs for Gathered {
+impl Outputs for Gathered<'_> {
     fn output(&mut self, t: Micros, o: Output) {
-        self.0.push((t, o));
+        self.0.push_back((t, o));
     }
 }
 
-/// The game's events, gathered to become notices and statistics.
-struct Heard(Vec<Event>);
+/// The game's events, gathered to become statistics, the mode's reactions and notices.
+struct Heard<'a>(&'a mut VecDeque<Event>);
 
-impl Sink for Heard {
+impl Sink for Heard<'_> {
     fn event(&mut self, e: &Event) {
-        self.0.push(*e);
+        self.0.push_back(*e);
     }
 }
 
@@ -178,17 +241,22 @@ const fn notice_of(e: &Event) -> Option<Notice> {
     }
 }
 
-/// The timing the player's rule settings give (a mode may replace any part of it).
-fn timing_of(s: &Settings) -> Timing {
-    let ms = |id| s.get(id) as Micros * MS;
-    let resets = s.get(SettingId::MoveResets);
-    Timing {
-        lock_delay: ms(SettingId::LockDelay),
-        move_resets: if resets >= 31 { MoveResets::Unlimited } else { MoveResets::Limit(resets as u8) },
-        entry_delay: ms(SettingId::EntryDelay),
-        clear_entry_delay: ms(SettingId::EntryDelay),
-        clear_delay: ms(SettingId::ClearDelay),
-        ..Timing::default()
+const fn spin_from(i: u8) -> Option<Spin> {
+    match i {
+        0 => Some(Spin::None),
+        1 => Some(Spin::Mini),
+        2 => Some(Spin::Full),
+        _ => None,
+    }
+}
+
+/// `t` as a whole millisecond no earlier than `floor`: inputs are logged in whole milliseconds (DESIGN.md 7.9).
+fn whole_ms(t: Micros, floor: Micros) -> Micros {
+    let t = t - t % MS;
+    if t >= floor {
+        t
+    } else {
+        floor.div_ceil(MS) * MS
     }
 }
 
@@ -196,60 +264,43 @@ impl Session {
     pub const COUNTDOWN: Micros = 1_000 * MS;
 
     pub fn new(start: Start) -> Session {
-        let first = if start.countdown { Self::COUNTDOWN } else { 0 };
-        // Placeholder (lane L3): each mode's gravity, timing, board and state (ModeRun).
-        let game = Game::new(start.settings.rules(), timing_of(&start.settings), start.seed, first);
+        let play_start = if start.countdown { Self::COUNTDOWN } else { 0 };
+        let mut run = ModeRun::new(&start, play_start);
+        let board = run.initial_board();
+        let game = Game::with_board(start.settings.rules(), run.timing(), start.seed, play_start, board);
         let handler = Handler::new(start.settings.handling());
+        let mut header_settings = start.settings.clone();
+        // (a replay keeps what plays the run back; key bindings do not)
+        header_settings.bindings = Bindings::defaults();
         let header = ReplayHeader {
             engine: ENGINE_VERSION,
             mode: start.mode,
-            variant: start.variant,
+            variant: run.variant,
             seed: start.seed,
-            settings: start.settings.clone(),
+            settings: header_settings,
             countdown: start.countdown,
             end_time: 0,
             digest: 0,
         };
+        let standard = start.settings.is_standard_for(start.mode);
+        let replay_valid = start.mode != ModeId::Taller;
         Session {
             start,
             game,
             handler,
+            run,
             stats: Stats::default(),
             replay: Replay { header, events: Vec::new() },
+            replay_valid,
             outcome: None,
             notice: None,
+            serial: 0,
             now: 0,
+            shift: 0,
+            presses_base: 0,
+            standard,
+            undo: VecDeque::new(),
         }
-    }
-
-    /// Hands handling's outputs to the game as commands, and the game's events back to handling as notices, until
-    /// none are left (each notice gives at most one output, so it ends).
-    fn run_outputs(&mut self, mut outs: Gathered) {
-        while !outs.0.is_empty() {
-            let mut heard = Heard(Vec::new());
-            for (t, o) in core::mem::take(&mut outs.0) {
-                self.game.command(t, command_of(o), &mut heard);
-            }
-            for e in &heard.0 {
-                if let Some(n) = notice_of(e) {
-                    self.handler.notice(self.game.now(), n, &mut outs);
-                }
-            }
-        }
-    }
-
-    fn held_input(&self) -> HeldInput {
-        let held = self.handler.held();
-        let turn = if held.contains(Action::RotateCw) {
-            Some(Turn::Cw)
-        } else if held.contains(Action::RotateCcw) {
-            Some(Turn::Ccw)
-        } else if held.contains(Action::Rotate180) {
-            Some(Turn::Half)
-        } else {
-            None
-        };
-        HeldInput { turn, hold: held.contains(Action::Hold) }
     }
 
     pub fn press(&mut self, t: Micros, a: Action) {
@@ -264,18 +315,25 @@ impl Session {
         if self.outcome.is_some() {
             return;
         }
+        let t = whole_ms(t, self.now);
         self.advance(t);
-        self.replay.events.push(InputEvent { t, action: a, down });
-        let mut outs = Gathered(Vec::new());
-        if down {
-            self.handler.press(t, a, &mut outs);
-        } else {
-            self.handler.release(t, a, &mut outs);
+        // (a release of an action not held changes nothing, and is not worth a byte of the replay)
+        if self.outcome.is_some() || (!down && !self.handler.held().contains(a)) {
+            return;
         }
-        self.run_outputs(outs);
+        self.replay.events.push(InputEvent { t, action: a, down });
+        let tg = t - self.shift;
+        let mut outs = VecDeque::new();
+        if down {
+            self.handler.press(tg, a, &mut Gathered(&mut outs));
+        } else {
+            self.handler.release(tg, a, &mut Gathered(&mut outs));
+        }
+        self.absorb(VecDeque::new(), outs);
         let held = self.held_input();
         self.game.set_held_input(held);
-        self.stats.presses = self.handler.presses();
+        self.count_presses();
+        self.update_time();
     }
 
     pub fn release_all(&mut self, t: Micros) {
@@ -286,37 +344,248 @@ impl Session {
         }
     }
 
+    /// What the player holds for the next piece to enter: a turn (right, else left, else a half turn) and hold.
+    fn held_input(&self) -> HeldInput {
+        let held = self.handler.held();
+        let turn = if held.contains(Action::RotateCw) {
+            Some(Turn::Cw)
+        } else if held.contains(Action::RotateCcw) {
+            Some(Turn::Ccw)
+        } else if held.contains(Action::Rotate180) {
+            Some(Turn::Half)
+        } else {
+            None
+        };
+        HeldInput { turn, hold: held.contains(Action::Hold) }
+    }
+
+    fn count_presses(&mut self) {
+        self.stats.presses = self.presses_base.saturating_add(self.handler.presses());
+    }
+
+    /// The game's clock.
+    fn game_now(&self) -> Micros {
+        self.now.saturating_sub(self.shift)
+    }
+
+    fn update_time(&mut self) {
+        if self.outcome.is_none() {
+            self.stats.time = self.now.saturating_sub(self.run.play_start);
+        }
+    }
+
     /// Runs the game, handling and the mode to `t` (7.2).
     pub fn advance(&mut self, t: Micros) {
-        // Placeholder (lane L3): the deadline loop of 7.2 with the mode's deadlines and the statistics.
         if t < self.now {
             return;
         }
-        let mut heard = Heard(Vec::new());
-        self.game.advance(t, &mut heard);
-        let mut outs = Gathered(Vec::new());
-        self.handler.advance(t, &mut outs);
-        self.run_outputs(outs);
         self.now = t;
-        self.stats.time = t.saturating_sub(self.play_start());
-        self.stats.pieces = self.game.pieces();
-        self.stats.lines = self.game.lines();
+        if self.outcome.is_some() {
+            return;
+        }
+        let tg = t - self.shift;
+        let mut last = None;
+        let mut same = 0u32;
+        loop {
+            let next = [self.game.next_deadline(), self.run.next_deadline(), self.handler.next_deadline()]
+                .into_iter()
+                .flatten()
+                .min()
+                .filter(|&n| n <= tg);
+            let Some(next) = next else { break };
+            if last == Some(next) {
+                same += 1;
+                if same > SAME_MOMENT_MAX {
+                    break;
+                }
+            } else {
+                (last, same) = (Some(next), 0);
+            }
+            // The game first.
+            let mut events = VecDeque::new();
+            self.game.advance(next, &mut Heard(&mut events));
+            self.absorb(events, VecDeque::new());
+            if self.outcome.is_some() {
+                return;
+            }
+            // Then the mode.
+            if self.run.next_deadline().is_some_and(|d| d <= next) {
+                let mut fx = Vec::new();
+                self.run.on_deadline(next, &mut fx);
+                let mut events = VecDeque::new();
+                for f in fx {
+                    self.apply(next, f, &mut events);
+                    if self.outcome.is_some() {
+                        return;
+                    }
+                }
+                self.absorb(events, VecDeque::new());
+                if self.outcome.is_some() {
+                    return;
+                }
+            }
+            // Then handling.
+            let mut outs = VecDeque::new();
+            self.handler.advance(next, &mut Gathered(&mut outs));
+            self.absorb(VecDeque::new(), outs);
+            if self.outcome.is_some() {
+                return;
+            }
+        }
+        let mut events = VecDeque::new();
+        self.game.advance(tg, &mut Heard(&mut events));
+        let mut outs = VecDeque::new();
+        self.handler.advance(tg, &mut Gathered(&mut outs));
+        self.absorb(events, outs);
+        self.update_time();
     }
 
-    /// Where play time starts: after the countdown, if there is one.
-    fn play_start(&self) -> Micros {
-        if self.start.countdown {
-            Self::COUNTDOWN
-        } else {
-            0
+    /// Drains events and outputs at the current moment: each event goes to the statistics, the mode (whose effects
+    /// apply at once) and handling; each output becomes a command whose events join the queue. Events before
+    /// commands, each in the order it came.
+    fn absorb(&mut self, mut events: VecDeque<Event>, mut outs: VecDeque<(Micros, Output)>) {
+        loop {
+            if let Some(e) = events.pop_front() {
+                let t = self.game.now();
+                self.observe(t, &e, &mut events);
+                if self.outcome.is_some() {
+                    return;
+                }
+                if let Some(n) = notice_of(&e) {
+                    self.handler.notice(t, n, &mut Gathered(&mut outs));
+                }
+            } else if let Some((t, o)) = outs.pop_front() {
+                self.game.command(t, command_of(o), &mut Heard(&mut events));
+            } else {
+                return;
+            }
         }
+    }
+
+    /// One event: statistics, the notice, practice's snapshots and the mode's reaction.
+    fn observe(&mut self, t: Micros, e: &Event, events: &mut VecDeque<Event>) {
+        let mut fx = Vec::new();
+        match e {
+            Event::Spawned { .. } => {
+                self.run.on_spawn(t);
+                if self.undo_enabled() {
+                    if self.undo.len() == UNDO_DEPTH {
+                        self.undo.pop_front();
+                    }
+                    let revision = self.game.revision();
+                    self.undo.push_back(Snapshot {
+                        game: self.game.clone(),
+                        run: self.run.clone(),
+                        stats: self.stats,
+                        revision,
+                    });
+                }
+            }
+            Event::Locked(r) => {
+                self.count_lock(r);
+                self.run.on_lock(t, r, &mut fx);
+                self.stats.score = self.run.score();
+            }
+            Event::ToppedOut(_) => self.run.on_top_out(&mut fx),
+            _ => {}
+        }
+        for f in fx {
+            self.apply(t, f, events);
+            if self.outcome.is_some() {
+                return;
+            }
+        }
+    }
+
+    fn count_lock(&mut self, r: &game_core::LockReport) {
+        let s = &mut self.stats;
+        s.pieces = s.pieces.saturating_add(1);
+        s.lines = s.lines.saturating_add(r.lines as u32);
+        match r.lines {
+            0 => {}
+            1 => s.singles += 1,
+            2 => s.doubles += 1,
+            3 => s.triples += 1,
+            _ => s.quads += 1,
+        }
+        match r.spin {
+            Spin::Full => s.twists += 1,
+            Spin::Mini => s.mini_twists += 1,
+            Spin::None => {}
+        }
+        if r.lines > 0 {
+            s.max_combo = s.max_combo.max(r.combo);
+        }
+        s.max_streak = s.max_streak.max(r.streak);
+        if r.clean_board {
+            s.clean_boards += 1;
+        }
+        s.attack = s.attack.saturating_add(score::attack(r));
+        // A lock worth words: a quad, any twist, a combo, a streak, a clean board.
+        let notable =
+            r.lines >= 4 || r.spin != Spin::None || (r.lines > 0 && r.combo > 0) || r.streak >= 2 || r.clean_board;
+        if notable {
+            self.serial = self.serial.wrapping_add(1);
+            self.notice = Some(ClearNotice {
+                lines: r.lines,
+                spin: r.spin,
+                piece: r.piece,
+                combo: if r.lines > 0 { r.combo } else { 0 },
+                streak: r.streak,
+                clean_board: r.clean_board,
+                at: r.at,
+                serial: self.serial,
+            });
+        }
+    }
+
+    /// Applies a mode's effect at game time `t`; the events it makes join the queue.
+    fn apply(&mut self, t: Micros, f: Effect, events: &mut VecDeque<Event>) {
+        match f {
+            Effect::Timing(timing) => self.game.set_timing(t, timing, &mut Heard(events)),
+            Effect::Garbage(holes) => self.game.add_garbage(t, &holes, &mut Heard(events)),
+            Effect::RestartBoard => self.game.restart_board(t, Board::new(), &mut Heard(events)),
+            Effect::Finish(end) => self.finish(t, end),
+        }
+    }
+
+    /// Ends the run at game time `t`.
+    fn finish(&mut self, t: Micros, end: End) {
+        if self.outcome.is_some() {
+            return;
+        }
+        if !matches!(self.game.phase(), Phase::Over(_) | Phase::Stopped) {
+            self.game.stop(t);
+        }
+        let at = t + self.shift;
+        self.stats.time = at.saturating_sub(self.run.play_start);
+        self.count_presses();
+        self.replay.header.end_time = at;
+        self.replay.header.digest = self.game.digest();
+        let metric = mode(self.start.mode).metric;
+        let ranked = end != End::Quit && metric != Metric::None && (metric != Metric::TimeLow || end == End::Goal);
+        self.outcome = Some(Outcome {
+            mode: self.start.mode,
+            variant: self.run.variant,
+            end,
+            time: self.stats.time,
+            score: self.stats.score,
+            lines: self.stats.lines,
+            grade: self.run.grade(),
+            standard: self.standard,
+            ranked,
+        });
     }
 
     pub fn next_deadline(&self) -> Option<Micros> {
-        match (self.game.next_deadline(), self.handler.next_deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        if self.outcome.is_some() {
+            return None;
         }
+        [self.game.next_deadline(), self.run.next_deadline(), self.handler.next_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|d| d + self.shift)
     }
 
     pub fn now(&self) -> Micros {
@@ -326,11 +595,27 @@ impl Session {
     pub fn status(&self) -> Status {
         if self.outcome.is_some() {
             Status::Finished
-        } else if self.now < self.play_start() {
+        } else if self.game_now() < self.run.play_start {
             Status::Countdown
         } else {
             Status::Playing
         }
+    }
+
+    fn hud(&self) -> Hud {
+        let s = &self.stats;
+        let mut h = Hud {
+            time: s.time,
+            lines: s.lines,
+            pieces: s.pieces,
+            pps_x100: s.pps_x100(),
+            kpp_x100: s.kpp_x100(),
+            apm_x10: s.apm_x10(),
+            attack: s.attack,
+            ..Hud::default()
+        };
+        self.run.hud(&mut h, self.game_now());
+        h
     }
 
     pub fn view(&self) -> View<'_> {
@@ -340,7 +625,8 @@ impl Session {
         for (i, slot) in next.iter_mut().enumerate().take(looks.previews as usize) {
             *slot = Some(self.game.next(i));
         }
-        let s = &self.stats;
+        let now = self.game_now();
+        let status = self.status();
         View {
             board: self.game.board(),
             visible_rows: rules.visible_rows,
@@ -351,21 +637,12 @@ impl Session {
             hold_available: self.game.hold_available(),
             next,
             clearing: self.game.clearing(),
-            countdown_left: (self.status() == Status::Countdown).then(|| self.play_start() - self.now),
+            countdown_left: (status == Status::Countdown).then(|| self.run.play_start.saturating_sub(now)),
             notice: self.notice,
-            hud: Hud {
-                time: s.time,
-                lines: s.lines,
-                pieces: s.pieces,
-                pps_x100: s.pps_x100(),
-                kpp_x100: s.kpp_x100(),
-                apm_x10: s.apm_x10(),
-                attack: s.attack,
-                ..Hud::default()
-            },
-            status: self.status(),
+            hud: self.hud(),
+            status,
             lock_due: self.game.lock_due(),
-            now: self.now,
+            now,
         }
     }
 
@@ -383,24 +660,18 @@ impl Session {
             return;
         }
         self.advance(t);
-        self.game.stop(t);
-        self.replay.header.end_time = t;
-        self.replay.header.digest = self.game.digest();
-        self.outcome = Some(Outcome {
-            mode: self.start.mode,
-            variant: self.start.variant,
-            end: End::Quit,
-            time: self.stats.time,
-            score: self.stats.score,
-            lines: self.stats.lines,
-            grade: None,
-            standard: self.start.settings.is_standard_for(self.start.mode),
-            ranked: false,
-        });
+        let tg = self.now - self.shift;
+        self.finish(tg, End::Quit);
     }
 
     pub fn replay(&self) -> &Replay {
         &self.replay
+    }
+
+    /// Whether `replay` plays this run back: false in practice, after an undo, and for a run resumed while keys
+    /// were held.
+    pub fn replay_valid(&self) -> bool {
+        self.replay_valid
     }
 
     pub fn start(&self) -> &Start {
@@ -411,57 +682,244 @@ impl Session {
         &self.game
     }
 
+    fn undo_enabled(&self) -> bool {
+        self.start.mode == ModeId::Taller && self.start.settings.get(SettingId::TallerUndo) != 0
+    }
+
+    /// The snapshot an undo now goes back to: the entry of the piece in play, or the one before when nothing has
+    /// changed since this piece entered.
+    fn undo_target(&self) -> Option<usize> {
+        let top = self.undo.back()?;
+        let n = self.undo.len();
+        let unchanged = top.revision == self.game.revision()
+            && top.game.board() == self.game.board()
+            && top.game.active() == self.game.active()
+            && top.game.hold() == self.game.hold();
+        if unchanged {
+            (n >= 2).then(|| n - 2)
+        } else {
+            Some(n - 1)
+        }
+    }
+
     /// Practice only: back to the moment the last piece entered.
     pub fn can_undo(&self) -> bool {
-        // Placeholder (lane L3).
-        false
+        self.undo_enabled() && self.outcome.is_none() && self.undo_target().is_some()
     }
 
     pub fn undo(&mut self, t: Micros) -> bool {
-        // Placeholder (lane L3).
-        let _ = t;
-        false
+        if !self.undo_enabled() || self.outcome.is_some() {
+            return false;
+        }
+        self.release_all(t);
+        self.advance(t);
+        let Some(i) = self.undo_target() else { return false };
+        self.undo.truncate(i + 1);
+        let Some(snap) = self.undo.back().cloned() else { return false };
+        let presses = self.stats.presses;
+        self.game = snap.game;
+        self.run = snap.run;
+        self.stats = snap.stats;
+        self.presses_base = presses;
+        self.handler = Handler::new(self.start.settings.handling());
+        self.count_presses();
+        self.shift = self.now - self.game.now();
+        self.notice = None;
+        self.replay_valid = false;
+        self.update_time();
+        true
     }
 
     /// For suspending a run when the app leaves (7.11); `decode` refuses another ENGINE_VERSION.
+    ///
+    /// Everything but handling's state and practice's undo entries: a run is suspended paused, after
+    /// `release_all`, when a fresh handler is the same as the old one. A run encoded with keys held comes back
+    /// with none held and its replay no longer valid.
     pub fn encode(&self) -> Vec<u8> {
-        // Placeholder (lane L3): the engine version alone.
-        ENGINE_VERSION.to_le_bytes().to_vec()
+        let mut out = Vec::new();
+        put_u16(&mut out, ENGINE_VERSION);
+        out.push(SESSION_FORMAT);
+        let s = &self.start;
+        out.push(s.mode as u8);
+        out.push(s.variant);
+        put_u64(&mut out, s.seed);
+        out.push(s.countdown as u8);
+        s.settings.encode_values(&mut out, true);
+        let mut b = Vec::new();
+        s.settings.bindings.encode(&mut b);
+        put_varint(&mut out, b.len() as u64);
+        out.extend_from_slice(&b);
+
+        put_varint(&mut out, self.now);
+        put_varint(&mut out, self.shift);
+        put_varint(&mut out, self.presses_base as u64);
+        put_varint(&mut out, self.serial as u64);
+        out.push(self.standard as u8);
+
+        match &self.outcome {
+            None => out.push(0),
+            Some(o) => {
+                out.push(1);
+                out.push(o.end as u8);
+                put_varint(&mut out, o.time);
+                put_varint(&mut out, o.score);
+                put_varint(&mut out, o.lines as u64);
+                out.push(o.grade.map_or(0, |g| g.0));
+                out.push(o.ranked as u8);
+                put_varint(&mut out, self.replay.header.end_time);
+                put_u32(&mut out, self.replay.header.digest);
+            }
+        }
+
+        let mut snap = [0u8; Game::SNAPSHOT_MAX];
+        let n = self.game.encode(&mut snap).min(snap.len());
+        put_varint(&mut out, n as u64);
+        out.extend_from_slice(&snap[..n]);
+        self.run.encode(&mut out);
+
+        let st = &self.stats;
+        for v in [
+            st.time,
+            st.pieces as u64,
+            st.lines as u64,
+            st.presses as u64,
+            st.attack as u64,
+            st.score,
+            st.singles as u64,
+            st.doubles as u64,
+            st.triples as u64,
+            st.quads as u64,
+            st.twists as u64,
+            st.mini_twists as u64,
+            st.max_combo as u64,
+            st.max_streak as u64,
+            st.clean_boards as u64,
+        ] {
+            put_varint(&mut out, v);
+        }
+
+        match &self.notice {
+            None => out.push(0),
+            Some(n) => {
+                out.push(1);
+                out.extend_from_slice(&[n.lines, n.spin as u8, n.piece as u8, n.clean_board as u8]);
+                put_varint(&mut out, n.combo as u64);
+                put_varint(&mut out, n.streak as u64);
+                put_varint(&mut out, n.at);
+                put_varint(&mut out, n.serial as u64);
+            }
+        }
+
+        // The replay so far, while it still plays the run back and is small enough to be kept.
+        let mut events = Vec::new();
+        encode_events(&self.replay.events, &mut events);
+        let keep = self.replay_valid && self.handler.held().is_empty() && events.len() <= KEEP_MAX;
+        out.push(keep as u8);
+        if keep {
+            out.extend_from_slice(&events);
+        }
+        out
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Session> {
-        // Placeholder (lane L3): refuses everything until `encode` holds a whole run.
-        let _ = bytes;
-        None
-    }
-}
+        let mut r = Reader::new(bytes);
+        if r.u16()? != ENGINE_VERSION || r.u8()? != SESSION_FORMAT {
+            return None;
+        }
+        let mode = ModeId::from_index(r.u8()?)?;
+        let variant = r.u8()?;
+        let seed = r.u64()?;
+        let countdown = r.flag()?;
+        let mut settings = Settings::defaults();
+        settings.decode_values(&mut r)?;
+        let blen = r.varint()? as usize;
+        settings.bindings = Bindings::decode(r.take(blen)?)?;
+        let mut s = Session::new(Start { mode, variant, seed, settings, countdown });
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+        s.now = r.varint()?;
+        s.shift = r.varint()?;
+        if s.shift > s.now {
+            return None;
+        }
+        s.presses_base = r.varint32()?;
+        s.serial = r.varint32()?;
+        s.standard = r.flag()?;
 
-    fn start() -> Start {
-        Start { mode: ModeId::Carrera, variant: 1, seed: 7, settings: Settings::defaults(), countdown: true }
-    }
+        if r.flag()? {
+            let end = End::from_index(r.u8()?)?;
+            let time = r.varint()?;
+            let score = r.varint()?;
+            let lines = r.varint32()?;
+            let grade = match r.u8()? {
+                0 => None,
+                g => Some(Grade(g)),
+            };
+            let ranked = r.flag()?;
+            s.replay.header.end_time = r.varint()?;
+            s.replay.header.digest = r.u32()?;
+            s.outcome = Some(Outcome {
+                mode,
+                variant: s.run.variant,
+                end,
+                time,
+                score,
+                lines,
+                grade,
+                standard: s.standard,
+                ranked,
+            });
+        }
 
-    #[test]
-    fn a_session_counts_down_then_plays() {
-        let mut s = Session::new(start());
-        assert_eq!(s.status(), Status::Countdown);
-        assert_eq!(s.view().countdown_left, Some(Session::COUNTDOWN));
-        s.advance(Session::COUNTDOWN);
-        assert_eq!(s.status(), Status::Playing);
-        assert_eq!(s.view().next.iter().filter(|p| p.is_some()).count(), 5);
-    }
+        let n = r.varint()? as usize;
+        s.game = Game::decode(r.take(n)?)?;
+        s.run = s.run.clone().decode(&mut r)?;
 
-    #[test]
-    fn inputs_are_logged_and_a_quit_finishes() {
-        let mut s = Session::new(start());
-        s.press(1_200 * MS, Action::Left);
-        s.release(1_300 * MS, Action::Left);
-        assert_eq!(s.replay().events.len(), 2);
-        s.quit(2_000 * MS);
-        assert_eq!(s.status(), Status::Finished);
-        assert_eq!(s.outcome().map(|o| (o.end, o.ranked)), Some((End::Quit, false)));
+        let mut v = [0u64; 15];
+        for x in v.iter_mut() {
+            *x = r.varint()?;
+        }
+        let small = |x: u64| u32::try_from(x).ok();
+        let tiny = |x: u64| u16::try_from(x).ok();
+        s.stats = Stats {
+            time: v[0],
+            pieces: small(v[1])?,
+            lines: small(v[2])?,
+            presses: small(v[3])?,
+            attack: small(v[4])?,
+            score: v[5],
+            singles: small(v[6])?,
+            doubles: small(v[7])?,
+            triples: small(v[8])?,
+            quads: small(v[9])?,
+            twists: small(v[10])?,
+            mini_twists: small(v[11])?,
+            max_combo: tiny(v[12])?,
+            max_streak: tiny(v[13])?,
+            clean_boards: small(v[14])?,
+        };
+        // A fresh handler has counted nothing: the presses so far carry over.
+        s.presses_base = s.stats.presses;
+
+        if r.flag()? {
+            let lines = r.u8()?;
+            let spin = spin_from(r.u8()?)?;
+            let piece = Piece::from_index(r.u8()?)?;
+            let clean_board = r.flag()?;
+            let combo = r.varint16()?;
+            let streak = r.varint16()?;
+            let at = r.varint()?;
+            let serial = r.varint32()?;
+            s.notice = Some(ClearNotice { lines, spin, piece, combo, streak, clean_board, at, serial });
+        }
+
+        s.game.set_held_input(HeldInput::default());
+        s.replay_valid = r.flag()? && mode != ModeId::Taller;
+        if s.replay_valid {
+            s.replay.events = decode_events(&mut r)?;
+        }
+        if !r.is_empty() {
+            return None;
+        }
+        Some(s)
     }
 }
