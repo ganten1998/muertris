@@ -215,6 +215,7 @@ that runs out is stopped and the app is closed with a toast. Targets for this ap
 ```text
 Cargo.toml                 workspace (section 4, verbatim)
 rust-toolchain.toml        1.97.1 + wasm32-unknown-unknown (section 4, verbatim)
+rustfmt.toml               max_width 120, use_small_heuristics "Max" (the skeleton's; every lane formats with it)
 Makefile                   test, wasm, sim, pack, check (L4)
 crates/
   core/      game-core       no_std, no alloc, no deps, integer-only: the rules (L1)
@@ -224,10 +225,11 @@ crates/
   app/       game-app        cdylib + rlib, deps: core, handling, play: ABI bindings, screens, renderer,
                              keys, strings, brand (L4)
 tools/
-  host-sim/  host-sim        bin + tests, deps: wasmi =2.0.2, png: loads app.wasm with fake host imports,
+  host-sim/  host-sim        bin + tests, deps: wasmi =2.0.3, png: loads app.wasm with fake host imports,
                              meters fuel per call, models the host's refresh rules, renders PNGs,
                              runs the word check (L2)
   pack/      pack            bin, deps: game-app (rlib, for brand.rs): builds dist/<id>/ (L4)
+  build-package.sh           builds app.wasm in release, then runs pack (the skeleton's; L4 keeps it working)
 docs/  BRIEF.md LEGAL.md DESIGN.md (this) DEVICE-TEST.md (L4, the owner's checks)
 ```
 
@@ -248,7 +250,8 @@ cargo build -p game-app --release --target wasm32-unknown-unknown    # target/wa
 If the target is missing: `rustup target add wasm32-unknown-unknown --toolchain 1.97.1`. One cargo build at a
 time per agent; the machine is shared with Grimoire builds.
 
-**wasm features.** Grimoire builds its engine with wasmi 2.0.2's `Config::default()` plus fuel. Rust 1.97's
+**wasm features.** Grimoire builds its engine with wasmi's `Config::default()` plus fuel (its `rust/Cargo.toml` asks
+for "2.0.2", its `Cargo.lock` builds 2.0.3; 2.0.2 is yanked). Rust 1.97's
 wasm32 default features (sign-ext, mutable-globals, multivalue, reference-types, bulk-memory,
 nontrapping-fptoint) are all in that default; SIMD is not, so never enable `+simd128`. `tools/host-sim` loads
 the module with exactly Grimoire's config, so a module Grimoire would refuse fails there first.
@@ -1906,8 +1909,10 @@ spec:
   status_bar: false
 ```
 
-Name, id, version, author and repository come from `brand.rs`. `pack` refuses an `app.wasm` over 512 KiB or one
-that imports anything outside 2.2's list. Installing is the owner's: copy `dist/muertris/` into the device's
+The block above is `crates/app/package.yaml`, committed as written; `pack` fills in each `<computed>` and refuses a
+manifest whose name, id, version, author or repository is not `brand.rs`'s, so the two cannot drift.
+`tools/build-package.sh` builds `app.wasm` with the rustup toolchain and runs `pack`. `pack` refuses an `app.wasm`
+over 512 KiB or one that imports anything outside 2.2's list (`game_app::abi::IMPORTS`). Installing is the owner's: copy `dist/muertris/` into the device's
 `grimoire/packages/import/` with Developer mode on (2.8). No session installs anything.
 
 `docs/DEVICE-TEST.md` (L4) is the owner's checklist: install by the import folder; keys and a pad with Shortcuts
@@ -1919,8 +1924,10 @@ cleaning off; every skin legible; landscape.
 
 ## 9. `tools/host-sim`: the app run outside Grimoire
 
-A native binary (and its tests) that loads `app.wasm` with **wasmi =2.0.2** (`default-features = false`,
-features `std`, `validate`, `auto-dispatch`, as Grimoire's `rust/Cargo.toml`) and `Config::default()` with
+A native binary (and its tests) that loads `app.wasm` with **wasmi =2.0.3** (`default-features = false`,
+features `std`, `validate`, `auto-dispatch`, as Grimoire's `rust/Cargo.toml`; 2.0.3 is what Grimoire's `Cargo.lock`
+builds, and 2.0.2 is yanked. `wasmi_core`, `wasmi_ir` and `wasmi_collections` are pinned `=2.0.3` beside it: wasmi
+asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and `Config::default()` with
 `consume_fuel(true)`, links fake `grimoire` and `grimoire_kit` imports, and runs scripts.
 
 - **Imports**: every call of 2.2 (and the rest of level 1, so any module Grimoire would open opens here) with
@@ -2024,6 +2031,14 @@ git fetch origin
 git worktree add ~/Library/Caches/muertris-<lane> -b <branch> origin/dev
 ```
 
+**The skeleton on `dev`.** `dev` holds every crate of section 3 with every public type and signature of this
+document, compiling, with bodies that are placeholders where they are not yet the real thing: each placeholder
+says `Placeholder (lane Ln)` in a comment, and tests that wait for a lane are `#[ignore = "pending: ..."]`. A lane
+replaces the bodies in the files it owns; the stubs of the other lanes' crates are already there, so nobody stubs
+locally, and merging another lane's branch replaces its stubs. `cargo test --workspace`, `cargo clippy --workspace
+--all-targets -- -D warnings`, the wasm build, `host-sim run ... tools/host-sim/scripts/title.txt` and
+`tools/build-package.sh` all pass on the skeleton; keep them passing.
+
 Rules for every lane:
 
 - Read this document whole, and LEGAL.md's "Terms to avoid".
@@ -2062,7 +2077,7 @@ Rules for every lane:
 
 - **Branch** `lane/l2-handling`, worktree `muertris-l2`.
 - **Owns** `crates/handling/**` and `tools/host-sim/**`.
-- **Builds** `game-handling` exactly as section 6, then `tools/host-sim` as section 9: wasmi `=2.0.2` with
+- **Builds** `game-handling` exactly as section 6, then `tools/host-sim` as section 9: wasmi `=2.0.3` with
   Grimoire's features and config; every import of section 2.2 and the rest of kit level 1 with their exact
   signatures; the budget model; the host refresh model and panel model; the script runner; PNG output (`png`
   0.17); the word check test (section 15). Its own tests use small modules written in the WebAssembly text
