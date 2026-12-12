@@ -1,0 +1,36 @@
+# A run paused and resumed, restarted from the pause card, quit; the app stopped in play suspends the run.
+draw
+press 28
+press 108
+press 28
+press 28
+draw
+expect status~ screen=play
+run 1200
+press 105
+press 57
+run 800
+expect redraw
+# The pause mark (hit id 0) pauses; nothing is asked for while paused.
+tap 0
+draw
+expect status screen=pause focus=0
+run 300
+expect no-redraw
+run 3000
+expect status screen=pause focus=0
+# Resume, then Restart from the card.
+tap 0
+draw
+expect status~ screen=play
+run 500
+press 59
+draw
+press 108
+press 28
+draw
+expect status~ screen=play
+expect status~ pieces=0
+run 1500
+# Leaving in play: the run is suspended and the save written.
+stop

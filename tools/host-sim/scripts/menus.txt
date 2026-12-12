@@ -1,0 +1,135 @@
+# The menus end to end by keys and taps: Title, Mode select, an intro, Play, Pause, Records, Settings and its
+# pages, Controls and a capture, About, Help, Leave. (Ids: a menu's item i is hit id i; Back is 990.)
+draw
+expect status screen=title focus=0
+png title.png
+# Play > Mode select > Vigilia's intro (it opens on Start) > back > Carrera's intro > Start.
+press 28
+draw
+expect status screen=mode-select focus=0
+png mode-select.png
+press 28
+draw
+expect status~ screen=mode-intro
+png intro-vigilia.png
+press 14
+draw
+expect status screen=mode-select focus=0
+press 108
+draw
+expect status screen=mode-select focus=2
+press 28
+draw
+expect status~ screen=mode-intro
+press 28
+draw
+expect status~ screen=play
+expect status~ sent=all
+expect redraw
+run 2000
+expect status~ screen=play
+expect redraw
+# Pause (F1), Pause again resumes; P pauses; Quit to menu.
+press 59
+draw
+expect status screen=pause focus=0
+# (the last play pass's request still stands; once answered, the pause asks for nothing and the host cleans)
+run 300
+expect no-redraw
+png pause.png
+press 59
+draw
+expect status~ screen=play
+run 500
+press 25
+draw
+expect status screen=pause focus=0
+press 108
+press 108
+draw
+expect status screen=pause focus=2
+press 28
+draw
+expect status~ screen=mode-intro
+tap 990
+draw
+expect status~ screen=mode-select
+tap 990
+draw
+expect status screen=title focus=0
+# Records: Right steps the mode chips.
+press 108
+draw
+press 28
+draw
+expect status screen=records focus=0
+press 106
+draw
+png records.png
+press 14
+draw
+expect status screen=title focus=0
+# Settings, Handling: Right and Page Up step DAS; back writes the save.
+tap 2
+draw
+expect status screen=settings focus=0
+png settings.png
+press 28
+draw
+expect status screen=settings-page focus=0
+press 106
+press 104
+draw
+png handling.png
+press 14
+draw
+expect status screen=settings focus=0
+# Controls: a capture takes V for Move left's first key, then back.
+press 108
+press 108
+press 108
+press 108
+draw
+expect status screen=settings focus=4
+press 28
+draw
+expect status screen=controls focus=0
+png controls.png
+press 28
+draw
+expect status screen=capture focus=0
+png capture.png
+press 47
+draw
+expect status screen=controls focus=0
+press 14
+draw
+expect status screen=settings focus=4
+# About from Settings, and back.
+tap 6
+draw
+expect status~ screen=about
+png about.png
+press 14
+draw
+expect status screen=settings focus=6
+press 14
+draw
+expect status screen=title focus=0
+# Help, About from it, back; Leave.
+tap 3
+draw
+expect status~ screen=help
+png help.png
+press 28
+draw
+expect status~ screen=about
+press 14
+draw
+expect status~ screen=help
+press 14
+draw
+expect status screen=title focus=0
+# (the capture's 6 s request may still stand: a request cannot be taken back, and its pass would draw the same)
+tap 4
+expect closed
