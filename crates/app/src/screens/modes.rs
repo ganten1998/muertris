@@ -122,7 +122,9 @@ pub fn intro_items(app: &App) -> Vec<Item> {
                             let names: Vec<String> = info
                                 .fixed
                                 .iter()
-                                .map(|&id| crate::screens::settings::setting_label(lang, game_play::settings::setting_def(id)))
+                                .map(|&id| {
+                                    crate::screens::settings::setting_label(lang, game_play::settings::setting_def(id))
+                                })
                                 .collect();
                             if !d.is_empty() {
                                 d.push('\n');
@@ -136,7 +138,8 @@ pub fn intro_items(app: &App) -> Vec<Item> {
                         v.push(Item::small(text(lang, if standard { Str::StandardRules } else { Str::CustomRules })));
                     }
                     _ => {
-                        let best = best_line(app, board_now(app, m)).unwrap_or_else(|| text(lang, Str::NoRecord).into());
+                        let best =
+                            best_line(app, board_now(app, m)).unwrap_or_else(|| text(lang, Str::NoRecord).into());
                         v.push(Item::small(best));
                     }
                 }
@@ -188,13 +191,9 @@ pub fn intro_on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
                 app.dirty = true;
                 1
             }
-            Some(Part::Option(id)) => {
-                if setting_step(app, *id, ev) {
-                    app.dirty = true;
-                    1
-                } else {
-                    0
-                }
+            Some(Part::Option(id)) if setting_step(app, *id, ev) => {
+                app.dirty = true;
+                1
             }
             _ => 0,
         },

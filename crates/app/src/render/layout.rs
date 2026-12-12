@@ -27,7 +27,12 @@ impl Rect {
     }
     /// Whether the two share a pixel.
     pub const fn overlaps(&self, o: &Rect) -> bool {
-        !self.is_empty() && !o.is_empty() && self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
+        !self.is_empty()
+            && !o.is_empty()
+            && self.x < o.right()
+            && o.x < self.right()
+            && self.y < o.bottom()
+            && o.y < self.bottom()
     }
     /// Whether `o` lies wholly inside this one.
     pub const fn holds(&self, o: &Rect) -> bool {
@@ -193,7 +198,8 @@ mod tests {
                         }
                     }
                     // (the frame around the well stays clear of the side columns)
-                    let framed = Rect::new(l.well.x - FRAME, l.well.y - FRAME, l.well.w + 2 * FRAME, l.well.h + 2 * FRAME);
+                    let framed =
+                        Rect::new(l.well.x - FRAME, l.well.y - FRAME, l.well.w + 2 * FRAME, l.well.h + 2 * FRAME);
                     for r in [l.hold, l.stats, l.next, l.notice, l.pulse, l.header] {
                         assert!(!framed.overlaps(&r), "{w}x{h}: the frame meets {r:?}");
                     }

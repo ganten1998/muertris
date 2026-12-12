@@ -44,7 +44,9 @@ fn big(app: &App, f: &Finished) -> String {
         Metric::TimeLow | Metric::SurvivalHigh => Num::clock_ms(o.time).as_str().to_string(),
         Metric::ScoreHigh => Num::of_u64(o.score).as_str().to_string(),
         Metric::GradeHigh => grade_words(app, o.grade.map_or(0, |g| g.0)),
-        Metric::None => format!("{} {}", Num::of_u64(o.lines as u64).as_str(), text(app.lang, Str::StatLines).to_lowercase()),
+        Metric::None => {
+            format!("{} {}", Num::of_u64(o.lines as u64).as_str(), text(app.lang, Str::StatLines).to_lowercase())
+        }
     }
 }
 

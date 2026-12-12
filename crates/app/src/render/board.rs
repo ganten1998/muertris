@@ -140,11 +140,16 @@ pub fn frame(host: &mut dyn Host, well: Rect, p: Paint) {
     let thick = Rect::new(well.x - 10, well.y - 10, well.w + 20, well.h + 20);
     host.outline_rect(thick.x, thick.y, thick.w, thick.h, 3, p.ink);
     // (a lozenge: three stacked bars, centred on each corner of the thick rule)
-    for (cx, cy) in [(thick.x + 1, thick.y + 1), (thick.right() - 2, thick.y + 1), (thick.x + 1, thick.bottom() - 2), (thick.right() - 2, thick.bottom() - 2)] {
+    for (cx, cy) in [
+        (thick.x + 1, thick.y + 1),
+        (thick.right() - 2, thick.y + 1),
+        (thick.x + 1, thick.bottom() - 2),
+        (thick.right() - 2, thick.bottom() - 2),
+    ] {
         host.fill_rect(cx - 2, cy - 4, 4, 8, p.ink);
         host.fill_rect(cx - 4, cy - 2, 8, 4, p.ink);
     }
-    debug_assert!(FRAME >= 14);
+    const { assert!(FRAME >= 14) };
 }
 
 /// The end of a run, as the curtain's word says it.
@@ -269,6 +274,7 @@ pub fn curtain_word(l: &Layout) -> Rect {
 }
 
 /// A piece in a box `4 * cell` wide and `2 * cell` high at (x, y), centred, at its spawn rotation.
+#[allow(clippy::too_many_arguments)]
 pub fn piece(host: &mut dyn Host, pc: Piece, x: i32, y: i32, cell: i32, skin: Skin, kind: Block, p: Paint) {
     let cells = pc.cells(Rot::Spawn);
     let (mut x0, mut x1, mut y0, mut y1) = (i8::MAX, i8::MIN, i8::MAX, i8::MIN);
@@ -340,7 +346,9 @@ mod tests {
                 ghost(&mut h, 10, 10, 96, GhostStyle::Corners, p);
                 for cmd in &h.commands {
                     let (x, y, w, hh, g) = match *cmd {
-                        Cmd::FillRect { x, y, w, h, gray } | Cmd::OutlineRect { x, y, w, h, gray, .. } => (x, y, w, h, gray),
+                        Cmd::FillRect { x, y, w, h, gray } | Cmd::OutlineRect { x, y, w, h, gray, .. } => {
+                            (x, y, w, h, gray)
+                        }
                         _ => unreachable!(),
                     };
                     assert!(x >= 10 && y >= 10 && x + w <= 106 && y + hh <= 106, "{cmd:?}");

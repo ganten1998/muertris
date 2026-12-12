@@ -139,10 +139,9 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::Modes => ("Choose a mode", "Elige un modo"),
         Str::Start => ("Start", "Empezar"),
         Str::StandardRules => ("Standard rules", "Reglas estándar"),
-        Str::CustomRules => (
-            "Custom rules: records go to the custom board",
-            "Reglas propias: los récords van a la tabla propia",
-        ),
+        Str::CustomRules => {
+            ("Custom rules: records go to the custom board", "Reglas propias: los récords van a la tabla propia")
+        }
         Str::Best => ("Best", "Mejor"),
         Str::NoRecord => ("No record yet", "Aún sin récord"),
         Str::Options => ("Options", "Opciones"),
@@ -177,10 +176,9 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::Resume => ("Resume", "Seguir"),
         Str::Restart => ("Restart", "Reiniciar"),
         Str::QuitToMenu => ("Quit to menu", "Salir al menú"),
-        Str::PauseKeys => (
-            "Pause again to resume. Arrows and Enter choose.",
-            "Pausa otra vez para seguir. Flechas y Enter eligen.",
-        ),
+        Str::PauseKeys => {
+            ("Pause again to resume. Arrows and Enter choose.", "Pausa otra vez para seguir. Flechas y Enter eligen.")
+        }
         Str::Again => ("Again", "Otra vez"),
         Str::WatchReplay => ("Watch replay", "Ver repetición"),
         Str::Menu => ("Menu", "Menú"),
@@ -281,7 +279,7 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
 }
 
 /// A string of `game-play`'s, or `fallback` while its table has none for the id.
-pub fn play_or<'a>(lang: Lang, id: TextId, fallback: &'a str) -> &'a str {
+pub fn play_or(lang: Lang, id: TextId, fallback: &str) -> &str {
     let s = play_text(lang, id);
     if s.is_empty() {
         fallback

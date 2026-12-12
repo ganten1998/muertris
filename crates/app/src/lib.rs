@@ -114,6 +114,8 @@ impl App {
     pub fn go(&mut self, s: Screen) {
         self.screen = s;
         match s {
+            // (the Title opens on its first row: Continue when a run is kept, else Play)
+            Screen::Title => self.pos[Screen::Title as usize] = ui::Pos::default(),
             Screen::Play => {
                 if let Some(r) = &mut self.run {
                     r.first = true;

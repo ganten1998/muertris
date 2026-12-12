@@ -22,17 +22,33 @@ pub const fn sub_id(i: usize, part: usize) -> i32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// A row that opens or does something; with a switch for a toggle.
-    Row { icon: &'static str, switch: Option<bool> },
+    Row {
+        icon: &'static str,
+        switch: Option<bool>,
+    },
     /// A choice: Enter or a tap steps on, Left and Right step either way.
-    Choice { value: String },
+    Choice {
+        value: String,
+    },
     /// A number, with "-" and "+" beside it: Left and Right a step, Page Up and Page Down the big step.
-    Number { value: String },
+    Number {
+        value: String,
+    },
     /// A line of chips after its label. `sel`: the chip filled (the value chosen). `cursor`: Left and Right move
     /// among the chips (Enter acts on the one under the cursor) instead of choosing.
-    Chips { chips: Vec<String>, sel: Option<usize>, cursor: bool },
-    Button { primary: bool },
+    Chips {
+        chips: Vec<String>,
+        sel: Option<usize>,
+        cursor: bool,
+    },
+    Button {
+        primary: bool,
+    },
     /// Words, never focused. `role` is the kit's text role.
-    Note { role: i32, muted: bool },
+    Note {
+        role: i32,
+        muted: bool,
+    },
     /// A big number or word, centred (the results).
     Big,
 }
@@ -394,7 +410,17 @@ pub fn paginate(host: &mut dyn Host, items: &[Item], w: i32, top: i32, bottom: i
 }
 
 /// Draws a page of items from (x, y) in a column `w` wide; returns the y below the last.
-pub fn draw_items(host: &mut dyn Host, items: &[Item], pos: &Pos, pages: &Pages, x: i32, y: i32, w: i32, s: &Sizes) -> i32 {
+#[allow(clippy::too_many_arguments)]
+pub fn draw_items(
+    host: &mut dyn Host,
+    items: &[Item],
+    pos: &Pos,
+    pages: &Pages,
+    x: i32,
+    y: i32,
+    w: i32,
+    s: &Sizes,
+) -> i32 {
     let page = pages.page_of(pos.focus);
     let mut y = y;
     for i in pages.range(page, items.len()) {
@@ -413,7 +439,18 @@ fn ring(host: &mut dyn Host, x: i32, y: i32, w: i32, h: i32, s: &Sizes) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_item(host: &mut dyn Host, i: usize, it: &Item, focused: bool, sub: usize, x: i32, y: i32, w: i32, h: i32, s: &Sizes) {
+fn draw_item(
+    host: &mut dyn Host,
+    i: usize,
+    it: &Item,
+    focused: bool,
+    sub: usize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    s: &Sizes,
+) {
     let id = if it.focusable() { i as i32 } else { -1 };
     let st = if !it.enabled {
         style::DISABLED

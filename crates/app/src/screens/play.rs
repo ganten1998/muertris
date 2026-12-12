@@ -145,7 +145,8 @@ impl Run {
 /// A seed from the wall clock, the app's clock and a counter (splitmix64), so two runs started in one second differ.
 pub fn seed(host: &mut dyn Host, counter: &mut u64) -> u64 {
     *counter = counter.wrapping_add(1);
-    let mut z = (host.now() as u64) ^ (host.clock_ms() as u64).rotate_left(32) ^ counter.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mut z =
+        (host.now() as u64) ^ (host.clock_ms() as u64).rotate_left(32) ^ counter.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -312,11 +313,7 @@ fn finish(app: &mut App, host: &mut dyn Host) {
     let replay = s.replay().clone();
     count_lifetime(app);
     let date = host.now().clamp(0, u32::MAX as i64) as u32;
-    let rank = if outcome.ranked {
-        crate::screens::records::enter(app, &outcome, &stats, date, &replay)
-    } else {
-        None
-    };
+    let rank = if outcome.ranked { crate::screens::records::enter(app, &outcome, &stats, date, &replay) } else { None };
     app.save.suspended = None;
     crate::persist::write(host, &mut app.save);
     app.result = Some(crate::screens::results::Finished { outcome, stats, rank, replay });

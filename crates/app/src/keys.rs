@@ -70,7 +70,8 @@ pub fn name(code: u16) -> Option<&'static str> {
     const ROW3: [&str; 12] = ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'", "`"];
     const ROW4: [&str; 11] = ["\\", "Z", "X", "C", "V", "B", "N", "M", ",", ".", "/"];
     const FKEYS: [&str; 10] = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"];
-    const KEYPAD: [&str; 13] = ["KP 7", "KP 8", "KP 9", "KP -", "KP 4", "KP 5", "KP 6", "KP +", "KP 1", "KP 2", "KP 3", "KP 0", "KP ."];
+    const KEYPAD: [&str; 13] =
+        ["KP 7", "KP 8", "KP 9", "KP -", "KP 4", "KP 5", "KP 6", "KP +", "KP 1", "KP 2", "KP 3", "KP 0", "KP ."];
     Some(match code {
         0 => "-",
         ESC => "Esc",

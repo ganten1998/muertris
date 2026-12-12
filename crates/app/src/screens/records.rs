@@ -181,7 +181,8 @@ fn replay_ids(records: &Records, key: BoardKey) -> Vec<u16> {
 /// Every board key there is (each mode's variants, standard and custom).
 fn all_boards() -> impl Iterator<Item = BoardKey> {
     modes().iter().flat_map(|m| {
-        (0..m.variants.len() as u8).flat_map(move |v| [true, false].map(|s| BoardKey { mode: m.id, variant: v, standard: s }))
+        (0..m.variants.len() as u8)
+            .flat_map(move |v| [true, false].map(|s| BoardKey { mode: m.id, variant: v, standard: s }))
     })
 }
 

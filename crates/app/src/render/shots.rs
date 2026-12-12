@@ -97,7 +97,7 @@ impl Default for StatsShot {
 }
 
 impl StatsShot {
-    fn push(&mut self, s: Stat, v: Num, max: usize) {
+    pub fn push(&mut self, s: Stat, v: Num, max: usize) {
         if (self.n as usize) < STATS_MAX.min(max) {
             self.items[self.n as usize] = (s, v);
             self.n += 1;
@@ -122,7 +122,13 @@ pub struct Shots {
 impl Shots {
     /// Which zones' content differs from `o`'s, in the pacer's order.
     pub fn differs(&self, o: &Shots) -> [bool; ZONES] {
-        [self.board != o.board, self.notice != o.notice, self.next != o.next, self.hold != o.hold, self.stats != o.stats]
+        [
+            self.board != o.board,
+            self.notice != o.notice,
+            self.next != o.next,
+            self.hold != o.hold,
+            self.stats != o.stats,
+        ]
     }
 
     /// Takes zone `z` from `o`.

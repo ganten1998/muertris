@@ -439,14 +439,61 @@ mod wasm_host {
 /// One drawing command a pass issued, as `RecHost` keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cmd {
-    FillRect { x: i32, y: i32, w: i32, h: i32, gray: i32 },
-    OutlineRect { x: i32, y: i32, w: i32, h: i32, thickness: i32, gray: i32 },
-    Text { x: i32, y: i32, w: i32, h: i32, text: String, px_milli: i32 },
-    KitText { x: i32, y: i32, w: i32, h: i32, text: String, role: i32, flags: i32 },
+    FillRect {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        gray: i32,
+    },
+    OutlineRect {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        thickness: i32,
+        gray: i32,
+    },
+    Text {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        text: String,
+        px_milli: i32,
+    },
+    KitText {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        text: String,
+        role: i32,
+        flags: i32,
+    },
     /// A kit element (button, row, chip, select, checkbox, card, divider, icon, frame, pager), by name.
-    Element { kind: &'static str, id: i32, x: i32, y: i32, w: i32, h: i32, label: String },
-    Fill { x: i32, y: i32, w: i32, h: i32, gray: i32 },
-    Clip { x: i32, y: i32, w: i32, h: i32 },
+    Element {
+        kind: &'static str,
+        id: i32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        label: String,
+    },
+    Fill {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        gray: i32,
+    },
+    Clip {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
     ClipClear,
 }
 
@@ -859,7 +906,11 @@ impl Host for RecHost {
     fn button(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, icon: &str, _style: i32) -> i32 {
         self.read_text(label.len());
         let h = if h > 0 { h } else { 96 };
-        let w = if w > 0 { w } else { (RecHost::width_of(label, 44) + 2 * 30 + if icon.is_empty() { 0 } else { 96 }).max(h) };
+        let w = if w > 0 {
+            w
+        } else {
+            (RecHost::width_of(label, 44) + 2 * 30 + if icon.is_empty() { 0 } else { 96 }).max(h)
+        };
         let mut n = label_charge(label.len(), true) + CHARGE_BYTE * icon.len() as u64;
         n += 3 * self.shape_charge(x, y, w, h, CHARGE_CORNER);
         if !icon.is_empty() {
@@ -873,7 +924,9 @@ impl Host for RecHost {
         let h = if h > 0 { h } else { 96 };
         let w = if w > 0 { w } else { h };
         let (iw, ih) = self.inside(x, y, w, h);
-        let n = CHARGE_BYTE * icon.len() as u64 + 3 * self.shape_charge(x, y, w, h, CHARGE_CORNER) + icon_charge(iw.min(ih) as i64);
+        let n = CHARGE_BYTE * icon.len() as u64
+            + 3 * self.shape_charge(x, y, w, h, CHARGE_CORNER)
+            + icon_charge(iw.min(ih) as i64);
         self.element("icon_button", id, x, y, w, h, icon, n);
         w
     }
@@ -927,7 +980,9 @@ impl Host for RecHost {
         self.read_text(label.len());
         let h = if h > 0 { h } else { 90 };
         let w = self.rest_w(x, w);
-        let n = label_charge(label.len(), true) + self.shape_charge(x, y, w, h, 0) + 2 * (64 * 64 / 32 + 64 * 64 * 2)
+        let n = label_charge(label.len(), true)
+            + self.shape_charge(x, y, w, h, 0)
+            + 2 * (64 * 64 / 32 + 64 * 64 * 2)
             + icon_charge(64);
         self.element("checkbox", id, x, y, w, h, label, n);
         h

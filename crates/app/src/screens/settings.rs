@@ -182,13 +182,9 @@ pub fn page_on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
             1
         }
         Ev::Act(i) | Ev::Step(i, _) | Ev::Big(i, _) | Ev::Part(i, _) => match parts.get(i) {
-            Some(Part::Setting(id)) => {
-                if setting_step(app, *id, ev) {
-                    app.dirty = true;
-                    1
-                } else {
-                    0
-                }
+            Some(Part::Setting(id)) if setting_step(app, *id, ev) => {
+                app.dirty = true;
+                1
             }
             Some(Part::Reset) if matches!(ev, Ev::Act(_)) => {
                 app.save.settings.reset_page(app.page);

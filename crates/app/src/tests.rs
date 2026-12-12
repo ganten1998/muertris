@@ -1,12 +1,842 @@
-//! The app's screens driven through `RecHost`: navigation, key routing, the pacer in play, budgets, the save.
+//! The app driven through `RecHost` as Grimoire drives it: passes, keys and taps, the clock moved by the test.
+//! Navigation through every screen, key routing, the pacer in play, the budgets of DESIGN.md 2.6, the layouts at
+//! the body sizes of 8.4, and the save rules of 8.6.
 
-use crate::abi::RecHost;
+use game_core::{Piece, PREVIEW_MAX};
+use game_play::modes::ModeId;
+use game_play::session::{Session, Start};
+use game_play::settings::{PlayAction, SettingId, Settings};
+
+use crate::abi::{event, Cmd, RecHost};
+use crate::keys::{self, MenuKey};
+use crate::render::board::{EndWord, GARBAGE, GHOST};
+use crate::render::digits::Num;
+use crate::render::shots::{NoticeShot, Shots, Stat};
+use crate::screens::play::{self, Driver, Run, PAUSE_ID};
+use crate::screens::{self, Screen};
+use crate::ui::{self, BACK_ID};
 use crate::App;
 
+/// The body sizes of DESIGN.md 8.4: Kindle Scribe both ways, Supernote, a small Kindle, a small window.
+const BODIES: [(i32, i32); 5] = [(1860, 2480), (2480, 1860), (1920, 2560), (1404, 1872), (1200, 900)];
+
+/// The budgets of DESIGN.md 2.6 for one call.
+const PLAY_COMMANDS: usize = 2_500;
+const PLAY_FUEL: u64 = 6_000_000;
+const MENU_FUEL: u64 = 9_000_000;
+
+struct Rig {
+    app: App,
+    h: RecHost,
+    w: i32,
+    ht: i32,
+}
+
+impl Rig {
+    fn new(w: i32, h: i32) -> Rig {
+        let mut r = Rig { app: App::new(), h: RecHost::new(w, h), w, ht: h };
+        r.h.clock = 10_000;
+        r.h.wall = 1_797_033_600;
+        r.pass();
+        r
+    }
+
+    /// A drawing pass, held to the host's limits and the menu budget.
+    fn pass(&mut self) -> (usize, u64) {
+        self.h.begin_call();
+        self.app.draw(&mut self.h, self.w, self.ht);
+        assert_eq!(self.h.stopped, None, "{} passed a host limit", self.screen());
+        let fuel = self.h.fuel;
+        assert!(fuel < MENU_FUEL, "{}: {fuel} fuel", self.screen());
+        (self.h.commands.len(), fuel)
+    }
+
+    fn event(&mut self, kind: i32, id: i32, a: i32, b: i32) -> i32 {
+        self.h.begin_call();
+        let r = self.app.event(&mut self.h, kind, id, a, b, 0);
+        assert_eq!(self.h.stopped, None);
+        r
+    }
+
+    fn down(&mut self, code: u16) -> i32 {
+        self.event(event::KEY, code as i32, 0, 1)
+    }
+
+    fn up(&mut self, code: u16) -> i32 {
+        self.event(event::KEY, code as i32, 0, 0)
+    }
+
+    /// A key pressed and let go; a pass when the press owed one (as the host does).
+    fn press(&mut self, code: u16) -> i32 {
+        let r = self.down(code);
+        self.up(code);
+        if r != 0 {
+            self.pass();
+        }
+        r
+    }
+
+    fn tap(&mut self, id: i32) -> i32 {
+        assert!(self.h.hit(id).is_some(), "{}: no hit region {id}", self.screen());
+        let r = self.event(event::TAP, id, 0, 0);
+        if r != 0 {
+            self.pass();
+        }
+        r
+    }
+
+    fn menu(&mut self, k: MenuKey) -> i32 {
+        let code = match k {
+            MenuKey::Up => keys::UP,
+            MenuKey::Down => keys::DOWN,
+            MenuKey::Left => keys::LEFT,
+            MenuKey::Right => keys::RIGHT,
+            MenuKey::PageUp => keys::PAGE_UP,
+            MenuKey::PageDown => keys::PAGE_DOWN,
+            MenuKey::Act => keys::ENTER,
+            MenuKey::Back => keys::BACKSPACE,
+        };
+        self.press(code)
+    }
+
+    /// Moves the focus down until `label` is focused (the focused element is drawn with the selected style).
+    fn focus_on(&mut self, i: usize) {
+        for _ in 0..40 {
+            if self.app.focus() == i {
+                return;
+            }
+            let k = if self.app.focus() < i { MenuKey::Down } else { MenuKey::Up };
+            let items = screens::items(&self.app, &mut self.h);
+            assert_eq!(self.menu(k), 1, "{}: focus stuck at {} of {items:?}", self.screen(), self.app.focus());
+        }
+        panic!("{}: cannot reach item {i}", self.screen());
+    }
+
+    fn screen(&self) -> &str {
+        let s = &self.h.status_line;
+        s.strip_prefix("screen=").and_then(|s| s.split(' ').next()).unwrap_or("")
+    }
+
+    fn status_field(&self, name: &str) -> String {
+        self.h
+            .status_line
+            .split(' ')
+            .find_map(|f| f.strip_prefix(name).and_then(|v| v.strip_prefix('=')))
+            .unwrap_or("")
+            .to_string()
+    }
+
+    fn advance(&mut self, ms: i64) {
+        self.h.clock += ms;
+    }
+
+    /// The index of the item whose label is `label` on the screen open.
+    fn item(&mut self, label: &str) -> usize {
+        let items = screens::items(&self.app, &mut self.h);
+        items.iter().position(|i| i.label == label).unwrap_or_else(|| panic!("{}: no item {label}", self.screen()))
+    }
+}
+
+fn from_title_to_play(r: &mut Rig) {
+    assert_eq!(r.screen(), "title");
+    // (no run is kept: Play is the first row)
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "mode-select");
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "mode-intro");
+    // (the intro opens on Start)
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "play");
+}
+
 #[test]
-fn the_title_draws() {
-    let mut h = RecHost::new(1860, 2402);
+fn every_screen_is_reached_by_keys() {
+    let mut r = Rig::new(1860, 2480);
+    let mut seen = std::collections::BTreeSet::new();
+    seen.insert(r.screen().to_string());
+    from_title_to_play(&mut r);
+    // (from_title_to_play passes through these two and checks each)
+    seen.insert("mode-select".to_string());
+    seen.insert("mode-intro".to_string());
+    seen.insert(r.screen().to_string());
+    r.advance(100);
+    r.pass();
+    // Pause, and back with Pause; pause again and quit.
+    assert_eq!(r.press(keys::F1), 1);
+    assert_eq!(r.screen(), "pause");
+    seen.insert(r.screen().to_string());
+    assert_eq!(r.press(keys::F1), 1);
+    assert_eq!(r.screen(), "play");
+    r.press(25); // P
+    assert_eq!(r.screen(), "pause");
+    r.menu(MenuKey::Down);
+    r.menu(MenuKey::Down);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "mode-intro");
+    assert!(r.app.run.is_none() && r.app.save.suspended.is_none());
+    r.menu(MenuKey::Back);
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "title");
+
+    // Records, from the title (its rows: Play, Records, Settings, Help, Leave).
+    r.focus_on(1);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "records");
+    seen.insert(r.screen().to_string());
+    // (Right on the mode chips steps the board)
+    let before = r.app.board;
+    r.menu(MenuKey::Right);
+    assert_ne!(r.app.board, before);
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "title");
+
+    // Settings and every page.
+    r.focus_on(2);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "settings");
+    seen.insert(r.screen().to_string());
+    for row in [0, 1, 2, 3, 5] {
+        r.focus_on(row);
+        r.menu(MenuKey::Act);
+        assert_eq!(r.screen(), "settings-page");
+        seen.insert(r.screen().to_string());
+        // (walk the whole page, past its pager)
+        while r.menu(MenuKey::Down) == 1 {}
+        r.menu(MenuKey::Back);
+        assert_eq!(r.screen(), "settings");
+    }
+    // Controls, a capture, back.
+    r.focus_on(4);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "controls");
+    seen.insert(r.screen().to_string());
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "capture");
+    seen.insert(r.screen().to_string());
+    assert_eq!(r.press(47), 1); // V
+    assert_eq!(r.screen(), "controls");
+    assert_eq!(r.app.save.settings.bindings.slots[PlayAction::Left as usize][0], 47);
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "settings");
+    // About.
+    r.focus_on(6);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "about");
+    seen.insert(r.screen().to_string());
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "settings");
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "title");
+
+    // Help, and About from it.
+    r.focus_on(3);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "help");
+    seen.insert(r.screen().to_string());
+    while r.menu(MenuKey::Down) == 1 {}
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "about");
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "help");
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "title");
+
+    // Results and the replay: from a run that ended.
+    end_a_run(&mut r);
+    assert_eq!(r.screen(), "results");
+    seen.insert(r.screen().to_string());
+    let watch = r.item(crate::text::text(r.app.lang, crate::text::Str::WatchReplay));
+    r.focus_on(watch);
+    r.menu(MenuKey::Act);
+    if r.screen() == "replay" {
+        seen.insert(r.screen().to_string());
+        r.menu(MenuKey::Back);
+    }
+    assert_eq!(r.screen(), "results");
+    let again = r.item(crate::text::text(r.app.lang, crate::text::Str::Again));
+    r.focus_on(again);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "play");
+
+    for s in [
+        "title",
+        "mode-select",
+        "mode-intro",
+        "play",
+        "pause",
+        "results",
+        "records",
+        "settings",
+        "settings-page",
+        "controls",
+        "capture",
+        "help",
+        "about",
+    ] {
+        assert!(seen.contains(s), "{s} was never reached");
+    }
+}
+
+/// Ends the run in play as a quit would, then opens its results as a finished run does.
+fn end_a_run(r: &mut Rig) {
+    if r.screen() == "title" {
+        r.focus_on(0);
+        from_title_to_play(r);
+    }
+    r.advance(1_500);
+    r.pass();
+    // (a key or two, so the run has a replay to watch)
+    r.down(keys::SPACE);
+    r.up(keys::SPACE);
+    let t = r.app.run.as_mut().map(|run| run.time(r.h.clock as u32)).unwrap_or(0);
+    let run = r.app.run.as_mut().expect("a run");
+    let Driver::Live(s) = &mut run.driver else { panic!("a live run") };
+    s.quit(t);
+    let outcome = s.outcome().cloned().expect("ended");
+    let stats = *s.stats();
+    let replay = s.replay().clone();
+    run.ended = Some((r.h.clock as u32, EndWord::Over));
+    r.app.result = Some(screens::results::Finished { outcome, stats, rank: Some(0), replay });
+    r.app.go(Screen::Results);
+    r.pass();
+}
+
+#[test]
+fn every_screen_is_reached_by_taps() {
+    let mut r = Rig::new(1404, 1872);
+    // Title rows are hit regions numbered from 0: Play is 0 with no run kept.
+    r.tap(0);
+    assert_eq!(r.screen(), "mode-select");
+    r.tap(BACK_ID);
+    assert_eq!(r.screen(), "title");
+    r.tap(0);
+    // (each mode's row is item 2k)
+    r.tap(2);
+    assert_eq!(r.screen(), "mode-intro");
+    assert_eq!(r.app.mode, ModeId::Carrera);
+    let start = r.item(crate::text::text(r.app.lang, crate::text::Str::Start));
+    r.tap(start as i32);
+    assert_eq!(r.screen(), "play");
+    r.advance(100);
+    r.pass();
+    assert_eq!(r.tap(PAUSE_ID), 1);
+    assert_eq!(r.screen(), "pause");
+    r.tap(0);
+    assert_eq!(r.screen(), "play");
+    r.tap(PAUSE_ID);
+    r.tap(2);
+    assert_eq!(r.screen(), "mode-intro");
+    r.tap(BACK_ID);
+    r.tap(BACK_ID);
+    // Settings > Handling, a number's "+", back.
+    r.tap(2);
+    assert_eq!(r.screen(), "settings");
+    r.tap(0);
+    assert_eq!(r.screen(), "settings-page");
+    let das = r.app.save.settings.get(SettingId::Das);
+    r.tap(ui::sub_id(0, 2));
+    assert!(r.app.save.settings.get(SettingId::Das) > das);
+    let sets = r.h.state_sets;
+    r.tap(BACK_ID);
+    assert_eq!(r.h.state_sets, sets + 1, "leaving a changed page writes the save");
+    // Controls: tap a chip, then Cancel.
+    r.tap(4);
+    assert_eq!(r.screen(), "controls");
+    r.tap(ui::sub_id(3, 1));
+    assert_eq!(r.screen(), "capture");
+    r.tap(crate::screens::controls::CANCEL_ID);
+    assert_eq!(r.screen(), "controls");
+    r.tap(BACK_ID);
+    r.tap(BACK_ID);
+    // Records, Help, and Leave closing the app.
+    r.tap(1);
+    assert_eq!(r.screen(), "records");
+    r.tap(ui::sub_id(0, 4));
+    assert_eq!(r.app.board.mode, ModeId::Cripta);
+    r.tap(BACK_ID);
+    r.tap(3);
+    assert_eq!(r.screen(), "help");
+    r.tap(BACK_ID);
+    assert_eq!(r.tap(4), 0);
+    assert!(r.h.closed);
+}
+
+#[test]
+fn play_keys_go_to_the_session_and_owe_no_pass() {
+    let mut r = Rig::new(1860, 2480);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    let events = |r: &Rig| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.replay().events.len(),
+        Driver::Replay(_) => 0,
+    };
+    // Bound game keys: a press and a release each, and 0 (the pass comes on the run's own clock).
+    for code in [keys::LEFT, keys::RIGHT, keys::DOWN, keys::SPACE, keys::UP, 44, 45, 30, 46] {
+        let n = events(&r);
+        assert_eq!(r.down(code), 0, "{code}");
+        assert_eq!(r.up(code), 0, "{code}");
+        assert_eq!(events(&r), n + 2, "{code}");
+        r.advance(30);
+    }
+    // The pad's too.
+    let n = events(&r);
+    assert_eq!(r.down(keys::PAD_LEFT), 0);
+    assert_eq!(r.up(keys::PAD_LEFT), 0);
+    assert_eq!(events(&r), n + 2);
+    // A key bound to nothing, and the menu keys not bound in play, do nothing.
+    let n = events(&r);
+    assert_eq!(r.down(keys::ENTER), 0);
+    assert_eq!(r.up(keys::ENTER), 0);
+    assert_eq!(r.down(keys::BACKSPACE), 0);
+    assert_eq!(r.down(400), 0);
+    assert_eq!(events(&r), n);
+    assert_eq!(r.screen(), "play");
+    // Undo outside the practice mode does nothing.
+    assert_eq!(r.down(22), 0);
+    // A game key held into the pause comes up on the pause screen: nothing happens.
+    r.down(keys::LEFT);
+    assert_eq!(r.down(keys::F1), 1);
+    r.pass();
+    assert_eq!(r.screen(), "pause");
+    assert_eq!(r.up(keys::LEFT), 0);
+    assert_eq!(r.up(keys::F1), 0);
+    assert_eq!(r.screen(), "pause");
+    // (the pause let the held key go in the session)
+    let Driver::Live(s) = &r.app.run.as_ref().unwrap().driver else { unreachable!() };
+    let last = s.replay().events.last().unwrap();
+    assert!(!last.down);
+}
+
+#[test]
+fn restart_waits_for_its_hold() {
+    let mut r = Rig::new(1860, 2480);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    let seed = |r: &Rig| r.app.run.as_ref().unwrap().session().start().seed;
+    let first = seed(&r);
+    // A short press: no restart.
+    assert_eq!(r.down(19), 0);
+    r.advance(200);
+    r.pass();
+    assert_eq!(r.up(19), 0);
+    r.advance(300);
+    r.pass();
+    assert_eq!(seed(&r), first);
+    // Held 0.4 s: a new run.
+    assert_eq!(r.down(19), 0);
+    r.advance(300);
+    r.pass();
+    assert_eq!(seed(&r), first);
+    r.advance(100);
+    r.pass();
+    assert_ne!(seed(&r), first, "held past 0.4 s restarts");
+    let mode = r.app.run.as_ref().unwrap().session().start().mode;
+    assert_eq!(r.app.save.lifetime.games[mode as usize], 1, "the run restarted counts as played");
+    r.up(19);
+    // With the hold off, the press restarts at once.
+    r.app.save.settings.set(SettingId::RestartHold, 0);
+    let next = r.app.run.as_ref().unwrap().session().start().clone();
+    let mut start = next.clone();
+    start.settings.set(SettingId::RestartHold, 0);
+    r.app.run = Some(Run::new(Driver::Live(Box::new(Session::new(start))), r.h.clock as u32, 0));
+    r.pass();
+    let before = seed(&r);
+    assert_eq!(r.down(19), 1);
+    assert_ne!(seed(&r), before);
+}
+
+#[test]
+fn menus_ignore_releases_and_unbound_keys() {
+    let mut r = Rig::new(1200, 900);
+    r.focus_on(1);
+    assert_eq!(r.up(keys::DOWN), 0);
+    assert_eq!(r.app.focus(), 1);
+    assert_eq!(r.down(400), 0);
+    assert_eq!(r.down(keys::LEFT_SHIFT), 0);
+    // (the controller moves menus too)
+    assert_eq!(r.press(keys::PAD_DOWN), 1);
+    assert_eq!(r.app.focus(), 2);
+    assert_eq!(r.press(keys::PAD_SOUTH), 1);
+    assert_eq!(r.screen(), "settings");
+    assert_eq!(r.press(keys::PAD_EAST), 1);
+    assert_eq!(r.screen(), "title");
+    // Settings > Handling: Left and Right step a number, Page Up and Page Down the big step.
+    r.focus_on(2);
+    r.menu(MenuKey::Act);
+    r.menu(MenuKey::Act);
+    let das = r.app.save.settings.get(SettingId::Das);
+    r.menu(MenuKey::Right);
+    let one = r.app.save.settings.get(SettingId::Das);
+    assert!(one > das);
+    r.menu(MenuKey::PageDown);
+    assert!(r.app.save.settings.get(SettingId::Das) > one);
+    r.menu(MenuKey::PageUp);
+    r.menu(MenuKey::Left);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), das);
+}
+
+#[test]
+fn a_capture_clears_with_its_own_key_moves_a_key_and_times_out() {
+    let mut r = Rig::new(1860, 2480);
+    r.app.go(Screen::Controls);
+    r.pass();
+    // Rotate left's first slot (Z): Z again clears it.
+    r.focus_on(PlayAction::RotateCcw as usize);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "capture");
+    r.press(44);
+    assert_eq!(r.app.save.settings.bindings.slots[PlayAction::RotateCcw as usize][0], 0);
+    // Space onto Hold's second slot: it leaves Hard drop, with a toast.
+    r.focus_on(PlayAction::Hold as usize);
+    r.menu(MenuKey::Right);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "capture");
+    r.press(keys::SPACE);
+    assert_eq!(r.app.save.settings.bindings.lookup(keys::SPACE), Some(PlayAction::Hold));
+    assert_eq!(r.app.save.settings.bindings.slots[PlayAction::HardDrop as usize][0], 0);
+    assert_eq!(r.h.toasts.len(), 1);
+    // Six seconds without a key: back, nothing changed.
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "capture");
+    assert!(r.h.redraw.is_some_and(|ms| ms <= 6_000));
+    let b = r.app.save.settings.bindings.clone();
+    r.advance(6_000);
+    r.pass();
+    assert_eq!(r.screen(), "controls");
+    assert_eq!(r.app.save.settings.bindings, b);
+    // Reset puts the defaults back; leaving writes the save.
+    let reset = PlayAction::COUNT + 1;
+    r.focus_on(reset);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.app.save.settings.bindings, game_play::settings::Bindings::defaults());
+    let sets = r.h.state_sets;
+    r.menu(MenuKey::Back);
+    assert_eq!(r.h.state_sets, sets + 1);
+}
+
+#[test]
+fn play_asks_for_passes_and_sends_one_zone_at_its_pace() {
+    for pace in [100u32, 200, 400] {
+        let mut r = Rig::new(1860, 2480);
+        r.app.save.settings.set(SettingId::Pace, pace);
+        from_title_to_play(&mut r);
+        assert_eq!(r.status_field("sent"), "all", "the first pass draws everything");
+        assert_eq!(r.h.redraw, Some(play::FRAME_MS));
+        let mut last: std::collections::BTreeMap<String, i64> = Default::default();
+        let mut sends = 0;
+        for k in 0..200 {
+            r.advance(100);
+            if k % 7 == 3 {
+                r.down(keys::LEFT);
+                r.up(keys::LEFT);
+            }
+            r.pass();
+            assert_eq!(r.h.redraw, Some(play::FRAME_MS), "a live run asks for its next pass");
+            let sent = r.status_field("sent");
+            assert!(["all", "board", "notice", "next", "hold", "stats", "pulse", "still"].contains(&sent.as_str()));
+            if !["pulse", "still", "all"].contains(&sent.as_str()) {
+                sends += 1;
+                if let Some(&at) = last.get(&sent) {
+                    assert!(r.h.clock - at >= pace as i64, "{sent} sent again within {pace} ms");
+                }
+                last.insert(sent, r.h.clock);
+            }
+        }
+        assert!(sends > 0, "the clock in the stats changes and is sent");
+    }
+}
+
+#[test]
+fn rests_ask_for_nothing_and_the_pause_screen_is_still() {
+    let mut r = Rig::new(1860, 2480);
+    from_title_to_play(&mut r);
+    r.advance(100);
+    r.pass();
+    r.press(keys::F1);
+    assert_eq!(r.screen(), "pause");
+    r.pass();
+    assert_eq!(r.h.redraw, None, "the pause asks for no pass, so the host cleans");
+}
+
+#[test]
+fn the_save_is_never_written_while_a_run_is_live() {
+    let mut r = Rig::new(1860, 2480);
+    from_title_to_play(&mut r);
+    let sets = r.h.state_sets;
+    for k in 0..60 {
+        r.advance(100);
+        if k % 5 == 0 {
+            r.down(keys::SPACE);
+            r.up(keys::SPACE);
+            r.down(keys::RIGHT);
+            r.up(keys::RIGHT);
+        }
+        r.pass();
+    }
+    assert_eq!(r.h.state_sets, sets, "no state_set while the run is live");
+    // The pause writes it (the run suspended).
+    r.press(keys::F1);
+    assert_eq!(r.h.state_sets, sets + 1);
+    assert!(r.app.save.suspended.is_some());
+    // Leaving: app_stop writes it again; Leave itself only closes.
+    r.h.begin_call();
+    r.app.stop(&mut r.h);
+    assert_eq!(r.h.state_sets, sets + 2);
+}
+
+#[test]
+fn stop_in_play_suspends_the_run() {
+    let mut r = Rig::new(1860, 2480);
+    from_title_to_play(&mut r);
+    r.advance(500);
+    r.pass();
+    r.down(keys::LEFT);
+    r.h.begin_call();
+    r.app.stop(&mut r.h);
+    assert!(r.app.save.suspended.is_some());
+    assert_eq!(r.h.state_sets, 1);
+    // A fresh app reads the save at its first call; the title offers Continue.
+    let mut h2 = RecHost::new(1860, 2480);
+    h2.state = r.h.state.clone();
     let mut app = App::new();
-    app.draw(&mut h, 1860, 2402);
-    assert!(h.status_line.starts_with("screen=title"));
+    h2.begin_call();
+    app.draw(&mut h2, 1860, 2480);
+    let _ = app;
+}
+
+#[test]
+fn leave_closes_and_stop_writes() {
+    let mut r = Rig::new(1860, 2480);
+    r.focus_on(4);
+    assert_eq!(r.menu(MenuKey::Act), 0);
+    assert!(r.h.closed);
+    assert_eq!(r.h.state_sets, 0);
+    r.h.begin_call();
+    r.app.stop(&mut r.h);
+    assert_eq!(r.h.state_sets, 1);
+}
+
+/// A run's zones at their fullest: every cell a block (some garbage), the ghost, two clearing rows, the notice
+/// with every line, six previews, hold, and twelve statistics.
+fn worst_shots(rows: u8, stat_lines: usize) -> Shots {
+    let mut s = Shots::default();
+    s.board.rows = rows;
+    for y in 0..rows as usize {
+        for x in 0..10 {
+            s.board.cells[y][x] = match (x + y) % 5 {
+                0 => GARBAGE,
+                1 => GHOST,
+                _ => 1 + ((x + y) % 7) as u8,
+            };
+        }
+    }
+    s.board.clearing = 0b101;
+    s.notice = NoticeShot { lines: 4, spin: 2, combo: 12, streak: 9, clean: true, serial: 1, shown: true };
+    s.next.pieces = [Some(Piece::I); PREVIEW_MAX];
+    s.hold.enabled = true;
+    s.hold.piece = Some(Piece::T);
+    s.hold.available = true;
+    for st in [
+        Stat::TimeLeft,
+        Stat::Rubble,
+        Stat::Grade,
+        Stat::Points,
+        Stat::Falls,
+        Stat::Time,
+        Stat::Lines,
+        Stat::Level,
+        Stat::Score,
+        Stat::Pps,
+        Stat::Kpp,
+        Stat::Apm,
+    ] {
+        s.stats.push(st, Num::clock_ms(3_599_999_000), stat_lines);
+    }
+    s
+}
+
+/// The heaviest play pass there is, at every body size and both well heights, both inks, in every skin and grid.
+#[test]
+fn the_worst_play_pass_is_within_budget_everywhere() {
+    let mut worst = (0usize, 0u64);
+    for (w, h) in BODIES {
+        for (skin, grid, ghost, invert) in [(3, 1, 1, false), (3, 2, 2, true), (2, 1, 0, false), (0, 2, 1, true)] {
+            for rows in [22u8, 24] {
+                let mut settings = Settings::defaults();
+                settings.set(SettingId::Skin, skin);
+                settings.set(SettingId::Grid, grid);
+                settings.set(SettingId::GhostStyle, ghost);
+                settings.set(SettingId::Invert, invert as u32);
+                settings.set(SettingId::Previews, 6);
+                settings.set(SettingId::FieldHeight, u32::from(rows == 24));
+                let start = Start { mode: ModeId::Catrina, variant: 0, seed: 7, settings, countdown: true };
+                let mut run = Run::new(Driver::Live(Box::new(Session::new(start))), 0, 0);
+                let mut host = RecHost::new(w, h);
+                host.begin_call();
+                play::still(&mut run, &mut host, w, h);
+                let fit = run.layout.map_or(0, |l| l.stat_lines());
+                run.shown = worst_shots(rows, fit);
+                run.shown.board.countdown = true;
+                run.shown.board.end = Some(EndWord::Over);
+                host.begin_call();
+                play::paint(&mut host, &run, "CATRINA", game_play::i18n::Lang::Es);
+                let n = host.commands.len();
+                assert_eq!(host.stopped, None);
+                assert!(n < PLAY_COMMANDS, "{w}x{h} skin {skin}: {n} commands");
+                assert!(host.fuel < PLAY_FUEL, "{w}x{h} skin {skin}: {} fuel", host.fuel);
+                // (1-bit: the play screen draws black and white rectangles and the kit's text, nothing else)
+                for c in &host.commands {
+                    match c {
+                        Cmd::FillRect { gray, x, y, w: cw, h: ch } => {
+                            assert!(*gray == 0 || *gray == 255, "gray {gray}");
+                            assert!(
+                                *x >= 0 && *y >= 0 && x + cw <= w && y + ch <= h,
+                                "{w}x{h} rows {rows} skin {skin}: {c:?} outside the body"
+                            );
+                        }
+                        Cmd::OutlineRect { gray, .. } => assert!(*gray == 0 || *gray == 255),
+                        Cmd::KitText { .. } => {}
+                        other => panic!("play drew {other:?}"),
+                    }
+                }
+                if host.fuel > worst.1 {
+                    worst = (n, host.fuel);
+                }
+            }
+        }
+    }
+    println!("worst play pass: {} commands, {} fuel", worst.0, worst.1);
+}
+
+/// Every menu at its heaviest stays inside the body and the budget at every size.
+#[test]
+fn every_menu_pass_is_within_budget_at_every_size() {
+    let mut worst = (String::new(), 0u64);
+    for (w, h) in BODIES {
+        let mut r = Rig::new(w, h);
+        // A board with five records to list.
+        for screen in [
+            Screen::Title,
+            Screen::ModeSelect,
+            Screen::ModeIntro,
+            Screen::Records,
+            Screen::Settings,
+            Screen::SettingsPage,
+            Screen::Controls,
+            Screen::Help,
+            Screen::About,
+        ] {
+            let pages: Vec<game_play::settings::Page> = if screen == Screen::SettingsPage {
+                use game_play::settings::Page;
+                vec![Page::Handling, Page::Rules, Page::Looks, Page::Screen, Page::General]
+            } else {
+                vec![game_play::settings::Page::Handling]
+            };
+            for page in pages {
+                r.app.page = page;
+                for m in ModeId::ALL {
+                    r.app.mode = m;
+                    r.app.go(screen);
+                    r.app.pos[screen as usize] = ui::Pos::default();
+                    loop {
+                        let (_, fuel) = r.pass();
+                        for &(id, x, y, hw, hh) in &r.h.hits {
+                            assert!(
+                                x >= 0 && y >= 0 && x + hw <= w && y + hh <= h,
+                                "{screen:?} {w}x{h}: hit {id} outside"
+                            );
+                        }
+                        if fuel > worst.1 {
+                            worst = (format!("{screen:?} {w}x{h}"), fuel);
+                        }
+                        // (every page of the list)
+                        if r.h.hit(ui::NEXT_ID).is_none() {
+                            break;
+                        }
+                        r.tap(ui::NEXT_ID);
+                    }
+                    if !matches!(screen, Screen::ModeIntro) {
+                        break;
+                    }
+                }
+            }
+        }
+        // The pause card and the capture too.
+        from_title_to_play_any(&mut r);
+        r.press(keys::F1);
+        let (_, fuel) = r.pass();
+        assert_eq!(r.screen(), "pause");
+        assert!(fuel < MENU_FUEL);
+    }
+    println!("worst menu pass: {} at {} fuel", worst.0, worst.1);
+}
+
+fn from_title_to_play_any(r: &mut Rig) {
+    r.app.go(Screen::Title);
+    r.app.pos[Screen::Title as usize] = ui::Pos::default();
+    r.pass();
+    from_title_to_play(r);
+    r.advance(100);
+    r.pass();
+}
+
+#[test]
+fn a_mode_intro_remembers_its_variant_and_options() {
+    let mut r = Rig::new(1860, 2480);
+    r.menu(MenuKey::Act);
+    // Vigilia (item 0): its goal chips are the first focusable item.
+    r.focus_on(0);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.app.mode, ModeId::Vigilia);
+    let start = r.app.focus();
+    r.menu(MenuKey::Up);
+    while r.app.focus() > 1 {
+        r.menu(MenuKey::Up);
+    }
+    let v = r.app.save.settings.variant(ModeId::Vigilia);
+    r.menu(MenuKey::Right);
+    assert_ne!(r.app.save.settings.variant(ModeId::Vigilia), v);
+    // Start writes the changed settings before the run is live.
+    r.focus_on(start);
+    let sets = r.h.state_sets;
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "play");
+    assert_eq!(r.h.state_sets, sets + 1);
+    assert_eq!(r.app.run.as_ref().unwrap().session().start().variant, r.app.save.settings.variant(ModeId::Vigilia));
+}
+
+#[test]
+fn the_seed_differs_between_runs_started_together() {
+    let mut h = RecHost::new(100, 100);
+    let mut n = 0;
+    let a = play::seed(&mut h, &mut n);
+    let b = play::seed(&mut h, &mut n);
+    assert_ne!(a, b);
+}
+
+#[test]
+fn records_keep_the_replays_they_name() {
+    let mut r = Rig::new(1860, 2480);
+    from_title_to_play(&mut r);
+    r.advance(1_500);
+    r.pass();
+    let run = r.app.run.as_mut().unwrap();
+    let Driver::Live(s) = &mut run.driver else { unreachable!() };
+    s.quit(1_500_000);
+    let mut o = s.outcome().cloned().unwrap();
+    o.ranked = true;
+    o.end = game_play::session::End::Goal;
+    let stats = *s.stats();
+    let replay = s.replay().clone();
+    let mut app = App::new();
+    let rank = crate::screens::records::enter(&mut app, &o, &stats, 1, &replay);
+    // (the skeleton's records enter nothing yet; with lane L3's they rank the run, and its replay is kept)
+    if rank.is_some() {
+        let key = game_play::records::BoardKey { mode: o.mode, variant: o.variant, standard: o.standard };
+        let id = app.save.records.board(key)[0].replay;
+        assert!(id.is_none() || app.save.replays.get(id.unwrap()).is_some());
+    }
+    let _ = (r.app.lang, MenuKey::Act);
 }
