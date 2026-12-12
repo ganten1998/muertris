@@ -435,6 +435,12 @@ impl Game {
         sink.event(&Event::Garbage { rows });
         if !ok {
             self.top_out(TopOut::PushedOut, sink);
+        } else if self.lock_due.is_some() && !self.grounded() {
+            // A piece resting on the floor now rests on the new row, which holds it up unless its hole is under
+            // every cell the piece stood on: then it has left the ground and falls again from this moment, and
+            // lands afresh (Landed, a new lock delay or, with no resets left, an at-once lock).
+            self.lock_due = None;
+            self.piece_moved(t, false, sink);
         }
         self.advance(t, sink);
     }
@@ -474,6 +480,8 @@ impl Game {
             return;
         }
         self.phase = Phase::Stopped;
+        // (rows waiting to clear stay on the board as they were; they are no longer waiting)
+        self.clearing = 0;
         self.clear_timers();
         self.bump();
     }
@@ -1285,8 +1293,12 @@ impl Game {
             }
             _ => return None,
         };
-        if phase == Phase::Falling && active.is_none() {
-            return None;
+        // (a piece is in play only while falling, or kept by stop, and it always fits the stack)
+        match (phase, active) {
+            (Phase::Falling, None) => return None,
+            (Phase::Falling | Phase::Stopped, Some(a)) if !board.fits(&a) => return None,
+            (Phase::Ready | Phase::Entry | Phase::Clearing | Phase::Over(_), Some(_)) => return None,
+            _ => {}
         }
         let hold_piece = match r.u8()? {
             0 => None,
@@ -1330,6 +1342,9 @@ impl Game {
         }
         let pending_over = r.bool()?;
         let pending = *r.take::<ROWS>()?;
+        if pending[pending_len as usize..].iter().any(|&h| h != 0) {
+            return None;
+        }
         let pieces = r.u32()?;
         let lines = r.u32()?;
         let combo = match (r.u8()?, r.u16()?) {

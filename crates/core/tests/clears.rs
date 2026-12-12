@@ -306,6 +306,40 @@ fn a_grounded_piece_stays_grounded_as_garbage_comes_in() {
 }
 
 #[test]
+fn a_piece_on_the_floor_over_the_new_hole_falls_again() {
+    // An upright I stands on the floor in column 5; the new row's hole is right under it.
+    for soft in [false, true] {
+        let mut log = Log::default();
+        let mut g = game(Rules::default(), Timing::default(), &[Piece::I], Board::new(), &mut log);
+        cmd(&mut g, ms(10), Command::Rotate(Turn::Cw), &mut log);
+        cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
+        assert_eq!(g.active(), Some(at(Piece::I, Rot::Right, 3, 0)));
+        if !soft {
+            cmd(&mut g, ms(15), Command::SoftDrop(None), &mut log);
+        }
+        log.take();
+        g.add_garbage(ms(20), &[5], &mut log);
+        if soft {
+            // (the soft drop still held takes it down into the hole at once, where it lands afresh)
+            assert_eq!(
+                log.take(),
+                vec![Event::Garbage { rows: 1 }, Event::Fell { rows: 1, soft: true }, Event::Landed]
+            );
+            assert_eq!(g.active(), Some(at(Piece::I, Rot::Right, 3, 0)));
+            assert_eq!(g.lock_due(), Some(ms(520)));
+        } else {
+            assert_eq!(log.take(), vec![Event::Garbage { rows: 1 }]);
+            assert_eq!(g.active(), Some(at(Piece::I, Rot::Right, 3, 1)));
+            assert!(!g.grounded());
+            assert_eq!((g.lock_due(), g.next_deadline()), (None, Some(ms(1_020))));
+            g.advance(ms(1_020), &mut log);
+            assert_eq!(log.take(), vec![Event::Fell { rows: 1, soft: false }, Event::Landed]);
+            assert_eq!(g.lock_due(), Some(ms(1_520)));
+        }
+    }
+}
+
+#[test]
 fn garbage_that_comes_while_rows_wait_to_clear_comes_in_after_the_collapse() {
     let mut log = Log::default();
     let timing = Timing { clear_delay: ms(300), ..still() };
