@@ -1,0 +1,78 @@
+# Device test
+
+The owner's checklist for a build on a device (DESIGN.md 8.9). Sessions build and test natively and in
+`host-sim`; only the owner installs. Tick each line on each device tried: Kindle Scribe (portrait and landscape)
+and Supernote Manta at least.
+
+## Install
+
+- [ ] `make check` passed on the commit being tried (or at least `make pack`).
+- [ ] Grimoire's Developer mode is on (Settings > System).
+- [ ] Copy `dist/muertris/` into the device's `grimoire/packages/import/` (on a Kindle
+      `/mnt/us/grimoire/packages/import/`), open the Package Store, and install Muertris from the import list.
+- [ ] Muertris opens on its Title: calavera, the name, a papel picado rule, the rows. No status bar.
+- [ ] The icon in the launcher is the calavera.
+
+## Keys and controllers
+
+With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a controller only then):
+
+- [ ] Keyboard, menus: arrows move, Enter, keypad Enter and Space choose, Backspace goes back, Page Up and Page
+      Down jump or take a number's big step.
+- [ ] Keyboard, play: Left, Right, Down, Space, Up or X, Z, A, C, F1 or P, R held, as Help says.
+- [ ] A controller: the D-pad moves in menus and play, South chooses, East goes back, Start pauses, Select held
+      restarts, the face and shoulder buttons do what Settings > Controls shows.
+- [ ] Settings > Controls: change a key, press it again to clear it, bind a key used elsewhere (a toast says it
+      moved), let the capture time out (6 s, nothing changes), Reset to defaults.
+- [ ] Shift and Ctrl alone do nothing (Grimoire does not pass a lone modifier yet: DESIGN.md 12.1). C holds and Z
+      rotates left.
+
+With Settings > Shortcuts **off**:
+
+- [ ] Note what still reaches the game (on a Kindle: nothing from a keyboard or a controller is expected).
+
+## Leaving and coming back
+
+- [ ] Esc in play leaves the app. Open it again: the Title offers Continue; Continue opens the run on the pause
+      screen as it was (board, next, hold, time), and Resume plays on.
+- [ ] The two-finger swipe does the same.
+- [ ] Pause, then leave from the pause screen: the same.
+- [ ] Sleep the device mid-run and wake it: the run waits on the pause screen, nothing was played while asleep.
+- [ ] Leave from the Title (the Leave row): the app closes; settings changed before are still there next time.
+
+## The panel
+
+Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on the Manta:
+
+- [ ] Pace 150: do moves arrive in bursts (several steps at once after a stall)? Then the pace is too low for
+      this device.
+- [ ] Pace 200 (the default).
+- [ ] Pace 250.
+- [ ] No full-screen flash during play.
+- [ ] Pausing cleans the screen (one clean of the parts that changed) within a second or so.
+- [ ] Ghosting: 40 lines with Clean every N lines off; then with it at 10. Note how the board looks after each.
+- [ ] The pulse marks (small squares low in the left column) change while nothing else does, and the panel
+      never cleans in the middle of play.
+
+## Looks
+
+- [ ] Every skin (Solid, Hollow, Dotted, Calavera) is legible at the default board size and at the smallest.
+- [ ] Garbage rows (Cripta) read apart from the pieces in every skin.
+- [ ] Ghost styles (Outline, Dots, Corners) and grids (None, Dots, Lines).
+- [ ] Light on dark (Settings > Looks): play, pause card, the end curtain.
+- [ ] Both field heights (22 and 24 rows).
+- [ ] Landscape on the Scribe: the board, hold, next and stats all fit, nothing overlaps the pause mark.
+
+## Modes, records, replays
+
+- [ ] Each of the eight modes starts from its intro page with its variant chips and options.
+- [ ] A Carrera 40-line race ends with the results: the time, the statistics, a new best; Again (and R) plays
+      again.
+- [ ] The record shows on Records with its date; Watch replay plays the run back as it was.
+- [ ] Changing a rule (Settings > Rules) moves the next record to the custom board, and the intro page says so.
+- [ ] Spanish (Settings > General > Language): every screen reads in Spanish.
+
+## Report
+
+For each device: the Grimoire version, the pace that felt right, anything that flashed, lagged, ghosted, or did
+not fit.

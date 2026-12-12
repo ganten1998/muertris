@@ -346,6 +346,11 @@ fn every_screen_is_reached_by_taps() {
     assert_eq!(r.screen(), "capture");
     r.tap(crate::screens::controls::CANCEL_ID);
     assert_eq!(r.screen(), "controls");
+    // (Clear empties the slot)
+    r.tap(ui::sub_id(3, 0));
+    r.tap(crate::screens::controls::CLEAR_ID);
+    assert_eq!(r.screen(), "controls");
+    assert_eq!(r.app.save.settings.bindings.slots[3][0], 0);
     r.tap(BACK_ID);
     r.tap(BACK_ID);
     // Records, Help, and Leave closing the app.
@@ -752,7 +757,8 @@ fn every_menu_pass_is_within_budget_at_every_size() {
                     r.app.mode = m;
                     r.app.go(screen);
                     r.app.pos[screen as usize] = ui::Pos::default();
-                    loop {
+                    for turn in 0.. {
+                        assert!(turn < 40, "{screen:?}: the pager never reaches the last page");
                         let (_, fuel) = r.pass();
                         for &(id, x, y, hw, hh) in &r.h.hits {
                             assert!(
@@ -767,7 +773,7 @@ fn every_menu_pass_is_within_budget_at_every_size() {
                         if r.h.hit(ui::NEXT_ID).is_none() {
                             break;
                         }
-                        r.tap(ui::NEXT_ID);
+                        assert_eq!(r.tap(ui::NEXT_ID), 1, "{screen:?}: the pager turns");
                     }
                     if !matches!(screen, Screen::ModeIntro) {
                         break;

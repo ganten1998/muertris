@@ -111,6 +111,9 @@ pub struct Pos {
     pub focus: usize,
     /// The chip under the cursor in a line of cursor chips.
     pub sub: usize,
+    /// The pager turned to a page: `focus` is that page's first item, focusable or not (a page of words alone
+    /// can be shown). The next key puts the focus on a focusable item again.
+    pub browsing: bool,
 }
 
 /// What a key or a tap asks of the screen.
@@ -145,6 +148,10 @@ fn next_focusable(items: &[Item], from: isize, dir: isize) -> Option<usize> {
 
 /// Puts the focus on a focusable item (the nearest after it, else before), for a list that changed.
 pub fn settle(items: &[Item], pos: &mut Pos) {
+    if pos.browsing {
+        pos.focus = pos.focus.min(items.len().saturating_sub(1));
+        return;
+    }
     let f = pos.focus.min(items.len().saturating_sub(1)) as isize;
     pos.focus = next_focusable(items, f, 1).or_else(|| next_focusable(items, f, -1)).unwrap_or(0);
     if let Some(Item { kind: Kind::Chips { chips, .. }, .. }) = items.get(pos.focus) {
@@ -154,6 +161,14 @@ pub fn settle(items: &[Item], pos: &mut Pos) {
 
 /// A menu key on a list of items.
 pub fn key(items: &[Item], pos: &mut Pos, k: MenuKey) -> Ev {
+    if pos.browsing {
+        // (from a page the pager turned to: the first item that can be focused from its top)
+        pos.browsing = false;
+        settle(items, pos);
+        if matches!(k, MenuKey::Up | MenuKey::Down) {
+            return Ev::Moved;
+        }
+    }
     settle(items, pos);
     let Some(item) = items.get(pos.focus) else {
         return if k == MenuKey::Back { Ev::Back } else { Ev::None };
@@ -228,9 +243,9 @@ pub fn tap(items: &[Item], pos: &mut Pos, pages: &Pages, id: i32) -> Ev {
         PREV_ID | NEXT_ID => {
             let page = pages.page_of(pos.focus);
             let to = if id == PREV_ID { page.saturating_sub(1) } else { page + 1 };
-            if let Some(&first) = pages.starts.get(to) {
+            if let Some(&first) = pages.starts.get(to).filter(|_| to != page) {
                 pos.focus = first;
-                settle(items, pos);
+                pos.browsing = true;
                 Ev::Moved
             } else {
                 Ev::None
@@ -244,6 +259,7 @@ pub fn tap(items: &[Item], pos: &mut Pos, pages: &Pages, id: i32) -> Ev {
                 return Ev::None;
             }
             pos.focus = i;
+            pos.browsing = false;
             match &item.kind {
                 Kind::Number { .. } => Ev::Step(i, if part == 1 { -1 } else { 1 }),
                 Kind::Chips { cursor, .. } => {
@@ -260,6 +276,7 @@ pub fn tap(items: &[Item], pos: &mut Pos, pages: &Pages, id: i32) -> Ev {
             match items.get(i) {
                 Some(item) if item.focusable() => {
                     pos.focus = i;
+                    pos.browsing = false;
                     match &item.kind {
                         Kind::Number { .. } | Kind::Chips { .. } => Ev::Step(i, 1),
                         _ => Ev::Act(i),
@@ -611,6 +628,24 @@ mod tests {
     }
 
     #[test]
+    fn a_page_of_words_alone_can_be_shown() {
+        let mut it: Vec<Item> = (0..30).map(|k| Item::note(format!("words {k}"))).collect();
+        it.insert(0, Item::row("", "first"));
+        it.push(Item::row("", "last"));
+        let mut h = RecHost::new(1200, 900);
+        let mut p = Pos::default();
+        let pages = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);
+        assert!(pages.count() > 2);
+        assert_eq!(tap(&it, &mut p, &pages, NEXT_ID), Ev::Moved);
+        h.begin_call();
+        let again = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);
+        assert_eq!(again.page_of(p.focus), 1, "the second page, words alone, is shown");
+        // (a key from there goes to the next item that can be focused)
+        assert_eq!(key(&it, &mut p, MenuKey::Down), Ev::Moved);
+        assert_eq!(p.focus, it.len() - 1);
+    }
+
+    #[test]
     fn long_lists_page_and_the_pager_turns_them() {
         let it: Vec<Item> = (0..40).map(|k| Item::row("", format!("row {k}"))).collect();
         let mut h = RecHost::new(1200, 900);
@@ -624,6 +659,7 @@ mod tests {
         }
         assert_eq!(tap(&it, &mut p, &pages, NEXT_ID), Ev::Moved);
         assert_eq!(p.focus, pages.starts[1]);
+        assert!(p.browsing);
         h.begin_call();
         draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);
         assert!(h.hit(PREV_ID).is_some());

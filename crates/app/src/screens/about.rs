@@ -18,7 +18,7 @@ pub fn items(app: &App, host: &mut dyn Host) -> Vec<Item> {
         Item::note(text(l, Str::AboutText)),
         Item::small(format!("{}: {}", text(l, Str::Author), brand::AUTHOR)),
         Item::small(format!("{}: {}", text(l, Str::Repository), brand::REPOSITORY)),
-        Item::small(text(l, Str::License)),
+        Item::small(format!("{}: GPL-3.0-or-later", text(l, Str::License))),
         Item::small(format!("{} {} \u{b7} {} {}", text(l, Str::Grimoire), version, text(l, Str::KitLevel), level)),
     ]
 }

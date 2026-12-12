@@ -2,7 +2,7 @@
 //! one mode's description, its variants as chips, its options, whether the run counts on the standard board, the
 //! best on this board, and Start.
 
-use game_play::modes::{mode, modes, ModeId};
+use game_play::modes::{mode, modes, short_description, ModeId};
 use game_play::records::BoardKey;
 use game_play::settings::{setting_defs, Page};
 
@@ -30,7 +30,7 @@ pub fn select_items(app: &App) -> Vec<Item> {
     let mut v = Vec::with_capacity(16);
     for info in modes() {
         v.push(Item::row("gamepad", play::mode_name(app.lang, info.id)));
-        let mut line = description(app, info.id).to_string();
+        let mut line = play_or(app.lang, short_description(info.id), "").to_string();
         if let Some(best) = best_line(app, board_now(app, info.id)) {
             if !line.is_empty() {
                 line.push(' ');
@@ -48,7 +48,7 @@ pub fn select_on(app: &mut App, _host: &mut dyn Host, ev: Ev) -> i32 {
             let Some(m) = ModeId::from_index((i / 2) as u8) else { return 0 };
             app.mode = m;
             // (the intro opens on Start)
-            app.pos[Screen::ModeIntro as usize] = crate::ui::Pos { focus: usize::MAX, sub: 0 };
+            app.pos[Screen::ModeIntro as usize] = crate::ui::Pos { focus: usize::MAX, ..Default::default() };
             app.go(Screen::ModeIntro);
             1
         }

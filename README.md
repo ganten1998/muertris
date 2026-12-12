@@ -1,9 +1,32 @@
 # Muertris
 
-A falling-block puzzle game for the jailbroken Kindle Scribe, written in Rust and built around the e-ink panel:
-pure black-and-white frames, refreshes that never queue behind each other, and controller support over Bluetooth.
-Día de Muertos looks, in the manner of [Grimoire](https://github.com/ganten1998/grimoire-scribe).
+A falling-block puzzle game for e-ink, with a Día de Muertos look: a Grimoire app package that runs on the
+Kindle Scribe, the Supernote and Grimoire's desktop builds. Eight modes (a line race, a level climb, a score
+attack, a calm mode, a dig race, an expert trial, survival and practice), records and replays, the handling
+settings competitive players expect (DAS, ARR, soft drop speed, lock delay, previews, hold, ghost on or off and
+its style), keyboard and controller bindings, and pure black-and-white play paced for the panel. No sound.
 
-Muertris is a working name. Nothing is built yet: [docs/BRIEF.md](docs/BRIEF.md) is the plan.
+The design is [docs/DESIGN.md](docs/DESIGN.md); the original plan is [docs/BRIEF.md](docs/BRIEF.md).
+
+## Build
+
+Rust 1.97.1 with the `wasm32-unknown-unknown` target, through rustup (`rust-toolchain.toml` names it):
+
+```sh
+rustup toolchain install 1.97.1 --target wasm32-unknown-unknown
+make test     # native tests of every crate
+make pack     # app.wasm in release, then dist/muertris/ (app.wasm, icon.ico, package.yaml)
+make check    # every gate: fmt, clippy, tests, the wasm size, host-sim scripts, pack
+```
+
+`tools/host-sim` runs `app.wasm` outside Grimoire with the same interpreter and budgets, from scripts in
+`tools/host-sim/scripts/`.
+
+## Install
+
+With Grimoire's Developer mode on (Settings > System), copy `dist/muertris/` into the device's
+`grimoire/packages/import/` folder (on a Kindle `/mnt/us/grimoire/packages/import/`), then open the Package
+Store and install it from the import list. On a Kindle, turn on Settings > Shortcuts so Grimoire reads a
+keyboard or a controller. [docs/DEVICE-TEST.md](docs/DEVICE-TEST.md) is the checklist for a build on a device.
 
 License: GPL-3.0-or-later (see LICENSE).

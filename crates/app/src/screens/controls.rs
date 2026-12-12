@@ -15,8 +15,9 @@ use crate::App;
 
 /// How long the capture waits for a key.
 pub const CAPTURE_MS: u32 = 6_000;
-/// The capture's Cancel.
+/// The capture's Cancel and Clear.
 pub const CANCEL_ID: i32 = 1;
+pub const CLEAR_ID: i32 = 2;
 
 /// A slot waiting for its key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,8 +111,10 @@ pub fn capture_draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     y += host.kit_text(s.margin, y, cw, 0, &line, role::BODY, flags::CENTER) + s.gap;
     y += host.kit_text(s.margin, y, cw, 0, text(lang, Str::CaptureHelp), role::SMALL, flags::CENTER | flags::WRAP)
         + 2 * s.gap;
-    let bw = (cw / 2).min(500);
-    host.button(CANCEL_ID, (w - bw) / 2, y, bw, s.button_h, text(lang, Str::Cancel), "", style::PLAIN);
+    let bw = ((cw - s.gap) / 2).min(500);
+    let x0 = (w - 2 * bw - s.gap) / 2;
+    host.button(CLEAR_ID, x0, y, bw, s.button_h, text(lang, Str::Clear), "", style::PLAIN);
+    host.button(CANCEL_ID, x0 + bw + s.gap, y, bw, s.button_h, text(lang, Str::Cancel), "", style::PLAIN);
 }
 
 /// A key while capturing: the slot takes it (or lets it go, for the key it holds). Releases are ignored, so the
@@ -141,9 +144,14 @@ pub fn capture_key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) ->
 }
 
 pub fn capture_tap(app: &mut App, _host: &mut dyn Host, id: i32) -> i32 {
-    if id == CANCEL_ID {
-        done(app);
-        return 1;
+    match (id, app.capture) {
+        (CLEAR_ID, Some(c)) => {
+            app.save.settings.bindings.clear(c.action, c.slot);
+            app.dirty = true;
+        }
+        (CANCEL_ID, _) => {}
+        _ => return 0,
     }
-    0
+    done(app);
+    1
 }
