@@ -146,6 +146,30 @@ pub fn label(code: u16) -> String {
     }
 }
 
+/// A code's name short enough for a chip of the Controls page, where four share a row: seven letters at most, so
+/// "D-pad Right" does not end in an ellipsis. The capture screen and its toast keep the whole name (`label`).
+pub fn chip(code: u16) -> String {
+    let short = match code {
+        BACKSPACE => "Bksp",
+        54 => "R Shift",
+        58 => "Caps",
+        69 => "Num Lk",
+        70 => "Scr Lk",
+        KP_ENTER => "KP Ent",
+        97 => "R Ctrl",
+        100 => "R Alt",
+        PAGE_UP => "Pg Up",
+        PAGE_DOWN => "Pg Dn",
+        126 => "R Meta",
+        PAD_UP => "D-Up",
+        PAD_DOWN => "D-Down",
+        PAD_LEFT => "D-Left",
+        PAD_RIGHT => "D-Right",
+        _ => return label(code),
+    };
+    short.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +191,16 @@ mod tests {
                 assert!(name(c).is_some(), "{c}");
             }
         }
+    }
+
+    #[test]
+    fn chip_names_are_seven_letters_at_most() {
+        for code in 0..=767u16 {
+            let c = chip(code);
+            assert!(c.chars().count() <= 7, "{code}: {c}");
+        }
+        assert_eq!(chip(PAD_RIGHT), "D-Right");
+        assert_eq!(chip(SPACE), "Space");
     }
 
     #[test]

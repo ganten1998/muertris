@@ -49,7 +49,7 @@ pub fn items(app: &App) -> Vec<Item> {
     let mut v: Vec<Item> = PlayAction::ALL
         .iter()
         .map(|&a| {
-            let chips = b.slots[a as usize].iter().map(|&c| keys::label(c)).collect();
+            let chips = b.slots[a as usize].iter().map(|&c| keys::chip(c)).collect();
             Item::cursor_chips(action_name(lang, a), chips)
         })
         .collect();
