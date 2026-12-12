@@ -4,9 +4,11 @@
 //! the pass is chained to the last fast one, and it cleans (a flash of that part) whatever was refreshed fast a
 //! pause after the last pass that changed something. So during play the app:
 //!
-//! - sends at most **one** zone a pass: the first, in the order Board, Notice, Next, Hold, Stats, whose target
-//!   differs from what it shows and whose last send is at least `pace` ago, so a pass's changed box lies in one
-//!   zone and no part of the panel is driven again before its last fast refresh has had `pace` to finish;
+//! - sends at most **one** zone a pass, of those whose target differs from what it shows and whose last send is at
+//!   least `pace` ago: the Board when it is due, else the one of the others (Notice, Next, Hold, Stats) sent
+//!   longest ago, in that order on a tie. So a pass's changed box lies in one zone, no part of the panel is
+//!   driven again before its last fast refresh has had `pace` to finish, and a zone that changes at every turn
+//!   (Next, at five pieces a second or more) cannot keep another (Stats) waiting for good;
 //! - draws every other zone as it shows it;
 //! - when it sends nothing, toggles one 4 x 4 pulse mark, so every pass changes something and stays chained
 //!   (nothing is cleaned in play), the marks taken in turn so each also waits a pace;
@@ -95,15 +97,23 @@ pub fn plan(p: &Pacer, i: &Input) -> Plan {
     if p.settling {
         return if i.pulse { Plan::Pulse(p.next_mark % pulse_marks(i.pace)) } else { Plan::Still };
     }
-    for z in Zone::ALL {
+    // (how long ago a zone was last sent: never is longest)
+    let age = |k: usize| p.sent_at[k].map_or(u32::MAX, |at| i.now.wrapping_sub(at));
+    let ready = |k: usize| i.differs[k] && age(k) >= i.pace;
+    // The board first: it is what the player watches. Then the zone kept waiting longest, so a fast player's Next,
+    // which changes at each of its turns, still leaves the stats theirs.
+    if ready(Zone::Board as usize) {
+        return Plan::Send(Zone::Board);
+    }
+    let mut pick: Option<Zone> = None;
+    for z in Zone::ALL[1..].iter().copied() {
         let k = z as usize;
-        let due = match p.sent_at[k] {
-            None => true,
-            Some(at) => i.now.wrapping_sub(at) >= i.pace,
-        };
-        if i.differs[k] && due {
-            return Plan::Send(z);
+        if ready(k) && pick.is_none_or(|q| age(k) > age(q as usize)) {
+            pick = Some(z);
         }
+    }
+    if let Some(z) = pick {
+        return Plan::Send(z);
     }
     if i.pulse {
         Plan::Pulse(p.next_mark % pulse_marks(i.pace))
@@ -174,8 +184,9 @@ mod tests {
             p.apply(pl, now, 200);
             now += 100;
         }
-        // (Board at 200, then Notice; Board is due again at 400 and comes first)
-        assert_eq!(sent, [Zone::Board, Zone::Notice, Zone::Board, Zone::Notice, Zone::Board]);
+        // (Board at 200, then Notice, first of the others on a tie; Board is due again at 400 and comes first;
+        // at 500 Next has waited longer than Notice)
+        assert_eq!(sent, [Zone::Board, Zone::Notice, Zone::Board, Zone::Next, Zone::Board]);
         // (zones that do not differ are never sent)
         let mut p = Pacer::default();
         p.apply(Plan::All, 0, 200);
@@ -243,6 +254,28 @@ mod tests {
         let before = p;
         p.apply(Plan::Still, 5_000, 200);
         assert_eq!(p, before);
+    }
+
+    /// A fast player's Next changes at every one of its turns; the stats, which change every second, still go
+    /// out within a few passes of each other (a run at ten pieces a second once showed 0:00 to the end).
+    #[test]
+    fn a_zone_that_always_changes_does_not_starve_the_others() {
+        let mut p = Pacer::default();
+        p.apply(Plan::All, 0, 200);
+        p.apply(Plan::Pulse(0), 100, 200);
+        let mut stats_at = Vec::new();
+        let mut now = 200;
+        for _ in 0..40 {
+            // (the board, Next and the stats always differ; Notice and Hold never)
+            let pl = plan(&p, &input([true, false, true, false, true], now));
+            if pl == Plan::Send(Zone::Stats) {
+                stats_at.push(now);
+            }
+            p.apply(pl, now, 200);
+            now += 100;
+        }
+        assert!(stats_at.len() >= 9, "{stats_at:?}");
+        assert!(stats_at.windows(2).all(|w| w[1] - w[0] <= 400), "{stats_at:?}");
     }
 
     /// Property: over a long run of random changes, every pass changes at most one zone, never a zone within a
