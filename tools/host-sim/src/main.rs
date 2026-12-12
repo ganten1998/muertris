@@ -1,16 +1,21 @@
-//! `host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH]`
+//! `host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state]
+//!                [--setting KEY=VALUE]...`
+//! `host-sim imports APP.wasm`
 //!
-//! Loads the app as Grimoire's app host does and runs a script against it (tools/host-sim/scripts/), or, with no
-//! script, one drawing pass. Prints each call's fuel and commands; `--out` is where `png` lines (and the frame of a
-//! run without a script) are written.
+//! Loads the app as Grimoire's app host does, launches it and runs a script against it (tools/host-sim/scripts/),
+//! or, with no script, shows its first frame. Prints every call with its fuel and commands and every refresh with
+//! its mode, rectangle, start and wait, then a summary. `--out` is where `png` lines write (and the state file,
+//! `state.bin`, which a run starts without unless `--keep-state`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use host_sim::{script, Sim};
+use host_sim::{script, Options, Sim};
 
 fn usage() -> ExitCode {
-    eprintln!("usage: host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH]");
+    eprintln!(
+        "usage: host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state] [--setting KEY=VALUE]..."
+    );
     eprintln!("       host-sim imports APP.wasm");
     ExitCode::from(2)
 }
@@ -45,7 +50,8 @@ fn main() -> ExitCode {
     }
     let mut script_path = None;
     let mut out = PathBuf::from("build/sim");
-    let mut size = (1860, 2480);
+    let mut opts = Options::new((1860, 2480));
+    let mut keep_state = false;
     let mut rest = args[2..].iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -59,23 +65,26 @@ fn main() -> ExitCode {
                     Some((w.parse().ok()?, h.parse().ok()?))
                 });
                 match parsed {
-                    Some(s) => size = s,
+                    Some(s) => opts.size = s,
                     None => return usage(),
                 }
             }
-            s if script_path.is_none() => script_path = Some(PathBuf::from(s)),
+            "--status-bar" => opts.status_bar = true,
+            "--no-storage" => opts.storage = false,
+            "--keep-state" => keep_state = true,
+            "--setting" => match rest.next().and_then(|s| s.split_once('=')) {
+                Some((k, v)) => opts.settings.push((k.to_string(), v.to_string())),
+                None => return usage(),
+            },
+            s if script_path.is_none() && !s.starts_with("--") => script_path = Some(PathBuf::from(s)),
             _ => return usage(),
         }
     }
-    let mut sim = match Sim::load(&bytes, size) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("host-sim: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let r = sim.status_bar();
-    println!("app_status_bar -> {:?}", r.result);
+    let state = out.join("state.bin");
+    if !keep_state {
+        let _ = std::fs::remove_file(&state);
+    }
+    opts.state_file = Some(state);
     let text = match &script_path {
         Some(p) => match std::fs::read_to_string(p) {
             Ok(t) => t,
@@ -84,16 +93,29 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
-        None => "draw\npng frame.png\n".to_string(),
+        None => "png frame.png\n".to_string(),
     };
-    match script::run(&mut sim, &text, &out) {
-        Ok(log) => {
-            for l in log {
-                println!("{l}");
-            }
-            println!("status: {}", sim.state().status);
-            ExitCode::SUCCESS
+    let mut sim = match Sim::load_with(&bytes, opts) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("host-sim: {e}");
+            return ExitCode::FAILURE;
         }
+    };
+    sim.launch();
+    let result = script::run(&mut sim, &text, &out);
+    let log = match &result {
+        Ok(log) => log.clone(),
+        Err(_) => sim.events.iter().map(|e| e.to_string()).collect(),
+    };
+    for l in log {
+        println!("{l}");
+    }
+    for l in script::summary(&sim) {
+        println!("{l}");
+    }
+    match result {
+        Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("host-sim: {e}");
             ExitCode::FAILURE
