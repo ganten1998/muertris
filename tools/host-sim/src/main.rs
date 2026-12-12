@@ -1,11 +1,13 @@
 //! `host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state]
-//!                [--setting KEY=VALUE]...`
+//!                [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N]`
 //! `host-sim imports APP.wasm`
 //!
 //! Loads the app as Grimoire's app host does, launches it and runs a script against it (tools/host-sim/scripts/),
 //! or, with no script, shows its first frame. Prints every call with its fuel and commands and every refresh with
 //! its mode, rectangle, start and wait, then a summary. `--out` is where `png` lines write (and the state file,
-//! `state.bin`, which a run starts without unless `--keep-state`).
+//! `state.bin`, which a run starts without unless `--keep-state`). `--host-ms` and `--fuel-per-ms` give the passes
+//! a device's time (DESIGN.md 9): the host's own ms in a drawing pass before the app draws, and the fuel the
+//! device runs a millisecond, so a call takes fuel / N ms and the app's clock moves through it.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -14,7 +16,7 @@ use host_sim::{script, Options, Sim};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state] [--setting KEY=VALUE]..."
+        "usage: host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state] [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N]"
     );
     eprintln!("       host-sim imports APP.wasm");
     ExitCode::from(2)
@@ -69,6 +71,14 @@ fn main() -> ExitCode {
                     None => return usage(),
                 }
             }
+            "--host-ms" => match rest.next().and_then(|s| s.parse().ok()) {
+                Some(n) => opts.host_ms = n,
+                None => return usage(),
+            },
+            "--fuel-per-ms" => match rest.next().and_then(|s| s.parse().ok()) {
+                Some(n) => opts.fuel_per_ms = n,
+                None => return usage(),
+            },
             "--status-bar" => opts.status_bar = true,
             "--no-storage" => opts.storage = false,
             "--keep-state" => keep_state = true,

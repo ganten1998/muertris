@@ -116,6 +116,8 @@ const LINE_FAR: f64 = (1u64 << 30) as f64;
 
 /// A line's ends held within DRAW_REACH of a body `w` by `h` (`wasmhost::line_in_reach`): kept as given inside the
 /// reach, cut where it leaves it otherwise. None for a line with no part in the reach, or an end that is no number.
+/// Copied from Grimoire at cd1f52b0 (GPL-3.0-or-later, as this repository), `rust/src/wasmhost.rs` `line_in_reach`, with the body
+/// as a pair in place of Grimoire's `Rect`.
 pub fn line_in_reach(body: (i32, i32), x0: f32, y0: f32, x1: f32, y1: f32) -> Option<(f32, f32, f32, f32)> {
     if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
         return None;

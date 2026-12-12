@@ -1,0 +1,128 @@
+# The play screen on a slow device (DESIGN.md 8.5 rule 1, 9 "Time in a pass"). `make sim` runs this script as
+# every script, and again at slow device models (host-sim --host-ms N --fuel-per-ms N): a pass that takes time
+# must still ask for the next early enough to come back to back, so every refresh in play stays Fast (no Ui, no
+# thirtieth-refresh Full) and nothing queues. A Carrera run played by hand, a pause, play again.
+draw
+press 28
+run 400
+press 108
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+key 105 down
+run 400
+key 105 up
+press 57
+run 800
+press 45
+key 106 down
+run 400
+key 106 up
+press 57
+run 800
+key 108 down
+run 300
+key 108 up
+press 57
+run 800
+key 105 down
+run 400
+key 105 up
+press 57
+run 800
+press 45
+key 106 down
+run 400
+key 106 up
+press 57
+run 800
+key 108 down
+run 300
+key 108 up
+press 57
+run 800
+key 105 down
+run 400
+key 105 up
+press 57
+run 800
+press 45
+key 106 down
+run 400
+key 106 up
+press 57
+run 800
+key 108 down
+run 300
+key 108 up
+press 57
+run 800
+key 105 down
+run 400
+key 105 up
+press 57
+run 800
+press 45
+key 106 down
+run 400
+key 106 up
+press 57
+run 800
+key 108 down
+run 300
+key 108 up
+press 57
+run 800
+expect status~ phase=playing
+expect fast-only
+expect no-queue
+# The pause: the host cleans what play refreshed fast; Resume, and play is fast again after its first pass.
+press 59
+run 1000
+expect status screen=pause focus=0
+expect no-redraw
+press 28
+run 600
+expect status~ screen=play
+mark
+key 105 down
+run 400
+key 105 up
+press 57
+run 800
+press 45
+key 106 down
+run 400
+key 106 up
+press 57
+run 800
+key 108 down
+run 300
+key 108 up
+press 57
+run 800
+key 105 down
+run 400
+key 105 up
+press 57
+run 800
+press 45
+key 106 down
+run 400
+key 106 up
+press 57
+run 800
+key 108 down
+run 300
+key 108 up
+press 57
+run 800
+expect status~ phase=playing
+expect fast-only
+expect no-queue
+stop

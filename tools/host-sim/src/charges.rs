@@ -123,7 +123,8 @@ pub fn shape_charge(body: (i32, i32), r: Rect, edge: i64) -> u64 {
 }
 
 /// A line `width` wide (`kithost::line_charge`): for each row of the body it crosses, 16 and 2 for each pixel of
-/// its width along that row.
+/// its width along that row. Copied from Grimoire at cd1f52b0 (GPL-3.0-or-later, as this repository), `rust/src/kithost.rs`
+/// `line_charge`.
 pub fn line_charge(body: (i32, i32), x0: f32, y0: f32, x1: f32, y1: f32, width: f32) -> u64 {
     let Some((x0, y0, x1, y1)) = line_in_reach(body, x0, y0, x1, y1) else { return 0 };
     let b = rect_from_points(x0, y0, x1, y1, width * 0.5 + 1.0).intersect(Rect::new(0, 0, body.0, body.1));

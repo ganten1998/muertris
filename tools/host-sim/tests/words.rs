@@ -1,7 +1,10 @@
 //! The word check (DESIGN.md 15): every file git tracks but docs/LEGAL.md, read as text, holds none of the
-//! words LEGAL.md's "Terms to avoid" lists nor the name of a game this one learned from, in any case, and no em
-//! dash. The list is kept ROT13-encoded so that the words themselves never appear in the repository; add a word
-//! the same way (`tr 'A-Za-z' 'N-ZA-Mn-za-m'`).
+//! words LEGAL.md's "Terms to avoid" lists, in any case, and no em dash. The list is kept ROT13-encoded so that the
+//! words themselves never appear in the repository; add a word the same way (`tr 'A-Za-z' 'N-ZA-Mn-za-m'`).
+//!
+//! Other games' names are not listed here at all: they are read from a private file outside the repository (the
+//! path `MUERTRIS_EXTRA_WORDS` names, else `~/.config/muertris/words`; one word per line, `#` starts a comment,
+//! `word:` before one matches it as a word of its own) and checked in every tracked file, LEGAL.md included.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +19,7 @@ enum Match {
 }
 
 /// The words, ROT13-encoded. A space in one stands for a space, a hyphen, an underscore or nothing.
-const WORDS: [(&str, Match); 17] = [
+const WORDS: [(&str, Match); 16] = [
     // the original's name and every word built on it, its piece words and the maths word that shares the prefix
     ("grge", Match::Part),
     // the names built on its suffix that drew objections
@@ -40,8 +43,6 @@ const WORDS: [(&str, Match); 17] = [
     ("onpx gb onpx", Match::Part),
     ("o2o", Match::Word),
     ("cresrpg pyrne", Match::Part),
-    // the game this one learned from
-    ("ahyycbzvab", Match::Part),
 ];
 
 /// Words a file may hold, as many times as given and no more: the owner's brief (docs/BRIEF.md) names the
@@ -148,6 +149,48 @@ fn text_of(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Where the private list is, if anywhere.
+fn extra_words_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("MUERTRIS_EXTRA_WORDS") {
+        return Some(PathBuf::from(p));
+    }
+    std::env::var_os("HOME").map(|h| Path::new(&h).join(".config/muertris/words"))
+}
+
+/// The private list's words (plain, lowercase), from its text.
+fn parse_extra(text: &str) -> Vec<(String, Match)> {
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| match l.strip_prefix("word:") {
+            Some(w) => (w.trim().to_ascii_lowercase(), Match::Word),
+            None => (l.to_ascii_lowercase(), Match::Part),
+        })
+        .collect()
+}
+
+/// The private list, or none (with the reason) when it cannot be read.
+fn extra_words() -> Result<Vec<(String, Match)>, String> {
+    let path = extra_words_path().ok_or("no HOME and no MUERTRIS_EXTRA_WORDS")?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(parse_extra(&text))
+}
+
+/// Where each of the private words is found in `text`, as messages.
+fn check_extra(name: &str, text: &str, extra: &[(String, Match)]) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut found = Vec::new();
+    for (k, (word, how)) in extra.iter().enumerate() {
+        // (the word itself stays out of the message, which a log may keep)
+        found.extend(
+            find(lower.as_bytes(), word, *how)
+                .iter()
+                .map(|&at| format!("{name}:{}: private word {}", line_of(text, at), k + 1)),
+        );
+    }
+    found
+}
+
 fn line_of(text: &str, at: usize) -> usize {
     text.as_bytes()[..at].iter().filter(|&&b| b == b'\n').count() + 1
 }
@@ -180,12 +223,24 @@ fn no_tracked_file_holds_a_word_to_avoid_or_an_em_dash() {
     let root = repo_root();
     let files = tracked(&root);
     assert!(files.iter().any(|f| f == "Cargo.toml"), "no files found under {}", root.display());
+    let extra = extra_words().unwrap_or_else(|why| {
+        eprintln!("words: no private list of other games' names ({why}); checking the listed words only");
+        Vec::new()
+    });
     let mut found = Vec::new();
     let mut read = 0;
-    for name in files.iter().filter(|f| f.as_str() != SKIPPED) {
+    for name in &files {
+        found.extend(check_extra(name, name, &extra).into_iter().map(|m| format!("the path {m}")));
+        let text = text_of(&root.join(name));
+        if let Some(text) = &text {
+            found.extend(check_extra(name, text, &extra));
+        }
+        if name == SKIPPED {
+            continue;
+        }
         // (a file's path is checked as its text is)
         found.extend(check(name, name, false).into_iter().map(|m| format!("the path {m}")));
-        let Some(text) = text_of(&root.join(name)) else { continue };
+        let Some(text) = text else { continue };
         read += 1;
         found.extend(check(name, &text, true));
     }
@@ -199,7 +254,7 @@ fn no_tracked_file_holds_a_word_to_avoid_or_an_em_dash() {
 }
 
 #[test]
-fn the_list_holds_legal_md_s_terms_and_the_name_of_the_game_learned_from() {
+fn the_list_holds_legal_md_s_terms() {
     // Each word but two is one LEGAL.md names: the music named for a game type (named there in quotes) and the
     // streak bonus's short form (added beside its long one).
     let legal = std::fs::read_to_string(repo_root().join(SKIPPED)).unwrap().to_ascii_lowercase();
@@ -241,4 +296,32 @@ fn words_are_found_as_listed() {
     assert_eq!(check("docs/BRIEF.md", &rot13(&(twice.clone() + "Znenguba.")), true).len(), 3);
     assert_eq!(check("docs/BRIEF.md", &rot13(once), true).len(), 6);
     assert_eq!(check("other.md", &rot13(&twice), true).len(), 12);
+}
+
+#[test]
+fn the_private_list_is_read_and_its_words_found() {
+    let extra = parse_extra(
+        "# other games
+alpha
+
+word: be ta  # a word of its own
+  Gamma
+",
+    );
+    assert_eq!(
+        extra,
+        [("alpha".to_string(), Match::Part), ("be ta".to_string(), Match::Word), ("gamma".to_string(), Match::Part)]
+    );
+    assert_eq!(
+        check_extra(
+            "a.md",
+            "Alphabet
+be_ta, beta
+alphabeta",
+            &extra
+        ),
+        ["a.md:1: private word 1", "a.md:3: private word 1", "a.md:2: private word 2", "a.md:2: private word 2",]
+    );
+    // (the word itself is never in a message)
+    assert!(check_extra("a.md", "gamma", &extra).iter().all(|m| !m.contains("gamma")));
 }

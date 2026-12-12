@@ -123,9 +123,13 @@ pub struct HostState {
     pub status: String,
     pub toast: Option<(String, u32)>,
     pub redraw: Option<Redraw>,
-    /// The app's clock (`clock_ms`), and the wall clock in ms since the epoch (`now`, `now_ms`, the time and date).
+    /// The app's clock (`clock_ms`), and the wall clock in ms since the epoch (`now`, `now_ms`, the time and date),
+    /// at the start of the call.
     pub clock: u32,
     pub wall_ms: i64,
+    /// How fast the device runs the module, in fuel a millisecond; 0: a call takes no time. Otherwise the clocks
+    /// move on through a call with the fuel it has used (`Sim::fuel_per_ms`).
+    pub fuel_per_ms: u64,
     /// The points of the DRAG_MOVE being handled.
     pub points: Vec<(i32, i32)>,
     pub limits: StoreLimits,
@@ -159,6 +163,22 @@ fn called(caller: &mut Caller<'_, HostState>) -> Res<()> {
     charge(caller, CHARGE_CALL)
 }
 
+/// How long the call has run so far, in ms, by the fuel it has used (0 when calls take no time).
+fn spent_ms(caller: &Caller<'_, HostState>) -> u64 {
+    let spent = charges::CALL_FUEL.saturating_sub(caller.get_fuel().unwrap_or(0));
+    spent.checked_div(caller.data().fuel_per_ms).unwrap_or(0)
+}
+
+/// The app's clock now, at this point of the call (as Grimoire reads its clock when the import runs).
+fn clock_now(caller: &Caller<'_, HostState>) -> u32 {
+    caller.data().clock.wrapping_add(spent_ms(caller) as u32)
+}
+
+/// The wall clock now, at this point of the call.
+fn wall_now(caller: &Caller<'_, HostState>) -> i64 {
+    caller.data().wall_ms + spent_ms(caller) as i64
+}
+
 fn asked_of_the_system(caller: &mut Caller<'_, HostState>) -> Res<()> {
     charge(caller, CHARGE_CALL + charges::CHARGE_SYSTEM)
 }
@@ -182,6 +202,8 @@ fn hit_room(st: &mut HostState, id: i32) -> Res<()> {
     Ok(())
 }
 
+/// `read_mem` and `write_mem` are copied from Grimoire at `cd1f52b0` (`rust/src/wasmhost.rs`, GPL-3.0-or-later, as
+/// this repository): the same reads and writes, so an app's bad pointer fails here as there.
 fn read_mem(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Vec<u8> {
     if ptr < 0 || len <= 0 {
         return Vec::new();
@@ -557,8 +579,10 @@ pub fn grimoire_call(caller: &mut Caller<'_, HostState>, name: &str, args: &[Val
         "request_redraw" => {
             called(caller)?;
             let after = a.i(0).clamp(REDRAW_MIN_MS, REDRAW_MAX_MS) as u32;
+            // (stamped with the clock when the call is made, as the host's `now_ms()` is, not the call's start)
+            let at = clock_now(caller);
             let st = caller.data_mut();
-            st.redraw = Some(Redraw::asked(st.redraw, st.clock, after));
+            st.redraw = Some(Redraw::asked(st.redraw, at, after));
             Ok(None)
         }
         "close" => {
@@ -581,15 +605,15 @@ pub fn grimoire_call(caller: &mut Caller<'_, HostState>, name: &str, args: &[Val
         }
         "now" => {
             called(caller)?;
-            Ok(Some(Val::I64(caller.data().wall_ms.div_euclid(1000))))
+            Ok(Some(Val::I64(wall_now(caller).div_euclid(1000))))
         }
         "now_ms" => {
             called(caller)?;
-            Ok(Some(Val::I64(caller.data().wall_ms)))
+            Ok(Some(Val::I64(wall_now(caller))))
         }
         "time_text" | "date_text" => {
             asked_of_the_system(caller)?;
-            let wall = caller.data().wall_ms;
+            let wall = wall_now(caller);
             let s = if name == "time_text" { time_text(wall) } else { date_text(wall) };
             i(write_mem(caller, a.i(0), a.i(1), s.as_bytes()))
         }
@@ -674,7 +698,7 @@ pub fn kit_call(caller: &mut Caller<'_, HostState>, name: &str, args: &[Val]) ->
         }
         "clock_ms" => {
             called(caller)?;
-            Ok(Some(Val::I64(caller.data().clock as i64)))
+            Ok(Some(Val::I64(clock_now(caller) as i64)))
         }
         "measure_width" => {
             called(caller)?;

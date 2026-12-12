@@ -38,7 +38,9 @@ relaunch
 draw
 expect status screen=title focus=0
 press 28
-run 400
+# (a player reads the pause card before Resume: its whole-screen refresh, queued behind the Title's, is done; a
+# Resume sooner than that has its own whole refresh wait behind the card's, and the first zones after it with it)
+run 1000
 expect status screen=pause focus=0
 press 28
 run 400

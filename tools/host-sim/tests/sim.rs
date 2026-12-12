@@ -423,6 +423,100 @@ fn requested_passes_come_on_the_loop_s_ticks() {
     assert_eq!(at, [0, 120, 240, 360, 480, 600, 720, 840, 960]);
 }
 
+/// A module whose pass spends `spin` turns of a loop (its fuel, so its time on a slow device) and moves a square,
+/// asking for the next pass in 100 ms before the loop (`early`) or after it.
+fn busy(early: bool, spin: u32) -> Vec<u8> {
+    let ask = "(call $redraw (i32.const 100))";
+    let (before, after) = if early { (ask, "") } else { ("", ask) };
+    module(&format!(
+        r#"(module
+          (import "grimoire" "fill_rect" (func $fill (param i32 i32 i32 i32 i32)))
+          (import "grimoire" "request_redraw" (func $redraw (param i32)))
+          (import "grimoire_kit" "clock_ms" (func $clock (result i64)))
+          (memory (export "memory") 1)
+          (global $n (mut i32) (i32.const 0))
+          (func (export "app_draw") (param i32 i32 i32 i32) (local $k i32)
+            (global.set $n (i32.add (global.get $n) (i32.const 1)))
+            {before}
+            (block $done (loop $again
+              (br_if $done (i32.ge_u (local.get $k) (i32.const {spin})))
+              (local.set $k (i32.add (local.get $k) (i32.const 1)))
+              (br $again)))
+            (i32.store (i32.const 0) (i32.wrap_i64 (call $clock)))
+            (call $fill (i32.mul (i32.rem_u (global.get $n) (i32.const 50)) (i32.const 20))
+              (i32.const 0) (i32.const 10) (i32.const 10) (i32.const 0))
+            {after}))"#
+    ))
+}
+
+/// The device's speed (`--host-ms`, `--fuel-per-ms`): a pass takes the host's time before the app draws and its
+/// fuel's time, the app's clock moves through the call, and a request is stamped when it is made. Asked at the
+/// end of a 45 ms pass, the next pass comes more than 150 ms after the tick before it, is not chained, and
+/// is refreshed Ui (every 30th a Full); asked at its start, every pass stays Fast (DESIGN.md 8.5 rule 1).
+#[test]
+fn a_pass_takes_the_device_s_time_and_a_late_request_loses_the_chain() {
+    const SPIN: u32 = 200_000;
+    let fuel = pass_fuel(&busy(true, SPIN));
+    // (a device that runs this pass in 40 ms, after 5 ms of its own)
+    let per_ms = fuel / 40;
+    let run = |early: bool| {
+        let opts = Options { host_ms: 5, fuel_per_ms: per_ms, ..Options::new(SIZE) };
+        let mut sim = Sim::load_with(&busy(early, SPIN), opts).unwrap();
+        sim.launch();
+        sim.run(6_000);
+        let at: Vec<u64> = sim.calls().filter(|c| c.export == "app_draw").map(|c| c.at).collect();
+        let gaps: Vec<u64> = at.windows(2).skip(3).map(|w| w[1] - w[0]).collect();
+        let late: Vec<Mode> = sim.refreshes().filter(|r| r.sent > 1_000).map(|r| r.mode).collect();
+        // (the app read its clock after the loop: the call's start and its 40 ms)
+        let clock = u32::from_le_bytes(sim.read_memory(0, 4).unwrap().try_into().unwrap()) as u64;
+        assert!(clock >= at[at.len() - 1] + 39, "the clock moved through the call: {clock} at {at:?}");
+        (gaps, late)
+    };
+    let (gaps, late) = run(true);
+    assert!(gaps.iter().all(|&g| g < 150), "{gaps:?}");
+    assert!(late.iter().all(|&m| m == Mode::Fast), "{late:?}");
+    let (gaps, late) = run(false);
+    assert!(gaps.iter().all(|&g| g >= 150), "{gaps:?}");
+    assert!(late.contains(&Mode::Ui) && !late.contains(&Mode::Fast), "{late:?}");
+}
+
+/// Grimoire takes a request made in a pass that input owed as due in the same tick (its `now` is the tick's start,
+/// the request is stamped later): the simulator does the same, so the app is checked against it (DESIGN.md 12).
+#[test]
+fn a_request_made_in_an_input_pass_is_due_in_the_same_tick() {
+    let fuel = pass_fuel(&busy(true, 100_000));
+    let opts = Options { host_ms: 5, fuel_per_ms: fuel / 20, ..Options::new(SIZE) };
+    let bytes = module(
+        r#"(module
+          (import "grimoire" "fill_rect" (func $fill (param i32 i32 i32 i32 i32)))
+          (import "grimoire" "request_redraw" (func $redraw (param i32)))
+          (memory (export "memory") 1)
+          (global $n (mut i32) (i32.const 0))
+          (global $asked (mut i32) (i32.const 0))
+          (func (export "app_draw") (param i32 i32 i32 i32) (local $k i32)
+            (global.set $n (i32.add (global.get $n) (i32.const 1)))
+            (block $done (loop $again
+              (br_if $done (i32.ge_u (local.get $k) (i32.const 100000)))
+              (local.set $k (i32.add (local.get $k) (i32.const 1)))
+              (br $again)))
+            (call $fill (i32.mul (global.get $n) (i32.const 20)) (i32.const 0) (i32.const 10) (i32.const 10) (i32.const 0))
+            (if (global.get $asked) (then (call $redraw (i32.const 300)) (global.set $asked (i32.const 0)))))
+          (func (export "kit_event") (param i32 i32 i32 i32 i32) (result i32)
+            (global.set $asked (i32.const 1))
+            (i32.const 1)))"#,
+    );
+    let mut sim = Sim::load_with(&bytes, opts).unwrap();
+    sim.launch();
+    sim.run(1_000);
+    let before = sim.calls().filter(|c| c.export == "app_draw").count();
+    sim.key(28, 0, true);
+    sim.end_batch();
+    // (the pass input owed, and at once the one its request brought, though it asked for 300 ms)
+    let at: Vec<u64> = sim.calls().filter(|c| c.export == "app_draw").map(|c| c.at).skip(before).collect();
+    assert_eq!(at.len(), 2, "{at:?}");
+    assert!(at[1] - at[0] < 50, "{at:?}");
+}
+
 #[test]
 fn the_app_s_clock_wraps_and_requests_still_come_due() {
     let mut sim = launched(&animation(100, 100, 100));

@@ -32,7 +32,8 @@ pub use imports::{
 pub use refresh::{HostModel, Mode, Panel, Refresh};
 
 /// Every call of the app host's own module, `grimoire`: name, parameter types (`i` i32, `f` f32), result
-/// (`v` none, `i` i32, `l` i64). From Grimoire's `apphost.rs` `install_imports`.
+/// (`v` none, `i` i32, `l` i64). From Grimoire's `apphost.rs` `install_imports`; this table and `KIT_CALLS` below
+/// are copied from Grimoire at `cd1f52b0` (GPL-3.0-or-later, as this repository).
 pub const GRIMOIRE_CALLS: [(&str, &str, char); 48] = [
     ("fill_rect", "iiiii", 'v'),
     ("outline_rect", "iiiiii", 'v'),
@@ -203,11 +204,24 @@ pub struct Options {
     pub state_file: Option<PathBuf>,
     /// The app's settings, as its settings page saved them.
     pub settings: Vec<(String, String)>,
+    /// The device's speed (DESIGN.md 9, "Time in a pass"): the host's own work in a drawing pass before the app
+    /// draws (its copy of the screen and the white fill), in ms, and the fuel the device runs a millisecond (0: a
+    /// call takes no time). With both 0 the passes take no time, as on a very fast host.
+    pub host_ms: u64,
+    pub fuel_per_ms: u64,
 }
 
 impl Options {
     pub fn new(size: (i32, i32)) -> Options {
-        Options { size, status_bar: false, storage: true, state_file: None, settings: Vec::new() }
+        Options {
+            size,
+            status_bar: false,
+            storage: true,
+            state_file: None,
+            settings: Vec::new(),
+            host_ms: 0,
+            fuel_per_ms: 0,
+        }
     }
 }
 
@@ -321,6 +335,7 @@ fn host_state(opts: &Options, status_bar: bool, clock: u32, wall_ms: i64) -> Hos
         redraw: None,
         clock,
         wall_ms,
+        fuel_per_ms: opts.fuel_per_ms,
         points: Vec::new(),
         limits: StoreLimitsBuilder::new()
             .memory_size(MEMORY_MAX)
@@ -360,7 +375,8 @@ impl Sim {
         Sim::load_with(bytes, Options::new(size))
     }
 
-    /// Loads a module as Grimoire's app host does: wasmi's default config with fuel, one memory of at most
+    /// Loads a module as Grimoire's app host does (its engine setup in `rust/src/apphost.rs`, copied at `cd1f52b0`,
+    /// GPL-3.0-or-later): wasmi's default config with fuel, one memory of at most
     /// 48 MiB, one table, every import linked, its start run with a call's budget. Not yet launched.
     pub fn load_with(bytes: &[u8], opts: Options) -> Result<Sim, String> {
         let mut config = Config::default();
@@ -523,6 +539,9 @@ impl Sim {
 
     fn end(&mut self, export: &'static str, called: Result<Option<i32>, wasmi::Error>) -> CallReport {
         let fuel = CALL_FUEL.saturating_sub(self.store.get_fuel().unwrap_or(0));
+        let at = self.now;
+        // (the call took the time the device needs for its fuel: the clocks are past it when it returns)
+        self.now += fuel.checked_div(self.opts.fuel_per_ms).unwrap_or(0);
         let memory = self.instance.get_memory(&self.store, "memory").map_or(0, |m| m.data_size(&self.store));
         let st = self.store.data();
         let (result, error) = match called {
@@ -536,16 +555,7 @@ impl Sim {
                 }),
             ),
         };
-        let r = CallReport {
-            export,
-            at: self.now,
-            line: self.line,
-            fuel,
-            commands: st.commands.len(),
-            memory,
-            result,
-            error,
-        };
+        let r = CallReport { export, at, line: self.line, fuel, commands: st.commands.len(), memory, result, error };
         if let Some(e) = &r.error {
             self.error.get_or_insert_with(|| format!("The app stopped in {export}: {e}"));
         }
@@ -663,6 +673,8 @@ impl Sim {
     /// iteration's flush.
     fn pass(&mut self, mode: Mode) -> (Rect, CallReport) {
         let kept = self.screen.clone();
+        // (the host's copy of the screen and its white fill come before the app draws, and take their time)
+        self.now += self.opts.host_ms;
         let r = self.host_draw();
         let changed = Canvas::changed_rect(&kept, &self.screen);
         self.host.invalidate(changed, mode, self.screen.bounds());
@@ -848,7 +860,8 @@ impl Sim {
                 return;
             }
         }
-        let clock = self.clock();
+        // (due by the tick's own moment, as `redraw_taken(now)`, however long the pass input owed took)
+        let clock = now as u32;
         if self.store.data().redraw.is_some_and(|r| r.due(clock)) && self.error.is_none() {
             self.store.data_mut().redraw = None;
             let (mode, chained) = self.host.requested_mode(now);
@@ -902,11 +915,12 @@ impl Sim {
         self.end_batch();
         let end = self.now + ms;
         while self.next_tick <= end && self.open {
-            self.now = self.next_tick;
+            // (the loop wakes a poll after the last iteration ended, however long that took)
+            self.now = self.now.max(self.next_tick);
             self.iteration();
             self.next_tick = self.now + self.poll_ms.max(1);
         }
-        self.now = end;
+        self.now = self.now.max(end);
     }
 
     /// A drawing pass now, refreshed Ui (as the host's own reasons draw one: the status bar's minute, a guard's

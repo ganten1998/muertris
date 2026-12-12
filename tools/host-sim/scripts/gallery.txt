@@ -167,7 +167,7 @@ press 108
 press 108
 press 28
 run 400
-expect status screen=help focus=15
+expect status screen=help focus=16
 png help.png
 press 14
 run 400

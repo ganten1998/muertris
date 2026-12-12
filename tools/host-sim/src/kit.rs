@@ -1,6 +1,9 @@
 //! The package kit's sizes and layout rules in the Gothic theme (docs/KIT.md, Metrics, Text, Elements), and the
 //! simulator's answers where Grimoire's come from its fonts: a line's height and a text's width follow the
 //! simulator's own font (font.rs), so what the app lays out with matches what the frame shows.
+//!
+//! The metric ids (`M_*`) and text roles (`ROLE_*`) are copied from Grimoire at `cd1f52b0` (`rust/src/kithost.rs`,
+//! GPL-3.0-or-later, as this repository).
 
 use crate::charges::Face;
 use crate::font;
