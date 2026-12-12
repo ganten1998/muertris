@@ -1,0 +1,15 @@
+[package]
+name = "game-play"
+description = "Sessions, modes, scoring, records, replays, settings and the save file. no_std with alloc."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "game_play"
+path = "src/lib.rs"
+
+[dependencies]
+game-core = { path = "../core" }
+game-handling = { path = "../handling" }
