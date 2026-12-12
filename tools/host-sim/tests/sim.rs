@@ -424,6 +424,20 @@ fn requested_passes_come_on_the_loop_s_ticks() {
 }
 
 #[test]
+fn the_app_s_clock_wraps_and_requests_still_come_due() {
+    let mut sim = launched(&animation(100, 100, 100));
+    let near = (1u64 << 32) - 100;
+    sim.set_clock(near).unwrap();
+    sim.run(600);
+    let at: Vec<u64> = sim.calls().filter(|c| c.export == "app_draw").map(|c| c.at).skip(1).collect();
+    assert_eq!(at, [near + 30, near + 150, near + 270, near + 390, near + 510]);
+    assert!(sim.clock() < 1_000);
+    assert!(sim.set_clock(near).is_err());
+    let err = script::run(&mut sim, "clock 5\n", out()).unwrap_err();
+    assert!(err.starts_with("line 1: the clock is at "), "{err}");
+}
+
+#[test]
 fn a_rested_pass_is_ui_and_a_chained_one_fast() {
     // 120 ms apart (within the pause of 150 after the last): the first after the launch is rested, Ui; the rest are
     // chained to it, Fast.
