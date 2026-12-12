@@ -314,24 +314,10 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
             if !n.shown {
                 return;
             }
-            let mut y = l.notice.y;
-            let line = l.caption_line;
-            let mut say = |host: &mut dyn Host, t: &str| {
-                host.kit_text(l.notice.x, y, l.notice.w, line, t, role::CAPTION, s.tone(flags::LEFT));
-                y += line;
-            };
-            let main = clear_words(s.lang, n.lines, n.spin);
-            if !main.is_empty() {
-                say(host, &main);
-            }
-            if n.streak >= 2 {
-                say(host, &with_number(text(s.lang, Str::Streak), n.streak as u64));
-            }
-            if n.combo >= 1 {
-                say(host, &with_number(text(s.lang, Str::Combo), n.combo as u64));
-            }
-            if n.clean {
-                say(host, text(s.lang, Str::CleanBoard));
+            // (in the app's own pixel capitals: they change during play, under fast refreshes, where kit text's
+            // gray edges would stay as a smear)
+            for (t, y, px) in notice_place(l, &notice_lines(s.lang, n)) {
+                digits::draw_words(host, &t, l.notice.x, y, px, p.ink);
             }
         }
         Zone::Next => {
@@ -380,6 +366,68 @@ pub fn draw_pulse(host: &mut dyn Host, l: &Layout, pacer: &Pacer, pace: u32, p: 
             host.fill_rect(r.x, r.y, r.w, r.h, p.ink);
         }
     }
+}
+
+/// The notice's lines, in order: the clear ("Twist double"), the streak ("Streak x3"), the combo ("Combo 4"), the
+/// clean board.
+pub fn notice_lines(lang: Lang, n: &NoticeShot) -> Vec<String> {
+    let mut v = Vec::with_capacity(4);
+    let main = clear_words(lang, n.lines, n.spin);
+    if !main.is_empty() {
+        v.push(main);
+    }
+    if n.streak >= 2 {
+        v.push(with_number(text(lang, Str::Streak), n.streak as u64));
+    }
+    if n.combo >= 1 {
+        v.push(with_number(text(lang, Str::Combo), n.combo as u64));
+    }
+    if n.clean {
+        v.push(text(lang, Str::CleanBoard).to_string());
+    }
+    v
+}
+
+/// The smallest design pixel a notice line is drawn at before it is broken at a space.
+const NOTICE_MIN_PX: i32 = 3;
+
+/// The notice's lines as drawn: (text, top, design pixel size), for the lines that fit the zone. A line is drawn
+/// at the digits' size, smaller when it is too wide for the column, and broken between its words when it would be
+/// smaller than `NOTICE_MIN_PX`; a line that does not fit under the others is left out.
+pub fn notice_place(l: &Layout, lines: &[String]) -> Vec<(String, i32, i32)> {
+    let fit = |t: &str| l.dpx.min(l.notice.w / digits::words_width(t).max(1)).max(1);
+    let mut rows: Vec<(String, i32)> = Vec::with_capacity(lines.len() + 2);
+    for t in lines {
+        let px = fit(t);
+        if px >= NOTICE_MIN_PX || !t.contains(' ') {
+            rows.push((t.clone(), px));
+            continue;
+        }
+        // (as many words a row as fit at the smallest size; a row then takes the largest size it fits)
+        let mut row = String::new();
+        for word in t.split(' ') {
+            let longer = if row.is_empty() { word.to_string() } else { format!("{row} {word}") };
+            if !row.is_empty() && digits::words_width(&longer) * NOTICE_MIN_PX > l.notice.w {
+                let px = fit(&row);
+                rows.push((core::mem::replace(&mut row, word.to_string()), px));
+            } else {
+                row = longer;
+            }
+        }
+        let px = fit(&row);
+        rows.push((row, px));
+    }
+    let mut y = l.notice.y;
+    let mut out = Vec::with_capacity(rows.len());
+    for (t, px) in rows {
+        let h = (digits::MARK_ROOM + digits::HEIGHT) * px;
+        if y + h > l.notice.bottom() {
+            break;
+        }
+        out.push((t, y, px));
+        y += h + l.dpx;
+    }
+    out
 }
 
 /// The words of a clear: "Quad", "Twist double", "Mini twist".

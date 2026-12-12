@@ -22,7 +22,6 @@ pub enum Str {
     CustomRules,
     Best,
     NoRecord,
-    Options,
     // Play.
     Hold,
     Next,
@@ -92,8 +91,6 @@ pub enum Str {
     SetByMode,
     On,
     Off,
-    Instant,
-    NoLimit,
     // Controls and capture.
     Key1,
     Key2,
@@ -109,8 +106,8 @@ pub enum Str {
     HelpKeys,
     HelpPad,
     HelpKindle,
+    HelpBluetooth,
     HelpModifiers,
-    HelpModes,
     HelpSound,
     // About.
     Version,
@@ -123,7 +120,6 @@ pub enum Str {
     // Toasts.
     CannotResume,
     CannotReplay,
-    Saved,
 }
 
 pub fn text(lang: Lang, s: Str) -> &'static str {
@@ -144,7 +140,6 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         }
         Str::Best => ("Best", "Mejor"),
         Str::NoRecord => ("No record yet", "Aún sin récord"),
-        Str::Options => ("Options", "Opciones"),
         Str::Hold => ("HOLD", "RESERVA"),
         Str::Next => ("NEXT", "SIGUE"),
         Str::StatTime => ("TIME", "TIEMPO"),
@@ -187,7 +182,7 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::EndedGoal => ("Goal reached", "Meta alcanzada"),
         Str::EndedTime => ("Time is up", "Se acabó el tiempo"),
         Str::EndedOver => ("The stack reached the top", "La pila llegó arriba"),
-        Str::EndedQuit => ("Run left", "Partida dejada"),
+        Str::EndedQuit => ("Left early", "Abandonada"),
         Str::Pieces => ("Pieces", "Piezas"),
         Str::Twists => ("Twists", "Giros"),
         Str::Quads => ("Quads", "Cuádruples"),
@@ -200,7 +195,7 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::Standard => ("Standard", "Estándar"),
         Str::Custom => ("Custom", "Propia"),
         Str::EmptyBoard => ("No records on this board yet.", "Aún no hay récords en esta tabla."),
-        Str::Handling => ("Handling", "Control"),
+        Str::Handling => ("Handling", "Manejo"),
         Str::Rules => ("Rules", "Reglas"),
         Str::Looks => ("Looks", "Aspecto"),
         Str::Screen => ("Screen", "Pantalla"),
@@ -211,8 +206,6 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::SetByMode => ("set by this mode", "lo fija este modo"),
         Str::On => ("On", "Sí"),
         Str::Off => ("Off", "No"),
-        Str::Instant => ("Instant", "Al instante"),
-        Str::NoLimit => ("No limit", "Sin límite"),
         Str::Key1 => ("Key 1", "Tecla 1"),
         Str::Key2 => ("Key 2", "Tecla 2"),
         Str::Pad1 => ("Pad 1", "Mando 1"),
@@ -240,20 +233,24 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         ),
         Str::HelpPad => (
             "Controllers: the D-pad moves and drops, the face buttons rotate, the shoulder buttons hold, Start \
-             pauses and Select restarts. Buttons are numbered by each controller, so learn yours in Settings > \
+             pauses, hold Select to restart. Buttons are numbered by each controller, so learn yours in Settings > \
              Controls.",
-            "Mandos: la cruceta mueve y baja, los botones frontales giran, los gatillos reservan, Start pausa y \
-             Select reinicia. Cada mando numera sus botones: enséñale los tuyos en Ajustes > Teclas y mandos.",
+            "Mandos: la cruceta mueve y baja, los botones frontales giran, los gatillos reservan, Start pausa, \
+             mantén Select para reiniciar. Cada mando numera sus botones: enséñale los tuyos en Ajustes > Teclas \
+             y mandos.",
         ),
         Str::HelpKindle => (
             "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller.",
             "En un Kindle, activa Ajustes > Atajos para que Grimoire lea tu teclado o tu mando.",
         ),
+        Str::HelpBluetooth => (
+            "Some Bluetooth keyboards and controllers pair only with Grimoire 2.4 or later.",
+            "Algunos teclados y mandos Bluetooth solo se emparejan con Grimoire 2.4 o posterior.",
+        ),
         Str::HelpModifiers => (
             "Shift and Ctrl alone do not reach apps yet, so use C and Z: C holds, Z rotates left.",
             "Mayúsculas y Ctrl solas aún no llegan a las apps, así que usa C y Z: C reserva, Z gira a la izquierda.",
         ),
-        Str::HelpModes => ("The modes", "Los modos"),
         Str::HelpSound => (
             "No sound: the devices have no speaker for apps.",
             "Sin sonido: los aparatos no tienen altavoz para las apps.",
@@ -270,7 +267,6 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         ),
         Str::CannotResume => ("That run could not be resumed.", "No se pudo seguir esa partida."),
         Str::CannotReplay => ("This replay cannot be played.", "Esta repetición no se puede ver."),
-        Str::Saved => ("Saved", "Guardado"),
     };
     match lang {
         Lang::En => en,
@@ -308,7 +304,6 @@ mod tests {
         Str::CustomRules,
         Str::Best,
         Str::NoRecord,
-        Str::Options,
         Str::Hold,
         Str::Next,
         Str::StatTime,
@@ -373,8 +368,6 @@ mod tests {
         Str::SetByMode,
         Str::On,
         Str::Off,
-        Str::Instant,
-        Str::NoLimit,
         Str::Key1,
         Str::Key2,
         Str::Pad1,
@@ -388,8 +381,8 @@ mod tests {
         Str::HelpKeys,
         Str::HelpPad,
         Str::HelpKindle,
+        Str::HelpBluetooth,
         Str::HelpModifiers,
-        Str::HelpModes,
         Str::HelpSound,
         Str::Version,
         Str::Author,
@@ -400,7 +393,6 @@ mod tests {
         Str::AboutText,
         Str::CannotResume,
         Str::CannotReplay,
-        Str::Saved,
     ];
 
     #[test]
@@ -422,5 +414,6 @@ mod tests {
         assert!(all.contains("Shift and Ctrl alone do not reach apps yet"));
         assert!(all.contains("Esc"));
         assert!(all.contains("No sound"));
+        assert!(all.contains("Grimoire 2.4"));
     }
 }

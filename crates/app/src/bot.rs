@@ -917,6 +917,50 @@ mod tests {
         }
     }
 
+    /// With "Screen clean" every 10 lines, the rest starts with the first key after the clear that passes ten
+    /// lines, before the next pass: that key is not played, every key is let go and the game clock stops; the rest
+    /// ends `REST_MS` later and play goes on.
+    #[test]
+    fn a_cleaning_rest_starts_at_the_first_key_after_its_clear() {
+        let mut b = Bot::new("clean");
+        b.app.save.settings.set(SettingId::CleanEvery, 1);
+        b.start(ModeId::Carrera as usize);
+        let mut seen = false;
+        for _ in 0..200 {
+            let before = b.lines();
+            // (one piece, as the player places it, without the wait after it)
+            assert!(b.piece_then(0), "the run ended at {} lines", b.lines());
+            if before / 10 == b.lines() / 10 {
+                b.run(100);
+                continue;
+            }
+            // (no pass since the drop: the drop's own release, the first event after the clear, started the rest
+            // at that moment; a key now is not played)
+            let run = b.app.run.as_ref().unwrap();
+            assert_eq!(
+                run.rest_until,
+                Some(b.now as u32 + crate::screens::play::REST_MS),
+                "the rest starts with the key"
+            );
+            assert!(run.keys.is_empty());
+            let at = b.active();
+            b.down(keys::LEFT);
+            assert!(b.app.run.as_ref().unwrap().keys.is_empty());
+            assert_eq!(b.active(), at, "a key during the rest is not played");
+            let t = b.seconds();
+            b.up(keys::LEFT);
+            b.run(crate::screens::play::REST_MS as u64 - 100);
+            assert!(b.app.run.as_ref().unwrap().rest_until.is_some());
+            assert_eq!(b.seconds(), t, "the game clock stands during the rest");
+            b.run(200);
+            assert!(b.app.run.as_ref().unwrap().rest_until.is_none(), "the rest ends");
+            assert!(b.piece(), "play goes on");
+            seen = true;
+            break;
+        }
+        assert!(seen, "ten lines were never cleared");
+    }
+
     /// Writes the play scripts into `tools/host-sim/scripts/` (`make scripts`).
     #[test]
     #[ignore]

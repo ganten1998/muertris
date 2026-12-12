@@ -10,6 +10,7 @@
 //! - The save is never written while a run is live: at its end, at a pause, and when the app leaves.
 
 use game_core::Micros;
+use game_handling::Action;
 use game_play::clock::GameClock;
 use game_play::modes::ModeId;
 use game_play::replay::ReplayPlayer;
@@ -33,10 +34,10 @@ pub const REST_MS: u32 = 500;
 /// How long the ended board stays before the results.
 pub const ENDED_MS: u32 = 2_500;
 /// The pass a live run asks for.
-pub const FRAME_MS: i32 = 100;
+pub const FRAME_MS: i32 = pacer::FRAME_MS as i32;
 /// The pass after one that drew everything: a whole-screen refresh (Ui, 271 ms on the panel) must end first, or
 /// the next passes' small refreshes queue behind it.
-pub const SETTLE_MS: i32 = 300;
+pub const SETTLE_MS: i32 = pacer::SETTLE_MS as i32;
 
 /// What drives a run's picture: the player's session, or a replay.
 pub enum Driver {
@@ -74,6 +75,13 @@ pub struct Run {
     pub ended: Option<(u32, EndWord)>,
     /// A replay paused by its watcher.
     pub held: bool,
+    /// The keys the play screen saw go down for game actions and not yet come up, with their actions: a second
+    /// down of one of these is its lost release and a new press (DESIGN.md 2.3).
+    pub keys: Vec<(u16, Action)>,
+    /// The app's clock at the start of the last pass, and the time between the last two passes (ms): the status
+    /// line shows it, so a device run can see whether its passes come close enough to stay fast (8.5).
+    pub last_pass: Option<u32>,
+    pub pass_gap: u32,
 }
 
 impl Run {
@@ -91,6 +99,9 @@ impl Run {
             cleaned_lines: 0,
             ended: None,
             held: false,
+            keys: Vec::new(),
+            last_pass: None,
+            pass_gap: 0,
         }
     }
 
@@ -117,11 +128,62 @@ impl Run {
         self.ended.is_none() && self.rest_until.is_none() && !self.held && self.session().status() != Status::Finished
     }
 
+    /// Everything let go at game time `t` (a pause, a rest, the app leaving): the session's held actions, each
+    /// as often as keys hold it, and the keys seen down, whose real releases are then nothing.
+    pub fn release_all(&mut self, t: Micros) {
+        if let Driver::Live(s) = &mut self.driver {
+            s.release_all(t);
+        }
+        self.keys.clear();
+    }
+
+    /// A key bound to a game action went down (`down`) or up at game time `t`. The session hears every key's
+    /// press and release once: a down of a key already down is its lost release and a new press, an up of a key
+    /// not seen down (let go at a pause or rest, or pressed elsewhere) is nothing.
+    fn game_key(&mut self, t: Micros, code: u16, action: Action, down: bool) {
+        let Driver::Live(s) = &mut self.driver else { return };
+        if down {
+            match self.keys.iter_mut().find(|(c, _)| *c == code) {
+                Some(k) => {
+                    s.release(t, k.1);
+                    k.1 = action;
+                }
+                None => self.keys.push((code, action)),
+            }
+            s.press(t, action);
+        } else if let Some(i) = self.keys.iter().position(|&(c, _)| c == code) {
+            let (_, a) = self.keys.swap_remove(i);
+            s.release(t, a);
+        }
+    }
+
     fn advance(&mut self, t: Micros) {
         match &mut self.driver {
             Driver::Live(s) => s.advance(t),
             Driver::Replay(p) => p.advance(t),
         }
+    }
+
+    /// A cleaning rest starts when the lines have passed a multiple of the setting's N since the last look (a live
+    /// run that is playing, not a replay): every key is let go, the game clock stops and the rest runs `REST_MS`
+    /// from `now`. Looked at before each game key is played and in each pass, so the rest begins with the first
+    /// event after the clear, not with the next pass a key later. True when one started.
+    fn start_clean_rest(&mut self, now: u32) -> bool {
+        let lines = self.session().stats().lines;
+        let n = self.settings().screen().clean_every_lines as u32;
+        let due = !self.is_replay()
+            && n > 0
+            && self.live()
+            && self.session().status() == Status::Playing
+            && lines / n > self.cleaned_lines / n;
+        self.cleaned_lines = lines;
+        if due {
+            let t = self.time(now);
+            self.release_all(t);
+            self.clock.pause(now);
+            self.rest_until = Some(now.wrapping_add(REST_MS));
+        }
+        due
     }
 
     fn finished(&self) -> Option<EndWord> {
@@ -252,9 +314,7 @@ pub fn pause(app: &mut App, host: &mut dyn Host) {
         return;
     }
     let t = run.time(now);
-    if let Driver::Live(s) = &mut run.driver {
-        s.release_all(t);
-    }
+    run.release_all(t);
     run.clock.pause(now);
     run.restart_down = None;
     run.rest_until = None;
@@ -340,6 +400,10 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
                 run.clock.resume(now);
             }
         }
+        if let Some(last) = run.last_pass {
+            run.pass_gap = now.wrapping_sub(last);
+        }
+        run.last_pass = Some(now);
         let t = run.time(now);
         // (the device slept or the host stalled: the run waits on the pause screen)
         let gap = run.clock.take_gap() && !replay && run.ended.is_none();
@@ -396,29 +460,22 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     }
     let metrics = read_metrics(host);
     let Some(run) = (if replay { app.replay.as_mut() } else { app.run.as_mut() }) else { return };
-    // A cleaning rest after the clear that passes a multiple of N lines.
+    // A cleaning rest after the clear that passes a multiple of N lines (if no key since has started it).
+    run.start_clean_rest(now);
     let prefs = run.settings().screen();
-    let lines = run.session().stats().lines;
-    if !replay && prefs.clean_every_lines > 0 && run.live() && run.session().status() == Status::Playing {
-        let n = prefs.clean_every_lines as u32;
-        if lines / n > run.cleaned_lines / n {
-            let t = run.time(now);
-            if let Driver::Live(s) = &mut run.driver {
-                s.release_all(t);
-            }
-            run.clock.pause(now);
-            run.rest_until = Some(now.wrapping_add(REST_MS));
-        }
-        run.cleaned_lines = lines;
-    } else {
-        run.cleaned_lines = lines;
-    }
     let looks = run.settings().looks();
     let rows = run.session().view().visible_rows;
     let lay = layout((w, h), rows, looks.board_scale_pct, &metrics);
     if run.layout != Some(lay) {
         run.layout = Some(lay);
         run.first = true;
+    }
+    // What the pass asks for next, asked before the targets are built and painted: the host stamps a request with
+    // the moment it is made and counts a pass as chained (refreshed fast) only when it comes within 150 ms of
+    // the start of the tick before it, so every millisecond this pass spends before asking delays the next and
+    // can cost it its fast refresh (DESIGN.md 8.5, rule 1).
+    if let Some(ms) = next_pass(run, now) {
+        host.request_redraw(ms);
     }
     let target = {
         let view = run.session().view();
@@ -446,14 +503,6 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let title = header_title(app, replay);
     let Some(run) = (if replay { app.replay.as_ref() } else { app.run.as_ref() }) else { return };
     paint(host, run, &title, lang);
-    // What the pass asks for next.
-    if let Some(until) = run.rest_until {
-        host.request_redraw((until.wrapping_sub(now) as i32).max(FRAME_MS));
-    } else if let Some((at, _)) = run.ended {
-        host.request_redraw((ENDED_MS - now.wrapping_sub(at).min(ENDED_MS)) as i32);
-    } else if run.live() {
-        host.request_redraw(if plan == Plan::All { SETTLE_MS } else { FRAME_MS });
-    }
     let v = run.session().view();
     let phase = match v.status {
         Status::Countdown => "countdown",
@@ -472,8 +521,9 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         Plan::Still => "still",
     };
     let mut line = format!(
-        "screen={} focus=0 phase={phase} sent={sent} lines={} pieces={}",
+        "screen={} focus=0 phase={phase} sent={sent} gap={} lines={} pieces={}",
         app.screen.name(),
+        run.pass_gap,
         v.hud.lines,
         v.hud.pieces
     );
@@ -490,6 +540,21 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         line.push_str(&format!(" grade={}", grade.0));
     }
     host.status(&line);
+}
+
+/// The pass a play pass asks for next, if any: the rest's end, the results' moment, the settling pass after one
+/// that draws everything (the pass whose `first` is set, or what is left of its settle), else the next frame while
+/// the run is live.
+fn next_pass(run: &Run, now: u32) -> Option<i32> {
+    if let Some(until) = run.rest_until {
+        Some((until.wrapping_sub(now) as i32).max(FRAME_MS))
+    } else if let Some((at, _)) = run.ended {
+        Some((ENDED_MS - now.wrapping_sub(at).min(ENDED_MS)) as i32)
+    } else if run.live() {
+        Some(if run.first { SETTLE_MS } else { run.pacer.next_ms(now) as i32 })
+    } else {
+        None
+    }
 }
 
 /// For a screen that shows the run without playing it (the pause card): the layout for this body and, when it is
@@ -609,13 +674,15 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
             return 0;
         }
         let t = run.time(now);
-        if let Driver::Live(s) = &mut run.driver {
-            if down {
-                s.press(t, action);
-            } else {
-                s.release(t, action);
+        // (the game up to this key first: a clear since the last pass that is due a rest starts it now, and
+        // this key, after the clear, is not played)
+        if !run.is_replay() && run.settings().screen().clean_every_lines > 0 {
+            run.advance(t);
+            if run.start_clean_rest(now) {
+                return 0;
             }
         }
+        run.game_key(t, code, action, down);
         return 0;
     }
     match bound {
@@ -643,6 +710,8 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
                 if let Driver::Live(s) = &mut run.driver {
                     if s.can_undo() {
                         s.undo(t);
+                        // (the undo let everything go; the keys still down are nothing to it now)
+                        run.keys.clear();
                     }
                 }
             }

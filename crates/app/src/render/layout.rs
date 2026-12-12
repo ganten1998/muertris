@@ -3,6 +3,8 @@
 //! zone of the refresh plan (8.5) is a rectangle of its own, apart from the others, so a pass that sends one zone
 //! changes pixels inside that rectangle alone.
 
+use crate::render::digits;
+
 /// A rectangle in body pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Rect {
@@ -147,10 +149,13 @@ pub fn layout(body: (i32, i32), rows: u8, scale_pct: u8, m: &Metrics) -> Layout 
     // Next: its label, the first piece in preview cells, five more in small cells, always room for six.
     let next_h = cap + 2 * small + m.gap / 2 + 5 * (2 * tiny + tiny / 2);
     let next = Rect::new(right.x, right.y, right.w, next_h.min(right.h));
-    let notice_y = next.bottom() + m.gap;
-    let notice = Rect::new(right.x, notice_y, right.w, (4 * cap + m.gap).min((bottom - notice_y).max(0)));
     // (pixel digits: nine glyphs of six design pixels fit the column, and no taller than a cell)
     let dpx = (left.w / 54).min(cell / 7).clamp(2, 12);
+    // The clear notice: five lines of pixel words (their marks, letters and a gap) at the digits' size, four and
+    // one a long clear word may be broken into.
+    let notice_y = next.bottom() + m.gap;
+    let notice_h = 5 * (digits::MARK_ROOM + digits::HEIGHT + 1) * dpx;
+    let notice = Rect::new(right.x, notice_y, right.w, notice_h.min((bottom - notice_y).max(0)));
     let stat_h = cap + 7 * dpx + m.gap / 2;
     let pause = Rect::new(w - m.margin - m.button, (m.header_h - m.button) / 2, m.button, m.button);
     Layout {

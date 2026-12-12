@@ -1,6 +1,7 @@
-//! The app's own 1-bit pixel digits (DESIGN.md 8.4): a 5 x 7 design grid for 0 to 9 and `:` `.` `/` `-` `x`,
-//! merged into runs of rectangles as the ornaments are, so a number that changes during play is pure black and
-//! white under a fast refresh (kit text has gray edges).
+//! The app's own 1-bit pixel text (DESIGN.md 8.4): a 5 x 7 design grid for 0 to 9, `:` `.` `/` `-` `x` and the
+//! capitals A to Z (with the acute, the tilde and the diaeresis of Spanish above them), merged into runs of
+//! rectangles as the ornaments are, so a number or a clear word that changes during play is pure black and white
+//! under a fast refresh (kit text has gray edges).
 
 use crate::abi::Host;
 use crate::render::ornaments::draw_art;
@@ -32,6 +33,86 @@ static DIGITS: [Glyph; 10] = [
     g([b".###.", b"#...#", b"#...#", b".####", b"....#", b"....#", b".###."]),
 ];
 
+static LETTERS: [Glyph; 26] = [
+    g([b".###.", b"#...#", b"#...#", b"#####", b"#...#", b"#...#", b"#...#"]),
+    g([b"####.", b"#...#", b"#...#", b"####.", b"#...#", b"#...#", b"####."]),
+    g([b".###.", b"#...#", b"#....", b"#....", b"#....", b"#...#", b".###."]),
+    g([b"####.", b"#...#", b"#...#", b"#...#", b"#...#", b"#...#", b"####."]),
+    g([b"#####", b"#....", b"#....", b"####.", b"#....", b"#....", b"#####"]),
+    g([b"#####", b"#....", b"#....", b"####.", b"#....", b"#....", b"#...."]),
+    g([b".###.", b"#...#", b"#....", b"#.###", b"#...#", b"#...#", b".####"]),
+    g([b"#...#", b"#...#", b"#...#", b"#####", b"#...#", b"#...#", b"#...#"]),
+    g([b".###.", b"..#..", b"..#..", b"..#..", b"..#..", b"..#..", b".###."]),
+    g([b"..###", b"...#.", b"...#.", b"...#.", b"...#.", b"#..#.", b".##.."]),
+    g([b"#...#", b"#..#.", b"#.#..", b"##...", b"#.#..", b"#..#.", b"#...#"]),
+    g([b"#....", b"#....", b"#....", b"#....", b"#....", b"#....", b"#####"]),
+    g([b"#...#", b"##.##", b"#.#.#", b"#.#.#", b"#...#", b"#...#", b"#...#"]),
+    g([b"#...#", b"#...#", b"##..#", b"#.#.#", b"#..##", b"#...#", b"#...#"]),
+    g([b".###.", b"#...#", b"#...#", b"#...#", b"#...#", b"#...#", b".###."]),
+    g([b"####.", b"#...#", b"#...#", b"####.", b"#....", b"#....", b"#...."]),
+    g([b".###.", b"#...#", b"#...#", b"#...#", b"#.#.#", b"#..#.", b".##.#"]),
+    g([b"####.", b"#...#", b"#...#", b"####.", b"#.#..", b"#..#.", b"#...#"]),
+    g([b".####", b"#....", b"#....", b".###.", b"....#", b"....#", b"####."]),
+    g([b"#####", b"..#..", b"..#..", b"..#..", b"..#..", b"..#..", b"..#.."]),
+    g([b"#...#", b"#...#", b"#...#", b"#...#", b"#...#", b"#...#", b".###."]),
+    g([b"#...#", b"#...#", b"#...#", b"#...#", b"#...#", b".#.#.", b"..#.."]),
+    g([b"#...#", b"#...#", b"#...#", b"#.#.#", b"#.#.#", b"#.#.#", b".#.#."]),
+    g([b"#...#", b"#...#", b".#.#.", b"..#..", b".#.#.", b"#...#", b"#...#"]),
+    g([b"#...#", b"#...#", b".#.#.", b"..#..", b"..#..", b"..#..", b"..#.."]),
+    g([b"#####", b"....#", b"...#.", b"..#..", b".#...", b"#....", b"#####"]),
+];
+
+/// A mark above a capital, in the two design rows over the one left clear above the letter.
+type Mark = [&'static [u8; 5]; 2];
+static ACUTE: Mark = [b"...#.", b"..#.."];
+static TILDE: Mark = [b".##.#", b"#.##."];
+static DIAERESIS: Mark = [b".....", b".#.#."];
+
+/// The design rows a line of pixel words keeps above its letters for their marks.
+pub const MARK_ROOM: i32 = 3;
+
+/// A character of a word as a glyph's byte and the mark above it: letters in capitals, Spanish accents as marks,
+/// digits and the signs of numbers as they are; anything else a space.
+fn letter(c: char) -> (u8, Option<&'static Mark>) {
+    let (base, mark) = match c {
+        'á' | 'Á' => ('A', Some(&ACUTE)),
+        'é' | 'É' => ('E', Some(&ACUTE)),
+        'í' | 'Í' => ('I', Some(&ACUTE)),
+        'ó' | 'Ó' => ('O', Some(&ACUTE)),
+        'ú' | 'Ú' => ('U', Some(&ACUTE)),
+        'ü' | 'Ü' => ('U', Some(&DIAERESIS)),
+        'ñ' | 'Ñ' => ('N', Some(&TILDE)),
+        c => (c, None),
+    };
+    match base {
+        'a'..='z' | 'A'..='Z' => (base.to_ascii_uppercase() as u8, mark),
+        '0'..='9' | ':' | '.' | '/' | '-' => (base as u8, None),
+        _ => (b' ', None),
+    }
+}
+
+/// The width of a line of words in design pixels (no space after its last glyph).
+pub fn words_width(s: &str) -> i32 {
+    let w: i32 = s.chars().map(|c| glyph(letter(c).0).advance).sum();
+    (w - 1).max(0)
+}
+
+/// Draws a line of words with the top of its mark room at (x, y), each design pixel `px` screen pixels of `gray`:
+/// `MARK_ROOM + HEIGHT` design rows high. Returns the width it took in screen pixels.
+pub fn draw_words(host: &mut dyn Host, s: &str, x: i32, y: i32, px: i32, gray: i32) -> i32 {
+    let mut pen = x;
+    for c in s.chars() {
+        let (b, mark) = letter(c);
+        let gl = glyph(b);
+        if let Some(m) = mark {
+            draw_art(host, m, pen, y, px, gray);
+        }
+        draw_art(host, &gl.art, pen, y + MARK_ROOM * px, px, gray);
+        pen += gl.advance * px;
+    }
+    words_width(s) * px
+}
+
 static COLON: Glyph = narrow([b".....", b".....", b"##...", b"##...", b".....", b"##...", b"##..."]);
 static DOT: Glyph = narrow([b".....", b".....", b".....", b".....", b".....", b"##...", b"##..."]);
 static SLASH: Glyph = g([b"....#", b"....#", b"...#.", b"..#..", b".#...", b"#....", b"#...."]);
@@ -47,6 +128,7 @@ fn glyph(c: u8) -> &'static Glyph {
         b'/' => &SLASH,
         b'-' => &DASH,
         b'x' => &TIMES,
+        b'A'..=b'Z' => &LETTERS[(c - b'A') as usize],
         _ => &SPACE,
     }
 }
@@ -203,8 +285,39 @@ mod tests {
         assert!(h.commands.iter().all(|c| matches!(c, Cmd::FillRect { gray: 0, .. })));
         // (the runs merge: about five rectangles a glyph)
         assert!(h.commands.len() <= 15 * 7, "{}", h.commands.len());
-        for d in DIGITS.iter() {
+        for d in DIGITS.iter().chain(LETTERS.iter()) {
             assert!(d.art.iter().all(|r| r.iter().all(|&b| b == b'#' || b == b'.')));
+        }
+    }
+
+    #[test]
+    fn words_are_capitals_with_their_marks_and_pure() {
+        // (capitals, the Spanish marks above, the number in digits; anything else a space)
+        assert_eq!(letter('q'), (b'Q', None));
+        assert_eq!(letter('Á').0, b'A');
+        assert!(letter('á').1.is_some_and(|m| core::ptr::eq(m, &ACUTE)));
+        assert!(letter('ñ').1.is_some_and(|m| core::ptr::eq(m, &TILDE)));
+        assert_eq!(letter('3'), (b'3', None));
+        assert_eq!(letter('x'), (b'X', None));
+        assert_eq!(letter('!'), (b' ', None));
+        assert_eq!(words_width("Quad"), 4 * 6 - 1);
+        assert_eq!(words_width("Cuádruple"), words_width("CUADRUPLE"));
+        let mut h = RecHost::new(2000, 200);
+        let w = draw_words(&mut h, "Cuádruple x3", 10, 20, 3, 0);
+        assert_eq!(w, words_width("Cuádruple x3") * 3);
+        assert!(h.commands.iter().all(|c| matches!(c, Cmd::FillRect { gray: 0, .. })));
+        // (everything inside the line: the mark room above, seven rows of letters below it)
+        for c in &h.commands {
+            let Cmd::FillRect { x, y, w: cw, h: ch, .. } = *c else { unreachable!() };
+            assert!(x >= 10 && x + cw <= 10 + w && y >= 20 && y + ch <= 20 + (MARK_ROOM + HEIGHT) * 3, "{c:?}");
+        }
+        // (the acute is drawn: something in the mark room)
+        assert!(h.commands.iter().any(|c| matches!(*c, Cmd::FillRect { y, .. } if y < 20 + MARK_ROOM * 3)));
+        // (no two letters share a picture)
+        for (i, a) in LETTERS.iter().enumerate() {
+            for b in &LETTERS[i + 1..] {
+                assert_ne!(a.art, b.art);
+            }
         }
     }
 }

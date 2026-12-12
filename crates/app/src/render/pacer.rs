@@ -61,6 +61,11 @@ pub struct Input {
     pub pulse: bool,
 }
 
+/// The pass a live run asks for, and the one after a pass that drew everything: a whole-screen refresh (Ui, 271
+/// ms on the panel) must end first, or the next passes' small refreshes queue behind it.
+pub const FRAME_MS: u32 = 100;
+pub const SETTLE_MS: u32 = 300;
+
 /// What the plan remembers between passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Pacer {
@@ -73,6 +78,8 @@ pub struct Pacer {
     /// The last pass drew everything. The host refreshes the next asked-for pass `Ui` (a chain starts: 271 ms,
     /// not `Fast`'s 188), so it sends no zone, only a pulse mark: a zone sent then could not go again at its pace.
     pub settling: bool,
+    /// When the last pass that changed something was (the app's clock).
+    pub drawn_at: Option<u32>,
 }
 
 /// How many pulse marks take turns at a pace: enough that each waits a pace before it changes again, with passes
@@ -92,6 +99,12 @@ pub fn plan(p: &Pacer, i: &Input) -> Plan {
         return Plan::All;
     }
     if !i.live {
+        return Plan::Still;
+    }
+    // A pass the host brings sooner than a frame after the last that changed something changes nothing: its
+    // refresh would queue behind that one's. (Grimoire takes a request the app made during a pass that input
+    // owed as due in the same tick: DESIGN.md 12.10.)
+    if p.drawn_at.is_some_and(|at| i.now.wrapping_sub(at) < FRAME_MS) {
         return Plan::Still;
     }
     if p.settling {
@@ -128,6 +141,7 @@ impl Pacer {
         // (a pass that changed nothing leaves the settling as it was)
         if plan != Plan::Still {
             self.settling = plan == Plan::All;
+            self.drawn_at = Some(now);
         }
         match plan {
             Plan::All => self.sent_at = [Some(now); ZONES],
@@ -143,6 +157,15 @@ impl Pacer {
     /// Whether pulse mark `i` is drawn.
     pub fn mark(&self, i: usize) -> bool {
         self.marks & (1 << i) != 0
+    }
+
+    /// The pass a live run asks for at `now` before it plans: `SETTLE_MS` after a pass that drew everything (what is
+    /// left of it, when the host brought this pass early), else a frame.
+    pub fn next_ms(&self, now: u32) -> u32 {
+        match self.drawn_at {
+            Some(at) if self.settling => SETTLE_MS.saturating_sub(now.wrapping_sub(at)).max(FRAME_MS),
+            _ => FRAME_MS,
+        }
     }
 }
 
@@ -207,7 +230,7 @@ mod tests {
         p.apply(Plan::All, u32::MAX - 50, 200);
         assert_eq!(plan(&p, &input(ALL, 100)), Plan::Pulse(0));
         p.apply(Plan::Pulse(0), 100, 200);
-        assert_eq!(plan(&p, &input(ALL, 150)), Plan::Send(Zone::Board));
+        assert_eq!(plan(&p, &input(ALL, 200)), Plan::Send(Zone::Board));
     }
 
     #[test]
@@ -222,6 +245,31 @@ mod tests {
         assert!(p.settling);
         p.apply(Plan::Pulse(0), 1_000, 200);
         assert_eq!(plan(&p, &input(ALL, 1_100)), Plan::Send(Zone::Board));
+    }
+
+    /// Grimoire takes a request made during a pass input owed (Resume) as due at once: the pass it brings, a few
+    /// ms after the whole one, changes nothing and asks for the rest of the settle.
+    #[test]
+    fn a_pass_brought_early_changes_nothing_and_asks_for_the_rest() {
+        let mut p = Pacer::default();
+        p.apply(Plan::All, 1_000, 200);
+        assert_eq!(p.next_ms(1_000), SETTLE_MS);
+        assert_eq!(plan(&p, &input(ALL, 1_025)), Plan::Still);
+        p.apply(Plan::Still, 1_025, 200);
+        assert_eq!(p.next_ms(1_025), 275);
+        // (on time it pulses, as the pass after a whole one does, and the frames go on)
+        assert_eq!(plan(&p, &input(ALL, 1_300)), Plan::Pulse(0));
+        assert_eq!(p.next_ms(1_300), FRAME_MS);
+        p.apply(Plan::Pulse(0), 1_300, 200);
+        assert_eq!(p.next_ms(1_400), FRAME_MS);
+        // (and a pass sooner than a frame after one that drew is still)
+        assert_eq!(plan(&p, &input(ALL, 1_350)), Plan::Still);
+        assert_eq!(plan(&p, &input(ALL, 1_400)), Plan::Send(Zone::Board));
+        // (across the wrap of the app's clock)
+        let mut p = Pacer::default();
+        p.apply(Plan::All, u32::MAX - 10, 200);
+        assert_eq!(plan(&p, &input(ALL, 20)), Plan::Still);
+        assert_eq!(p.next_ms(20), SETTLE_MS - 31);
     }
 
     #[test]

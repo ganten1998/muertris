@@ -519,6 +519,8 @@ pub struct RecHost {
     pub wall: i64,
     /// The soonest redraw asked for in this call, in ms after it.
     pub redraw: Option<i32>,
+    /// When in the call the first redraw was asked for: the commands drawn and the fuel charged before it.
+    pub redraw_asked: Option<(usize, u64)>,
     pub closed: bool,
     pub toasts: Vec<String>,
     pub status_line: String,
@@ -598,6 +600,7 @@ impl RecHost {
         self.fuel = 0;
         self.text_bytes = 0;
         self.redraw = None;
+        self.redraw_asked = None;
         self.stopped = None;
     }
 
@@ -763,6 +766,7 @@ impl Host for RecHost {
         self.charge(CHARGE_CALL);
         let after = after_ms.clamp(100, 86_400_000);
         self.redraw = Some(self.redraw.map_or(after, |r| r.min(after)));
+        self.redraw_asked.get_or_insert((self.commands.len(), self.fuel));
     }
     fn close(&mut self) {
         self.charge(CHARGE_CALL);

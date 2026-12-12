@@ -413,6 +413,58 @@ fn play_keys_go_to_the_session_and_owe_no_pass() {
     assert!(!last.down);
 }
 
+/// A release the host lost (the device asleep, a pad switched off) does not leave an action held for good: the key
+/// pressed again counts as its release and a new press. And two keys on one action, held into a pause, are both
+/// let go, so their real releases on the pause screen leave nothing held after Resume (DESIGN.md 2.3).
+#[test]
+fn a_lost_release_is_mended_by_the_next_press_and_a_pause_lets_every_key_go() {
+    use game_handling::Action;
+    let held = |r: &Rig, a: Action| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.held().contains(a),
+        Driver::Replay(_) => false,
+    };
+    let mut r = Rig::new(1860, 2480);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    // Left goes down, and its release is lost.
+    r.down(keys::LEFT);
+    assert!(held(&r, Action::Left));
+    r.advance(500);
+    r.pass();
+    // Pressed again: the lost release, then a new press (a new shift and a new DAS); let go, nothing is held.
+    r.down(keys::LEFT);
+    assert!(held(&r, Action::Left));
+    r.up(keys::LEFT);
+    assert!(!held(&r, Action::Left));
+    // An up of a key never seen down is nothing.
+    let n = match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.replay().events.len(),
+        Driver::Replay(_) => 0,
+    };
+    r.up(keys::RIGHT);
+    let Driver::Live(s) = &r.app.run.as_ref().unwrap().driver else { unreachable!() };
+    assert_eq!(s.replay().events.len(), n);
+    // Soft drop on two keys (Down, and the pad's Down), both held into the pause.
+    r.down(keys::DOWN);
+    r.down(keys::PAD_DOWN);
+    assert!(held(&r, Action::SoftDrop));
+    assert_eq!(r.down(keys::F1), 1);
+    r.pass();
+    assert_eq!(r.screen(), "pause");
+    assert!(!held(&r, Action::SoftDrop), "the pause let both go");
+    // Their real releases reach the pause screen; Resume, and nothing is held.
+    r.up(keys::DOWN);
+    r.up(keys::PAD_DOWN);
+    r.up(keys::F1);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "play");
+    let Driver::Live(s) = &r.app.run.as_ref().unwrap().driver else { unreachable!() };
+    assert!(s.view().status != game_play::session::Status::Finished);
+    assert!(!held(&r, Action::SoftDrop));
+    assert!(r.app.run.as_ref().unwrap().keys.is_empty());
+}
+
 #[test]
 fn restart_waits_for_its_hold() {
     let mut r = Rig::new(1860, 2480);
@@ -532,7 +584,9 @@ fn play_asks_for_passes_and_sends_one_zone_at_its_pace() {
         let mut last: std::collections::BTreeMap<String, i64> = Default::default();
         let mut sends = 0;
         for k in 0..200 {
-            r.advance(100);
+            // (the next pass comes when the last asked for it, as the host brings it)
+            let asked = r.h.redraw.unwrap();
+            r.advance(asked as i64);
             if k % 7 == 3 {
                 r.down(keys::LEFT);
                 r.up(keys::LEFT);
@@ -541,6 +595,11 @@ fn play_asks_for_passes_and_sends_one_zone_at_its_pace() {
             let sent = r.status_field("sent");
             let want = if sent == "all" { play::SETTLE_MS } else { play::FRAME_MS };
             assert_eq!(r.h.redraw, Some(want), "a live run asks for its next pass");
+            // (and asks before it paints: nothing drawn yet, a small part of the pass's fuel spent; 8.5 rule 1)
+            let (drawn, fuel) = r.h.redraw_asked.unwrap();
+            assert_eq!(drawn, 0, "the request comes before the first drawing command");
+            assert!(fuel * 10 < r.h.fuel, "asked after {fuel} of {} fuel", r.h.fuel);
+            assert_eq!(r.status_field("gap"), asked.to_string());
             assert!(["all", "board", "notice", "next", "hold", "stats", "pulse", "still"].contains(&sent.as_str()));
             if !["pulse", "still", "all"].contains(&sent.as_str()) {
                 sends += 1;
@@ -726,6 +785,55 @@ fn the_worst_play_pass_is_within_budget_everywhere() {
         }
     }
     println!("worst play pass: {} commands, {} fuel", worst.0, worst.1);
+}
+
+/// The clear words are pixel capitals, pure black or white, inside the notice zone, every line of the fullest
+/// notice shown at every body size in both languages (kit text's gray edges smear under the fast refreshes of play).
+#[test]
+fn the_clear_notice_is_pure_pixels_inside_its_zone() {
+    use crate::render::board::{BoardLooks, Paint};
+    use crate::render::pacer::Zone;
+    use crate::render::shots::{self, Scene};
+    for (w, h) in BODIES {
+        for lang in [game_play::i18n::Lang::En, game_play::i18n::Lang::Es] {
+            for invert in [false, true] {
+                let mut settings = Settings::defaults();
+                settings.set(SettingId::Invert, invert as u32);
+                let start = Start { mode: ModeId::Carrera, variant: 1, seed: 7, settings, countdown: true };
+                let mut run = Run::new(Driver::Live(Box::new(Session::new(start))), 0, 0);
+                let mut host = RecHost::new(w, h);
+                host.begin_call();
+                play::still(&mut run, &mut host, w, h);
+                let l = run.layout.unwrap();
+                let mut shot = worst_shots(22, l.stat_lines());
+                // (the widest words there are: a mini twist of four lines, "Minigiro cuádruple" in Spanish)
+                shot.notice.spin = 1;
+                let lk = run.settings().looks();
+                let looks =
+                    BoardLooks { skin: lk.skin, ghost: game_play::settings::GhostStyle::Outline, grid: lk.grid };
+                let paint = Paint::new(invert);
+                let scene = Scene { layout: &l, paint, looks, lang };
+                host.begin_call();
+                shots::draw_zone(&mut host, Zone::Notice, &shot, &scene);
+                for c in &host.commands {
+                    let Cmd::FillRect { gray, x, y, w: cw, h: ch } = *c else { panic!("the notice drew {c:?}") };
+                    assert_eq!(gray, paint.ink, "{w}x{h}");
+                    let r = crate::render::layout::Rect::new(x, y, cw, ch);
+                    assert!(l.notice.holds(&r), "{w}x{h} {lang:?}: {c:?} outside {:?}", l.notice);
+                }
+                // (all four lines, the clear, the streak, the combo and the clean board, the smallest body aside;
+                // none smaller than three screen pixels a design pixel there)
+                let lines = shots::notice_lines(lang, &shot.notice);
+                assert_eq!(lines.len(), 4);
+                let placed = shots::notice_place(&l, &lines);
+                if (w, h) != (1200, 900) {
+                    let last = placed.last().map(|p| p.0.as_str());
+                    assert_eq!(last, Some(lines[3].as_str()), "{w}x{h} {lang:?}: {placed:?} in {:?}", l.notice);
+                    assert!(placed.iter().all(|p| p.2 >= 3), "{w}x{h} {lang:?}: {placed:?}");
+                }
+            }
+        }
+    }
 }
 
 /// Every menu at its heaviest stays inside the body and the budget at every size.

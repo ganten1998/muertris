@@ -1,5 +1,6 @@
-//! Help (DESIGN.md 8.3): how to leave, the keys and the controller, what a Kindle needs, why Shift and Ctrl are
-//! not the defaults, the modes in a line each, and that there is no sound.
+//! Help (DESIGN.md 8.3): how to leave, the keys and the controller, what a Kindle needs, which Grimoire pairs some
+//! Bluetooth keyboards, why Shift and Ctrl are not the defaults, the modes in a line each, and that there is no
+//! sound.
 
 use game_play::modes::{modes, short_description};
 
@@ -12,7 +13,7 @@ use crate::App;
 pub fn items(app: &App) -> Vec<Item> {
     let l = app.lang;
     let mut v = Vec::with_capacity(24);
-    for s in [Str::HelpLeave, Str::HelpKeys, Str::HelpPad, Str::HelpKindle, Str::HelpModifiers] {
+    for s in [Str::HelpLeave, Str::HelpKeys, Str::HelpPad, Str::HelpKindle, Str::HelpBluetooth, Str::HelpModifiers] {
         v.push(Item::note(text(l, s)));
     }
     v.push(Item::heading(text(l, Str::Modes)));
@@ -54,5 +55,7 @@ mod tests {
         assert!(all.contains("Esc"));
         assert!(all.contains("two-finger"));
         assert!(all.to_lowercase().contains("no sound"));
+        assert!(all.contains("Bluetooth") && all.contains("Grimoire 2.4"));
+        assert!(all.contains("hold Select to restart"));
     }
 }

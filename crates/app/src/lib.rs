@@ -159,9 +159,7 @@ impl App {
             if run.ended.is_none() {
                 let now = host.clock_ms() as u32;
                 let t = run.time(now);
-                if let screens::play::Driver::Live(s) = &mut run.driver {
-                    s.release_all(t);
-                }
+                run.release_all(t);
                 run.clock.pause(now);
                 screens::play::suspend(self);
             }
