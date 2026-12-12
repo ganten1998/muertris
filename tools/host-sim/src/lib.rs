@@ -1,37 +1,35 @@
 //! The app run outside Grimoire (DESIGN.md 9): `app.wasm` loaded with Grimoire's interpreter and config, fake
-//! `grimoire` and `grimoire_kit` imports with their exact signatures, the instruction budget of a call with a
-//! charge for each import, the limits of a call, a gray canvas and PNG frames.
+//! `grimoire` and `grimoire_kit` imports with their exact signatures and charges (imports.rs, charges.rs), the
+//! limits of a call, the host's loop and its refresh rules (refresh.rs), a panel that is busy while a refresh
+//! shows, a gray screen and PNG frames.
 //!
-//! Skeleton: every import of the app host (`grimoire`) and of kit level 1 (`grimoire_kit`) links, with its exact
-//! signature; fills and outlines are drawn exactly, text and kit elements as placeholder boxes; the charges are
-//! the fixed 500 a call plus 1 for every 32 pixels of a rectangle and 32 per byte and pixel of a text's height.
-//! Lane L2 brings the charges to APPS.md's and KIT.md's tables, adds the 8 x 8 font, the host's refresh model
-//! and the panel model, and the word check.
+//! The loop is Grimoire's main loop with an app open: input is read in batches, each followed at once by the
+//! host's tick (`apphost_tick`) and the flush of what the tick drew (`app_flush_in`); with no input the loop wakes
+//! every 30 ms (its poll's timeout) to tick. A drawing pass runs `app_draw`, draws its commands into the body after
+//! it ended well, compares the screen with a copy kept before and refreshes the box of what changed.
 
+pub mod canvas;
+pub mod charges;
+pub mod font;
+pub mod geom;
+pub mod imports;
+pub mod kit;
+pub mod refresh;
+pub mod render;
 pub mod script;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use wasmi::{
-    Caller, Config, Engine, Extern, FuncType, Instance, Linker, Module, Store, StoreLimits, StoreLimitsBuilder,
-    TrapCode, Val, ValType,
+use wasmi::{Caller, Config, Engine, FuncType, Instance, Linker, Module, Store, StoreLimitsBuilder, Val, ValType};
+
+pub use canvas::Canvas;
+pub use charges::CALL_FUEL;
+pub use geom::Rect;
+pub use imports::{
+    HostState, Redraw, CALL_STATE_MAX, CALL_TEXT_MAX, COMMANDS_MAX, HITS_MAX, MEMORY_MAX, REDRAW_MAX_MS, REDRAW_MIN_MS,
+    STATE_MAX, STATUS_MAX, TABLE_MAX, TEXT_MAX,
 };
-
-/// A call's instruction budget (APPS.md, Limits).
-pub const CALL_FUEL: u64 = 30_000_000;
-/// The module's one memory, at most (48 MiB).
-pub const MEMORY_MAX: usize = 48 << 20;
-pub const TABLE_MAX: usize = 65_536;
-pub const COMMANDS_MAX: usize = 4_096;
-pub const HITS_MAX: usize = 512;
-pub const TEXT_MAX: usize = 1_024;
-pub const STATE_MAX: usize = 256 * 1024;
-/// The soonest a redraw may be asked for, and the latest (APPS.md, Limits).
-pub const REDRAW_MIN_MS: u32 = 100;
-pub const REDRAW_MAX_MS: u32 = 86_400_000;
-
-/// The fixed charge of every import.
-const CHARGE_CALL: u64 = 500;
+pub use refresh::{HostModel, Mode, Panel, Refresh};
 
 /// Every call of the app host's own module, `grimoire`: name, parameter types (`i` i32, `f` f32), result
 /// (`v` none, `i` i32, `l` i64). From Grimoire's `apphost.rs` `install_imports`.
@@ -118,108 +116,28 @@ pub const KIT_CALLS: [(&str, &str, char); 28] = [
     ("key_char", "ii", 'i'),
 ];
 
-/// An 8-bit gray canvas: 0 black, 255 white.
-#[derive(Clone, Debug)]
-pub struct Canvas {
-    pub w: i32,
-    pub h: i32,
-    pub px: Vec<u8>,
-}
+/// The kit's events (KIT.md, Events).
+pub const EV_TAP: i32 = 1;
+pub const EV_KEY: i32 = 6;
+pub const EV_SETTINGS: i32 = 9;
 
-impl Canvas {
-    pub fn new(w: i32, h: i32) -> Canvas {
-        Canvas { w, h, px: vec![255; (w.max(0) * h.max(0)) as usize] }
-    }
-
-    pub fn clear(&mut self, gray: u8) {
-        self.px.fill(gray);
-    }
-
-    pub fn get(&self, x: i32, y: i32) -> Option<u8> {
-        (x >= 0 && y >= 0 && x < self.w && y < self.h).then(|| self.px[(y * self.w + x) as usize])
-    }
-
-    /// Fills a rectangle, cut to the canvas and to `clip`.
-    pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, gray: u8, clip: Option<[i32; 4]>) {
-        let [cx, cy, cw, ch] = clip.unwrap_or([0, 0, self.w, self.h]);
-        let x0 = (x as i64).max(cx as i64).max(0);
-        let y0 = (y as i64).max(cy as i64).max(0);
-        let x1 = (x as i64 + w as i64).min(cx as i64 + cw as i64).min(self.w as i64);
-        let y1 = (y as i64 + h as i64).min(cy as i64 + ch as i64).min(self.h as i64);
-        for yy in y0..y1.max(y0) {
-            let row = (yy * self.w as i64) as usize;
-            self.px[row + x0 as usize..row + x1.max(x0) as usize].fill(gray);
-        }
-    }
-
-    /// An outline `t` pixels thick, inside the rectangle.
-    #[allow(clippy::too_many_arguments)]
-    pub fn outline(&mut self, x: i32, y: i32, w: i32, h: i32, t: i32, gray: u8, clip: Option<[i32; 4]>) {
-        let t = t.clamp(1, w.min(h).max(1));
-        self.fill(x, y, w, t, gray, clip);
-        self.fill(x, y + h - t, w, t, gray, clip);
-        self.fill(x, y, t, h, gray, clip);
-        self.fill(x + w - t, y, t, h, gray, clip);
-    }
-
-    pub fn write_png(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.w as u32, self.h as u32);
-        enc.set_color(png::ColorType::Grayscale);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&self.px).map_err(|e| e.to_string())
-    }
-}
-
-/// A redraw request: asked at `asked` (the app's clock) for `after` ms later. One stands, the soonest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Redraw {
-    pub asked: u32,
-    pub after: u32,
-}
-
-impl Redraw {
-    pub fn due(&self, now: u32) -> bool {
-        now.wrapping_sub(self.asked) >= self.after
-    }
-
-    pub fn left(&self, now: u32) -> u32 {
-        self.after.saturating_sub(now.wrapping_sub(self.asked))
-    }
-}
-
-/// What the host keeps for the module.
-pub struct HostState {
-    pub body: (i32, i32),
-    pub canvas: Canvas,
-    /// The app's clock (`clock_ms`), in ms; wraps as a u32.
-    pub clock: u32,
-    /// The wall clock, epoch seconds (`now`).
-    pub wall: i64,
-    pub storage: bool,
-    pub state: Vec<u8>,
-    pub state_sets: u32,
-    pub status: String,
-    pub toasts: Vec<String>,
-    pub closed: bool,
-    pub redraw: Option<Redraw>,
-    /// The current call's drawing commands and hit regions.
-    pub commands: usize,
-    pub hits: Vec<(i32, [i32; 4])>,
-    clip: Option<[i32; 4]>,
-    limits: StoreLimits,
-}
+/// The wall clock when a run starts: 2026-12-12 09:00 UTC, so every run sees the same dates.
+pub const WALL_START_MS: i64 = 1_797_066_000_000;
+/// How long the loop waits for input before it ticks anyway (mainloop.rs, its poll's timeout).
+pub const POLL_MS: u64 = 30;
+/// The most input events one batch reads before the tick (`INPUT_BATCH_MAX`).
+pub const INPUT_BATCH_MAX: usize = 64;
 
 /// What one call of the module did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CallReport {
     pub export: &'static str,
+    /// When, by the simulator's clock, and the script line it ran for (0 outside a script).
+    pub at: u64,
+    pub line: usize,
     /// Instructions and charges taken from the call's budget.
     pub fuel: u64,
+    /// The drawing commands it recorded (a drawing pass draws them all).
     pub commands: usize,
     /// The export's i32 result, if it has one.
     pub result: Option<i32>,
@@ -234,12 +152,97 @@ impl CallReport {
     }
 }
 
-/// The app, loaded.
+impl std::fmt::Display for CallReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} at={} fuel={} ({}%) commands={}",
+            self.export,
+            self.at,
+            self.fuel,
+            self.fuel_pct(),
+            self.commands
+        )?;
+        if let Some(r) = self.result {
+            write!(f, " result={r}")?;
+        }
+        if let Some(e) = &self.error {
+            write!(f, " STOPPED: {e}")?;
+        }
+        Ok(())
+    }
+}
+
+/// What happened, in order: the module's calls and the panel's refreshes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Call(CallReport),
+    Refresh(Refresh, usize),
+}
+
+impl std::fmt::Display for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Event::Call(c) => write!(f, "{}: {c}", c.line),
+            Event::Refresh(r, line) => write!(f, "{line}: {r}"),
+        }
+    }
+}
+
+/// How the simulator stands in for an installed app.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// The screen, in pixels.
+    pub size: (i32, i32),
+    /// The manifest's `status_bar`.
+    pub status_bar: bool,
+    /// `storage:app-local`, and the state file (none: kept in memory only).
+    pub storage: bool,
+    pub state_file: Option<PathBuf>,
+    /// The app's settings, as its settings page saved them.
+    pub settings: Vec<(String, String)>,
+}
+
+impl Options {
+    pub fn new(size: (i32, i32)) -> Options {
+        Options { size, status_bar: false, storage: true, state_file: None, settings: Vec::new() }
+    }
+}
+
+/// The app, loaded, and the host around it.
 pub struct Sim {
+    opts: Options,
+    engine: Engine,
+    module: Module,
     store: Store<HostState>,
     instance: Instance,
-    /// The app's clock at the last drawing pass.
+    /// The whole screen, the status bar's strip and the body.
+    screen: Canvas,
+    /// The status bar as the host shows it (`AppRun::status_bar`); the module's wish is `HostState::status_bar`.
+    shown_bar: bool,
+    /// The simulator's clock, in ms (the app's clock is this as a u32).
+    now: u64,
+    next_tick: u64,
+    pub poll_ms: u64,
+    /// When the last drawing pass was, by the app's clock.
     last_draw: u32,
+    pub host: HostModel,
+    pub panel: Panel,
+    open: bool,
+    /// Why the module was stopped, once a call of it failed.
+    error: Option<String>,
+    /// The last drawing pass's status line, texts, hit regions (inside the body) and commands drawn.
+    status: String,
+    texts: Vec<String>,
+    hits: Vec<(i32, Rect)>,
+    drawn: usize,
+    pub toasts: Vec<String>,
+    pub events: Vec<Event>,
+    /// Input read since the last tick: a batch.
+    batch: usize,
+    minute: i64,
+    /// The script line being run, for the events.
+    pub line: usize,
 }
 
 fn func_type(params: &str, result: char) -> FuncType {
@@ -252,475 +255,94 @@ fn func_type(params: &str, result: char) -> FuncType {
     FuncType::new(params.chars().map(ty).collect::<Vec<_>>(), results)
 }
 
-/// Takes `n` from the call's budget; a call that cannot pay ends as one out of instructions.
-fn charge(caller: &mut Caller<'_, HostState>, n: u64) -> Result<(), wasmi::Error> {
-    let left = caller.get_fuel().unwrap_or(0);
-    if n > left {
-        let _ = caller.set_fuel(0);
-        return Err(wasmi::Error::from(TrapCode::OutOfFuel));
+fn linker(engine: &Engine) -> Result<Linker<HostState>, String> {
+    let mut linker = Linker::new(engine);
+    for &(name, params, result) in GRIMOIRE_CALLS.iter() {
+        linker
+            .func_new(
+                "grimoire",
+                name,
+                func_type(params, result),
+                move |mut caller: Caller<'_, HostState>, args: &[Val], out: &mut [Val]| {
+                    if let (Some(v), Some(slot)) = (imports::grimoire_call(&mut caller, name, args)?, out.first_mut()) {
+                        *slot = v;
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|e| e.to_string())?;
     }
-    let _ = caller.set_fuel(left - n);
-    Ok(())
+    for &(name, params, result) in KIT_CALLS.iter() {
+        linker
+            .func_new(
+                "grimoire_kit",
+                name,
+                func_type(params, result),
+                move |mut caller: Caller<'_, HostState>, args: &[Val], out: &mut [Val]| {
+                    if let (Some(v), Some(slot)) = (imports::kit_call(&mut caller, name, args)?, out.first_mut()) {
+                        *slot = v;
+                    }
+                    Ok(())
+                },
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(linker)
 }
 
-fn read_mem(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Vec<u8> {
-    if ptr < 0 || len <= 0 {
-        return Vec::new();
-    }
-    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else { return Vec::new() };
-    let data = memory.data(caller);
-    let start = ptr as usize;
-    let end = start.saturating_add(len as usize).min(data.len());
-    if start >= end {
-        return Vec::new();
-    }
-    data[start..end].to_vec()
-}
-
-fn write_mem(caller: &mut Caller<'_, HostState>, ptr: i32, cap: i32, bytes: &[u8]) -> i32 {
-    if ptr < 0 || cap <= 0 {
-        return 0;
-    }
-    let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) else { return 0 };
-    let data = memory.data_mut(caller);
-    let start = ptr as usize;
-    if start >= data.len() {
-        return 0;
-    }
-    let n = bytes.len().min(cap as usize).min(data.len() - start);
-    data[start..start + n].copy_from_slice(&bytes[..n]);
-    n as i32
-}
-
-/// A string argument: its length checked against the limit before memory is read.
-fn read_text(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Result<String, wasmi::Error> {
-    if len as i64 > TEXT_MAX as i64 {
-        return Err(wasmi::Error::new(format!("a text of {len} bytes is past the limit of {TEXT_MAX}")));
-    }
-    Ok(String::from_utf8_lossy(&read_mem(caller, ptr, len)).into_owned())
-}
-
-/// The part of a rectangle inside the body, in pixels.
-fn area(body: (i32, i32), x: i32, y: i32, w: i32, h: i32) -> u64 {
-    let x0 = (x as i64).max(0);
-    let y0 = (y as i64).max(0);
-    let x1 = (x as i64 + w as i64).min(body.0 as i64);
-    let y1 = (y as i64 + h as i64).min(body.1 as i64);
-    if x1 > x0 && y1 > y0 {
-        ((x1 - x0) * (y1 - y0)) as u64
-    } else {
-        0
-    }
-}
-
-/// One more drawing command in this call, within the limit.
-fn command(caller: &mut Caller<'_, HostState>) -> Result<(), wasmi::Error> {
-    let st = caller.data_mut();
-    if st.commands >= COMMANDS_MAX {
-        return Err(wasmi::Error::new(format!("more than {COMMANDS_MAX} drawing commands in one call")));
-    }
-    st.commands += 1;
-    Ok(())
-}
-
-fn add_hit(caller: &mut Caller<'_, HostState>, id: i32, r: [i32; 4]) -> Result<(), wasmi::Error> {
-    if id < 0 {
-        return Ok(());
-    }
-    let st = caller.data_mut();
-    if st.hits.len() >= HITS_MAX {
-        return Err(wasmi::Error::new(format!("more than {HITS_MAX} hit regions in one call")));
-    }
-    st.hits.push((id, r));
-    Ok(())
-}
-
-/// A text's height in pixels for a kit role (KIT.md, Text; Gothic's sizes).
-fn role_px(role: i32) -> i32 {
-    match role {
-        1 | 3 | 6 => 34,
-        4 => 64,
-        7 => 112,
-        _ => 44,
-    }
-}
-
-/// The kit's metric `id` (KIT.md, Metrics; Gothic's values; the line heights are this simulator's round numbers).
-pub fn metric(id: i32, body: (i32, i32)) -> i32 {
-    match id {
-        1 => 44,
-        2 => 34,
-        3 => 64,
-        4 => 112,
-        5 | 9 => 52,
-        6 => 40,
-        7 => 76,
-        8 => 132,
-        10 => 118,
-        11 => 90,
-        12 => 96,
-        13 => 88,
-        14 => 112,
-        15 => 60,
-        16 => 96,
-        17 => 90,
-        18 => 150,
-        19 => 88,
-        20 => 50,
-        21 => 24,
-        22 => 16,
-        23 => 30,
-        24 => 16,
-        25 => 3,
-        30 => 1000,
-        31 => 300,
-        32 => 0,
-        33 => 5,
-        34 => 0,
-        35 => -1,
-        36 => body.0,
-        37 => body.1,
-        40 => 0,
-        41 => 255,
-        42 => 100,
-        43 => 170,
-        44 => 140,
-        _ => -1,
-    }
-}
-
-/// The text charge: for each byte, 32 for each pixel of its height up to 64 px, half the square above.
-fn text_charge(bytes: usize, px: i32) -> u64 {
-    let h = px.clamp(1, 768) as u64;
-    bytes as u64 * if h <= 64 { 32 * h } else { h * h / 2 }
-}
-
-/// Draws a placeholder for a text: a bar for its letters, `px` high, in `gray`.
-#[allow(clippy::too_many_arguments)]
-fn draw_text_bar(st: &mut HostState, x: i32, y: i32, w: i32, h: i32, bytes: usize, px: i32, gray: u8, align: i32) {
-    let px = px.max(1);
-    let width = (bytes as i32 * px * 55 / 100).min(if w > 0 { w } else { st.body.0 - x });
-    let bar_h = (px * 3 / 5).max(1);
-    let x = match align {
-        1 => x + (w - width) / 2,
-        2 => x + w - width,
-        _ => x,
+fn host_state(opts: &Options, status_bar: bool, clock: u32, wall_ms: i64) -> HostState {
+    let bar = if status_bar { kit::STATUS_BAR_H } else { 0 };
+    // (a state file left without the capability is not read, as Grimoire does not read it)
+    let state = match (&opts.state_file, opts.storage) {
+        (Some(p), true) => std::fs::read(p).map(|mut s| {
+            s.truncate(STATE_MAX);
+            s
+        }),
+        _ => Ok(Vec::new()),
     };
-    let h = if h > 0 { h } else { px * 6 / 5 };
-    let clip = st.clip;
-    st.canvas.fill(x, y + (h - bar_h) / 2, width, bar_h, gray.max(60), clip);
-}
-
-/// Draws a placeholder for a kit element: its frame, and its hit region.
-fn draw_element(st: &mut HostState, x: i32, y: i32, w: i32, h: i32, thick: i32, filled: bool) {
-    let clip = st.clip;
-    if filled {
-        st.canvas.fill(x, y, w, h, 0, clip);
-    } else {
-        st.canvas.outline(x, y, w, h, thick, 0, clip);
+    HostState {
+        body: (opts.size.0, (opts.size.1 - bar).max(0)),
+        screen: opts.size,
+        status_bar,
+        commands: Vec::new(),
+        hits: Vec::new(),
+        text_bytes: 0,
+        state_bytes: 0,
+        past: None,
+        storage: opts.storage,
+        state: state.unwrap_or_default(),
+        state_dirty: false,
+        settings: opts.settings.clone(),
+        close_requested: false,
+        status: String::new(),
+        toast: None,
+        redraw: None,
+        clock,
+        wall_ms,
+        points: Vec::new(),
+        limits: StoreLimitsBuilder::new()
+            .memory_size(MEMORY_MAX)
+            .memories(1)
+            .tables(1)
+            .table_elements(TABLE_MAX)
+            .instances(1)
+            .build(),
     }
 }
 
-/// The rest of the body from `x`, for a width given 0 or less.
-fn rest_w(st: &HostState, x: i32, w: i32) -> i32 {
-    if w > 0 {
-        w
-    } else {
-        (st.body.0 - x).max(0)
+/// Instantiates the module and runs its start section with a call's budget (`AppRuntime::new`).
+fn instantiate(engine: &Engine, module: &Module, st: HostState) -> Result<(Store<HostState>, Instance, u64), String> {
+    let mut store = Store::new(engine, st);
+    store.limiter(|st| &mut st.limits);
+    store.set_fuel(CALL_FUEL).map_err(|e| e.to_string())?;
+    let instance = linker(engine)?
+        .instantiate_and_start(&mut store, module)
+        .map_err(|e| format!("The app could not start: {e}"))?;
+    if instance.get_memory(&store, "memory").is_none() {
+        return Err("The app has no memory export.".into());
     }
-}
-
-fn args_i32(args: &[Val]) -> [i32; 12] {
-    let mut a = [0i32; 12];
-    for (k, v) in args.iter().enumerate().take(12) {
-        if let Val::I32(v) = v {
-            a[k] = *v;
-        }
-    }
-    a
-}
-
-/// The work of a `grimoire` call, by name. Returns its result (if it has one).
-fn grimoire_call(caller: &mut Caller<'_, HostState>, name: &str, args: &[Val]) -> Result<Option<Val>, wasmi::Error> {
-    charge(caller, CHARGE_CALL)?;
-    let a = args_i32(args);
-    let body = caller.data().body;
-    let i = |v: i32| Ok(Some(Val::I32(v)));
-    match name {
-        "fill_rect" | "outline_rect" | "round_rect" | "surface" | "card" | "button" | "chip" | "row" | "select"
-        | "app_tile" | "fab" | "text_field" | "icon" => {
-            command(caller)?;
-            let (x, y, w, h) = if name == "icon" { (a[2], a[3], a[4], a[5]) } else { (a[0], a[1], a[2], a[3]) };
-            charge(caller, area(body, x, y, w, h) / 32)?;
-            let st = caller.data_mut();
-            let clip = st.clip;
-            match name {
-                "fill_rect" => st.canvas.fill(x, y, w, h, a[4].clamp(0, 255) as u8, clip),
-                "outline_rect" => st.canvas.outline(x, y, w, h, a[4], a[5].clamp(0, 255) as u8, clip),
-                _ => draw_element(st, x, y, w, h, 2, false),
-            }
-            Ok(None)
-        }
-        "line" => {
-            command(caller)?;
-            Ok(None)
-        }
-        "text" | "text_at" => {
-            command(caller)?;
-            let (ptr, len, px_milli) = if name == "text" { (a[4], a[5], a[6]) } else { (a[2], a[3], a[4]) };
-            let s = read_text(caller, ptr, len)?;
-            let px = (px_milli / 1000).max(1);
-            charge(caller, text_charge(s.len(), px))?;
-            let st = caller.data_mut();
-            if name == "text" {
-                let gray = a[9].clamp(0, 255) as u8;
-                draw_text_bar(st, a[0], a[1], a[2], a[3], s.len(), px, gray, if a[8] != 0 { 1 } else { 0 });
-            } else {
-                draw_text_bar(st, a[0], a[1] - px, 0, px, s.len(), px, a[6].clamp(0, 255) as u8, 0);
-            }
-            Ok(None)
-        }
-        "text_width" => {
-            let s = read_text(caller, a[0], a[1])?;
-            charge(caller, 32 * s.len() as u64)?;
-            i((s.len() as i64 * (a[2] as i64 / 1000) * 55 / 100) as i32)
-        }
-        "text_height" => i((a[0] / 1000).max(1) * 6 / 5),
-        "clip" => {
-            command(caller)?;
-            caller.data_mut().clip = Some([a[0], a[1], a[2].max(0), a[3].max(0)]);
-            Ok(None)
-        }
-        "clip_clear" => {
-            command(caller)?;
-            caller.data_mut().clip = None;
-            Ok(None)
-        }
-        "state_get" => {
-            if !caller.data().storage {
-                return i(0);
-            }
-            let state = caller.data().state.clone();
-            charge(caller, state.len().min(a[1].max(0) as usize) as u64 / 4)?;
-            i(write_mem(caller, a[0], a[1], &state))
-        }
-        "state_set" => {
-            if !caller.data().storage {
-                return Ok(None);
-            }
-            let bytes = read_mem(caller, a[0], a[1]);
-            charge(caller, bytes.len() as u64 / 4)?;
-            let st = caller.data_mut();
-            st.state = bytes[..bytes.len().min(STATE_MAX)].to_vec();
-            st.state_sets += 1;
-            Ok(None)
-        }
-        "setting" => i(0),
-        "status" => {
-            let s = String::from_utf8_lossy(&read_mem(caller, a[0], a[1].min(256))).into_owned();
-            charge(caller, 4 * s.len() as u64)?;
-            caller.data_mut().status = s;
-            Ok(None)
-        }
-        "request_redraw" => {
-            let st = caller.data_mut();
-            let after = (a[0].max(0) as u32).clamp(REDRAW_MIN_MS, REDRAW_MAX_MS);
-            let now = st.clock;
-            st.redraw = match st.redraw {
-                Some(r) if r.left(now) <= after => Some(r),
-                _ => Some(Redraw { asked: now, after }),
-            };
-            Ok(None)
-        }
-        "close" => {
-            caller.data_mut().closed = true;
-            Ok(None)
-        }
-        "show_status_bar" => Ok(None),
-        "toast" => {
-            let s = String::from_utf8_lossy(&read_mem(caller, a[0], a[1].min(256))).into_owned();
-            charge(caller, 4 * s.len() as u64)?;
-            caller.data_mut().toasts.push(s);
-            Ok(None)
-        }
-        "now" => Ok(Some(Val::I64(caller.data().wall))),
-        "now_ms" => Ok(Some(Val::I64(caller.data().wall * 1000))),
-        "time_text" | "date_text" => {
-            charge(caller, 20_000)?;
-            let t: &[u8] = if name == "time_text" { b"12:00" } else { b"2026-12-12" };
-            i(write_mem(caller, a[0], a[1], t))
-        }
-        "battery_percent" | "battery_charging" => {
-            charge(caller, 20_000)?;
-            i(if name == "battery_percent" { 80 } else { 0 })
-        }
-        "wifi_connected" => i(0),
-        "wifi_ssid" => i(0),
-        "screen_width" => i(body.0),
-        "screen_height" => i(body.1),
-        "ui_scale_milli" => i(1000),
-        "theme" => i(0),
-        "status_bar_height" => i(0),
-        // (no `network:http` in this simulator: the calls answer as a module without the capability)
-        "http_start" => i(-2),
-        "http_poll" | "http_body_len" | "http_body" | "http_error" => i(0),
-        "http_status" => i(-1),
-        "http_cancel" => Ok(None),
-        _ => Ok(None),
-    }
-}
-
-/// The work of a `grimoire_kit` call, by name.
-fn kit_call(caller: &mut Caller<'_, HostState>, name: &str, args: &[Val]) -> Result<Option<Val>, wasmi::Error> {
-    charge(caller, CHARGE_CALL)?;
-    let a = args_i32(args);
-    let body = caller.data().body;
-    let i = |v: i32| Ok(Some(Val::I32(v)));
-    match name {
-        "level" => i(1),
-        "version" => {
-            let v = b"2.5.0";
-            charge(caller, 4 * v.len() as u64)?;
-            i(write_mem(caller, a[0], a[1], v))
-        }
-        "metric" => i(metric(a[0], body)),
-        "clock_ms" => Ok(Some(Val::I64(caller.data().clock as i64))),
-        "text" | "text_lines" => {
-            command(caller)?;
-            let s = read_text(caller, a[4], a[5])?;
-            let px = role_px(a[6]);
-            charge(caller, text_charge(s.len(), px))?;
-            let st = caller.data_mut();
-            let h = if a[3] > 0 { a[3] } else { px * 6 / 5 };
-            let tone = [0u8, 100, 170, 255][((a[7] >> 4) & 3) as usize];
-            let w = rest_w(st, a[0], a[2]);
-            draw_text_bar(st, a[0], a[1], w, h, s.len(), px, tone, a[7] & 3);
-            i(if name == "text" { h } else { 1 })
-        }
-        "measure_width" => {
-            let s = read_text(caller, a[0], a[1])?;
-            charge(caller, 32 * s.len() as u64)?;
-            i(s.len() as i32 * role_px(a[2]) * 55 / 100)
-        }
-        "measure_height" => {
-            let s = read_text(caller, a[0], a[1])?;
-            charge(caller, 1024 * s.len() as u64)?;
-            i(role_px(a[2]) * 6 / 5)
-        }
-        "button" | "icon_button" | "row" | "chip" | "field" | "select" | "checkbox" => {
-            command(caller)?;
-            let (id, x, y) = (a[0], a[1], a[2]);
-            let std_h = match name {
-                "button" | "icon_button" => 96,
-                "row" => 118,
-                "chip" | "select" => 88,
-                "field" => 112,
-                _ => 90,
-            };
-            let h = if a[4] > 0 { a[4] } else { std_h };
-            let w = match name {
-                "button" | "chip" | "icon_button" if a[3] <= 0 => {
-                    let label = if name == "icon_button" { 0 } else { a[6].max(0) };
-                    (label * 44 * 55 / 100 + 78).max(if name == "chip" { 170 } else { h })
-                }
-                _ => rest_w(caller.data(), x, a[3]),
-            };
-            charge(caller, area(body, x, y, w, h) / 32)?;
-            if name == "row" && a[10] >= 0 {
-                charge(caller, 30_000)?;
-            }
-            add_hit(caller, id, [x, y, w, h])?;
-            // (the bytes of its label, drawn as a bar inside the frame)
-            let label = match name {
-                "row" | "field" => a[8],
-                "select" => a[6] + a[8] + 2,
-                "icon_button" => 0,
-                _ => a[6],
-            }
-            .clamp(0, TEXT_MAX as i32) as usize;
-            let st = caller.data_mut();
-            let selected = (name == "row" && a[9] == 1) || (name == "chip" && a[7] != 0);
-            draw_element(st, x, y, w, h, if selected { 6 } else { 2 }, false);
-            let pad = h / 3;
-            draw_text_bar(st, x + pad, y, w - 2 * pad, h, label, 44, 0, if name == "row" { 0 } else { 1 });
-            let width = matches!(name, "button" | "icon_button" | "chip");
-            i(if width { w } else { h })
-        }
-        "card" | "frame" | "fill" | "divider" | "icon" => {
-            command(caller)?;
-            let (x, y) = (a[0], a[1]);
-            let st = caller.data();
-            let (w, h) = match name {
-                "divider" => (rest_w(st, x, a[2]), 3),
-                "icon" => (if a[2] > 0 { a[2] } else { 60 }, if a[3] > 0 { a[3] } else { 60 }),
-                "card" => (rest_w(st, x, a[2]), if a[3] > 0 { a[3] } else { 118 }),
-                _ => (rest_w(st, x, a[2]), a[3]),
-            };
-            charge(caller, area(body, x, y, w, h) / 32)?;
-            let st = caller.data_mut();
-            let clip = st.clip;
-            match name {
-                "fill" => st.canvas.fill(x, y, w, h, a[4].clamp(0, 255) as u8, clip),
-                "frame" if a[5] != 0 => st.canvas.fill(x, y, w, h, a[4].clamp(0, 255) as u8, clip),
-                "frame" => {
-                    st.canvas.outline(x, y, w, h, if a[6] > 0 { a[6] } else { 3 }, a[4].clamp(0, 255) as u8, clip)
-                }
-                "divider" => st.canvas.fill(x, y, w, 3, 0, clip),
-                _ => draw_element(st, x, y, w, h, 2, false),
-            }
-            Ok(None)
-        }
-        "line" => {
-            command(caller)?;
-            Ok(None)
-        }
-        "clip" => {
-            command(caller)?;
-            caller.data_mut().clip = Some([a[0], a[1], a[2].max(0), a[3].max(0)]);
-            Ok(None)
-        }
-        "clip_clear" => {
-            command(caller)?;
-            caller.data_mut().clip = None;
-            Ok(None)
-        }
-        "hit" => {
-            add_hit(caller, a[0], [a[1], a[2], a[3], a[4]])?;
-            Ok(None)
-        }
-        "list_page" => {
-            let (n, area_h, pref_h, min_h) = (a[0].clamp(0, 10_000) as i64, a[2] as i64, a[3] as i64, a[4] as i64);
-            let gap = 16i64;
-            let (rows, h) = if n * (pref_h + gap) <= area_h + gap {
-                (n.max(1), pref_h)
-            } else {
-                let h = min_h.max(72);
-                (((area_h - 110 + gap) / (h + gap)).max(1), h)
-            };
-            let pages = if n == 0 { 0 } else { (n + rows - 1) / rows };
-            Ok(Some(Val::I64(rows | h << 16 | gap << 32 | pages << 48)))
-        }
-        "pager" => {
-            if a[6] <= 1 {
-                return i(0);
-            }
-            command(caller)?;
-            let w = rest_w(caller.data(), a[2], a[4]);
-            if a[5] > 0 {
-                add_hit(caller, a[0], [a[2], a[3], 130, 90])?;
-            }
-            if a[5] + 1 < a[6] {
-                add_hit(caller, a[1], [a[2] + w - 130, a[3], 130, 90])?;
-            }
-            let st = caller.data_mut();
-            draw_element(st, a[2], a[3], 130, 90, 2, false);
-            draw_element(st, a[2] + w - 130, a[3], 130, 90, 2, false);
-            i(90)
-        }
-        "event_points" => i(0),
-        "key_char" => i(0),
-        _ => Ok(None),
-    }
+    let used = CALL_FUEL.saturating_sub(store.get_fuel().unwrap_or(0));
+    Ok((store, instance, used))
 }
 
 impl Sim {
@@ -731,9 +353,14 @@ impl Sim {
         Ok(module.imports().map(|i| (i.module().to_string(), i.name().to_string())).collect())
     }
 
+    /// Loads a module on a screen of `size` with the other options at their defaults.
+    pub fn load(bytes: &[u8], size: (i32, i32)) -> Result<Sim, String> {
+        Sim::load_with(bytes, Options::new(size))
+    }
+
     /// Loads a module as Grimoire's app host does: wasmi's default config with fuel, one memory of at most
-    /// 48 MiB, one table, every import linked, its start run with a call's budget.
-    pub fn load(bytes: &[u8], body: (i32, i32)) -> Result<Sim, String> {
+    /// 48 MiB, one table, every import linked, its start run with a call's budget. Not yet launched.
+    pub fn load_with(bytes: &[u8], opts: Options) -> Result<Sim, String> {
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);
@@ -743,69 +370,50 @@ impl Sim {
         {
             return Err(format!("This app needs a newer Grimoire (grimoire_kit.{}).", i.name()));
         }
-        let state = HostState {
-            body,
-            canvas: Canvas::new(body.0, body.1),
-            clock: 0,
-            wall: 1_797_000_000,
-            storage: true,
-            state: Vec::new(),
-            state_sets: 0,
+        let (store, instance, used) =
+            instantiate(&engine, &module, host_state(&opts, opts.status_bar, 0, WALL_START_MS))?;
+        let screen = Canvas::new(opts.size.0, opts.size.1);
+        let panel = Panel::new(screen.bounds());
+        let shown_bar = opts.status_bar;
+        let mut sim = Sim {
+            opts,
+            engine,
+            module,
+            store,
+            instance,
+            screen,
+            shown_bar,
+            now: 0,
+            next_tick: POLL_MS,
+            poll_ms: POLL_MS,
+            last_draw: 0,
+            host: HostModel::default(),
+            panel,
+            open: true,
+            error: None,
             status: String::new(),
-            toasts: Vec::new(),
-            closed: false,
-            redraw: None,
-            commands: 0,
+            texts: Vec::new(),
             hits: Vec::new(),
-            clip: None,
-            limits: StoreLimitsBuilder::new()
-                .memory_size(MEMORY_MAX)
-                .memories(1)
-                .tables(1)
-                .table_elements(TABLE_MAX)
-                .instances(1)
-                .build(),
+            drawn: 0,
+            toasts: Vec::new(),
+            events: Vec::new(),
+            batch: 0,
+            minute: WALL_START_MS / 60_000,
+            line: 0,
         };
-        let mut store = Store::new(&engine, state);
-        store.limiter(|st| &mut st.limits);
-        store.set_fuel(CALL_FUEL).map_err(|e| e.to_string())?;
-        let mut linker = Linker::new(&engine);
-        for &(name, params, result) in GRIMOIRE_CALLS.iter() {
-            linker
-                .func_new(
-                    "grimoire",
-                    name,
-                    func_type(params, result),
-                    move |mut caller: Caller<'_, HostState>, args: &[Val], out: &mut [Val]| {
-                        if let (Some(v), Some(slot)) = (grimoire_call(&mut caller, name, args)?, out.first_mut()) {
-                            *slot = v;
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-        }
-        for &(name, params, result) in KIT_CALLS.iter() {
-            linker
-                .func_new(
-                    "grimoire_kit",
-                    name,
-                    func_type(params, result),
-                    move |mut caller: Caller<'_, HostState>, args: &[Val], out: &mut [Val]| {
-                        if let (Some(v), Some(slot)) = (kit_call(&mut caller, name, args)?, out.first_mut()) {
-                            *slot = v;
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-        }
-        let instance =
-            linker.instantiate_and_start(&mut store, &module).map_err(|e| format!("The app could not start: {e}"))?;
-        if instance.get_memory(&store, "memory").is_none() {
-            return Err("The app has no memory export.".into());
-        }
-        Ok(Sim { store, instance, last_draw: 0 })
+        sim.events.push(Event::Call(CallReport { export: "start", fuel: used, ..CallReport::default() }));
+        Ok(sim)
+    }
+
+    // ---- what the scripts and tests look at ----
+
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// The app's clock (`clock_ms`).
+    pub fn clock(&self) -> u32 {
+        self.now as u32
     }
 
     pub fn state(&self) -> &HostState {
@@ -816,95 +424,528 @@ impl Sim {
         self.store.data_mut()
     }
 
+    pub fn screen(&self) -> &Canvas {
+        &self.screen
+    }
+
+    /// The body on the screen.
+    pub fn body(&self) -> Rect {
+        let st = self.store.data();
+        Rect::new(0, st.screen.1 - st.body.1, st.body.0, st.body.1)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The last drawing pass's status line.
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    pub fn texts(&self) -> &[String] {
+        &self.texts
+    }
+
+    pub fn hits(&self) -> &[(i32, Rect)] {
+        &self.hits
+    }
+
+    /// The commands the last drawing pass drew.
+    pub fn drawn(&self) -> usize {
+        self.drawn
+    }
+
+    pub fn redraw(&self) -> Option<Redraw> {
+        if self.open {
+            self.store.data().redraw
+        } else {
+            None
+        }
+    }
+
+    pub fn redraw_due(&self) -> bool {
+        self.redraw().is_some_and(|r| r.due(self.clock()))
+    }
+
+    /// The calls made, in order.
+    pub fn calls(&self) -> impl Iterator<Item = &CallReport> {
+        self.events.iter().filter_map(|e| if let Event::Call(c) = e { Some(c) } else { None })
+    }
+
+    /// The refreshes sent, in order.
+    pub fn refreshes(&self) -> impl Iterator<Item = &Refresh> {
+        self.events.iter().filter_map(|e| if let Event::Refresh(r, _) = e { Some(r) } else { None })
+    }
+
+    pub fn png(&self, path: &Path) -> Result<(), String> {
+        self.screen.write_png(path)
+    }
+
+    /// Writes bytes into the module's memory (tests: arguments for a call).
+    pub fn write_memory(&mut self, at: usize, bytes: &[u8]) -> Result<(), String> {
+        let memory = self.instance.get_memory(&self.store, "memory").ok_or("no memory")?;
+        memory.write(&mut self.store, at, bytes).map_err(|e| e.to_string())
+    }
+
+    pub fn read_memory(&self, at: usize, len: usize) -> Result<Vec<u8>, String> {
+        let memory = self.instance.get_memory(&self.store, "memory").ok_or("no memory")?;
+        let mut out = vec![0; len];
+        memory.read(&self.store, at, &mut out).map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
+    // ---- calls of the module ----
+
+    /// Starts a call: its budget, and nothing recorded or counted yet (`begin_call`).
     fn begin(&mut self) {
         let st = self.store.data_mut();
-        st.commands = 0;
+        st.commands.clear();
         st.hits.clear();
-        st.clip = None;
+        st.text_bytes = 0;
+        st.state_bytes = 0;
+        st.past = None;
+        st.clock = self.now as u32;
+        st.wall_ms = WALL_START_MS + self.now as i64;
         let _ = self.store.set_fuel(CALL_FUEL);
     }
 
     fn end(&mut self, export: &'static str, called: Result<Option<i32>, wasmi::Error>) -> CallReport {
         let fuel = CALL_FUEL.saturating_sub(self.store.get_fuel().unwrap_or(0));
+        let st = self.store.data();
         let (result, error) = match called {
             Ok(r) => (r, None),
-            Err(e) => (None, Some(e.to_string())),
+            Err(e) => (
+                None,
+                Some(match &st.past {
+                    Some(limit) => format!("went past a limit: {limit}"),
+                    None if fuel >= CALL_FUEL => format!("used up its budget of {CALL_FUEL}"),
+                    None => e.to_string(),
+                }),
+            ),
         };
-        CallReport { export, fuel, commands: self.store.data().commands, result, error }
-    }
-
-    /// `app_status_bar`, as the host calls it once before the first frame.
-    pub fn status_bar(&mut self) -> CallReport {
-        self.begin();
-        let called = match self.instance.get_typed_func::<(), i32>(&self.store, "app_status_bar") {
-            Ok(f) => f.call(&mut self.store, ()).map(Some),
-            Err(_) => Ok(None),
-        };
-        self.end("app_status_bar", called)
-    }
-
-    /// A drawing pass: the body filled white, then `app_draw`. A redraw request whose time has come is answered.
-    pub fn draw(&mut self) -> CallReport {
-        let now = self.store.data().clock;
-        if self.store.data().redraw.is_some_and(|r| r.due(now)) {
-            self.store.data_mut().redraw = None;
+        let r = CallReport { export, at: self.now, line: self.line, fuel, commands: st.commands.len(), result, error };
+        if let Some(e) = &r.error {
+            self.error.get_or_insert_with(|| format!("The app stopped in {export}: {e}"));
         }
-        self.begin();
-        self.store.data_mut().canvas.clear(255);
-        let (w, h) = self.store.data().body;
-        let elapsed = now.wrapping_sub(self.last_draw) as i32;
-        self.last_draw = now;
-        let called = match self.instance.get_typed_func::<(i32, i32, i32, i32), ()>(&self.store, "app_draw") {
-            Ok(f) => f.call(&mut self.store, (w, h, 1000, elapsed)).map(|_| None),
-            Err(e) => Err(wasmi::Error::new(format!("The app has no app_draw export: {e}"))),
-        };
-        self.end("app_draw", called)
+        self.events.push(Event::Call(r.clone()));
+        r
     }
 
-    /// `kit_event(kind, id, a, b, c)`.
-    pub fn event(&mut self, kind: i32, id: i32, a: i32, b: i32, c: i32) -> CallReport {
-        self.begin();
-        let called = match self.instance.get_typed_func::<(i32, i32, i32, i32, i32), i32>(&self.store, "kit_event") {
-            Ok(f) => f.call(&mut self.store, (kind, id, a, b, c)).map(Some),
-            Err(_) => Ok(None),
-        };
-        self.end("kit_event", called)
-    }
-
-    /// A key pressed (`down`) or let go: a KEY event.
-    pub fn key(&mut self, code: i32, mods: i32, down: bool) -> CallReport {
-        self.event(6, code, mods, down as i32, 0)
-    }
-
-    /// A tap on the last pass's hit region `id`, at its centre (a TAP event).
-    pub fn tap(&mut self, id: i32) -> CallReport {
-        let r = self.store.data().hits.iter().find(|h| h.0 == id).map(|h| h.1).unwrap_or([0, 0, 0, 0]);
-        self.event(1, id, r[0] + r[2] / 2, r[1] + r[3] / 2, 0)
-    }
-
-    /// `app_stop`.
-    pub fn stop(&mut self) -> CallReport {
-        self.begin();
-        let called = match self.instance.get_typed_func::<(), ()>(&self.store, "app_stop") {
-            Ok(f) => f.call(&mut self.store, ()).map(|_| None),
-            Err(_) => Ok(None),
-        };
-        self.end("app_stop", called)
-    }
-
-    /// Moves the app's clock on.
-    pub fn advance(&mut self, ms: u32) {
+    /// Writes the state file after a call that changed the state (`AppRuntime::save`).
+    fn save(&mut self) {
         let st = self.store.data_mut();
-        st.clock = st.clock.wrapping_add(ms);
+        if !st.storage || !st.state_dirty {
+            return;
+        }
+        st.state_dirty = false;
+        if let Some(path) = &self.opts.state_file {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if std::fs::write(path, &st.state).is_err() {
+                st.state_dirty = true;
+            }
+        }
     }
 
-    /// Whether a redraw request's time has come.
-    pub fn redraw_due(&self) -> bool {
+    /// Calls an export the module may not have: None when it has none (or the module was stopped).
+    fn call<P: wasmi::WasmParams, R: wasmi::WasmResults>(
+        &mut self,
+        export: &'static str,
+        params: P,
+        result: impl FnOnce(R) -> Option<i32>,
+    ) -> Option<CallReport> {
+        if self.error.is_some() || !self.open {
+            return None;
+        }
+        let f = self.instance.get_typed_func::<P, R>(&self.store, export).ok()?;
+        self.begin();
+        let called = f.call(&mut self.store, params).map(result);
+        let r = self.end(export, called);
+        if r.error.is_none() {
+            self.save();
+        }
+        Some(r)
+    }
+
+    /// `app_status_bar`, as the host calls it once before the first frame. None for a module without it.
+    pub fn status_bar(&mut self) -> Option<CallReport> {
+        self.call("app_status_bar", (), |v: i32| Some(v))
+    }
+
+    /// `app_draw`, and its commands drawn into the body when it ended well (`AppRuntime::draw` and
+    /// `AppRun::draw`): the pass answers the pass input owed and a redraw request whose time has come.
+    fn app_draw(&mut self) -> CallReport {
+        let now = self.clock();
+        let elapsed = now.wrapping_sub(self.last_draw).min(i32::MAX as u32) as i32;
+        self.last_draw = now;
+        self.host.owed = false;
+        if self.error.is_some() {
+            return CallReport {
+                export: "app_draw",
+                at: self.now,
+                line: self.line,
+                error: self.error.clone(),
+                ..CallReport::default()
+            };
+        }
+        let st = self.store.data_mut();
+        st.status.clear();
+        if st.redraw.is_some_and(|r| r.due(now)) {
+            st.redraw = None;
+        }
+        let body = self.body();
+        let Ok(f) = self.instance.get_typed_func::<(i32, i32, i32, i32), ()>(&self.store, "app_draw") else {
+            let r = CallReport {
+                export: "app_draw",
+                at: self.now,
+                line: self.line,
+                error: Some("The app has no app_draw export".into()),
+                ..CallReport::default()
+            };
+            self.error = r.error.clone();
+            self.events.push(Event::Call(r.clone()));
+            return r;
+        };
+        self.begin();
+        let called = f.call(&mut self.store, (body.w, body.h, 1000, elapsed)).map(|_| None);
+        let r = self.end("app_draw", called);
+        if r.error.is_some() {
+            return r;
+        }
+        self.save();
+        let st = self.store.data_mut();
+        let commands = std::mem::take(&mut st.commands);
+        self.drawn = commands.len();
+        let local = Rect::new(0, 0, body.w, body.h);
+        self.hits = std::mem::take(&mut st.hits)
+            .into_iter()
+            .filter_map(|(id, r)| geom::in_body((body.w, body.h), r).map(|r| (id, r.intersect(local))))
+            .collect();
+        self.status = std::mem::take(&mut st.status);
+        self.texts = render::render(&mut self.screen, body, commands);
+        r
+    }
+
+    /// The host's whole picture (`apphost_draw`): the screen white, the status bar when it shows, the app's pass.
+    fn host_draw(&mut self) -> CallReport {
+        self.screen.clear(255);
+        if self.shown_bar {
+            let time = imports::time_text(WALL_START_MS + self.now as i64);
+            render::status_bar(&mut self.screen, kit::STATUS_BAR_H, &time);
+        }
+        self.app_draw()
+    }
+
+    /// A drawing pass refreshed in `mode` (`apphost_pass`): the part of the screen it changed, refreshed with this
+    /// iteration's flush.
+    fn pass(&mut self, mode: Mode) -> (Rect, CallReport) {
+        let kept = self.screen.clone();
+        let r = self.host_draw();
+        let changed = Canvas::changed_rect(&kept, &self.screen);
+        self.host.invalidate(changed, mode, self.screen.bounds());
+        (changed, r)
+    }
+
+    /// The app closed (`apphost_close`): `app_stop` runs (unless the module was stopped), the state is saved.
+    fn close(&mut self) {
+        if !self.open {
+            return;
+        }
+        self.call("app_stop", (), |()| None);
+        self.save();
+        self.open = false;
+    }
+
+    /// A module stopped by a call is closed (`apphost_failed`). Whether it was.
+    fn failed(&mut self) -> bool {
+        if self.error.is_none() || !self.open {
+            return false;
+        }
+        // (no app_stop for a stopped module; its state is saved as it stands)
+        self.save();
+        self.open = false;
+        true
+    }
+
+    /// The end of a loop iteration: what the tick drew goes to the panel.
+    fn flush(&mut self) {
+        if let Some(r) = self.host.flush(&mut self.panel, self.now) {
+            self.events.push(Event::Refresh(r, self.line));
+        }
+    }
+
+    /// Opens the app (`apphost_launch`): `app_status_bar`, then the first pass, refreshed Full.
+    pub fn launch(&mut self) -> CallReport {
+        if let Some(want) = self.status_bar().and_then(|r| r.result) {
+            self.set_status_bar(want != 0);
+        }
+        self.last_draw = self.clock();
+        let (_, r) = self.pass(Mode::Ui);
+        self.host.dirty = Rect::EMPTY;
+        self.host.dirty_mode = None;
+        if self.failed() {
+            return r;
+        }
+        self.host.invalidate(self.screen.bounds(), Mode::Full, self.screen.bounds());
+        self.flush();
+        self.next_tick = self.now + self.poll_ms;
+        r
+    }
+
+    /// The status bar shown or hidden: the body is the screen under it.
+    fn set_status_bar(&mut self, on: bool) {
+        self.shown_bar = on;
+        let size = self.opts.size;
+        let st = self.store.data_mut();
+        st.status_bar = on;
+        st.body = (size.0, (size.1 - if on { kit::STATUS_BAR_H } else { 0 }).max(0));
+    }
+
+    /// After calls for input: what they asked for besides drawing (the status bar, a toast, to close), and a call
+    /// that stopped the module (`apphost_after_input`).
+    fn after_input(&mut self) {
+        let st = self.store.data_mut();
+        let want_bar = st.status_bar;
+        let toast = st.toast.take();
+        let close = std::mem::take(&mut st.close_requested);
+        if want_bar != self.shown_bar {
+            self.set_status_bar(want_bar);
+            self.host_draw();
+            self.host.invalidate(self.screen.bounds(), Mode::Full, self.screen.bounds());
+        }
+        if let Some((t, _)) = toast {
+            self.toasts.push(t);
+        }
+        if self.failed() {
+            return;
+        }
+        if close {
+            self.close();
+        }
+    }
+
+    /// One input event read: the batch ends at its 64th, with the tick.
+    fn read_input(&mut self) {
+        self.batch += 1;
+        if self.batch >= INPUT_BATCH_MAX {
+            self.end_batch();
+        }
+    }
+
+    /// A key pressed (`down`) or let go: `app_key`, and a KEY event for `kit_event`; either owes a pass (`apphost_key`).
+    pub fn key(&mut self, code: i32, mods: i32, down: bool) -> Vec<CallReport> {
+        if !self.open {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut owe = false;
+        if let Some(r) = self.call("app_key", (code, mods, down as i32), |()| None) {
+            owe = true;
+            out.push(r);
+        }
+        if let Some(r) = self.call("kit_event", (EV_KEY, code, mods, down as i32, 0), |v: i32| Some(v)) {
+            owe |= r.result.is_none_or(|v| v != 0);
+            out.push(r);
+        }
+        self.host.owed |= owe;
+        self.after_input();
+        self.read_input();
+        out
+    }
+
+    /// A finger put down and lifted at once at (x, y) of the body: `app_pointer` for both, and the TAP of the hit
+    /// region there (`apphost_event`, `KitPointer`).
+    pub fn touch(&mut self, x: i32, y: i32) -> Vec<CallReport> {
+        if !self.open {
+            return Vec::new();
+        }
+        let id = self.hits.iter().find(|(_, r)| r.contains(x, y)).map_or(-1, |(id, _)| *id);
+        let mut out = Vec::new();
+        for phase in [0, 2] {
+            let mut owe = false;
+            if let Some(r) = self.call("app_pointer", (phase, x, y, 0), |()| None) {
+                owe = true;
+                out.push(r);
+            }
+            if phase == 2 {
+                if let Some(r) = self.call("kit_event", (EV_TAP, id, x, y, 0), |v: i32| Some(v)) {
+                    owe |= r.result.is_none_or(|v| v != 0);
+                    out.push(r);
+                }
+            }
+            self.host.owed |= owe;
+            self.after_input();
+            self.read_input();
+            if !self.open {
+                break;
+            }
+        }
+        out
+    }
+
+    /// A tap at the centre of the last pass's hit region `id`.
+    pub fn tap(&mut self, id: i32) -> Result<Vec<CallReport>, String> {
+        let Some(&(_, r)) = self.hits.iter().find(|(h, _)| *h == id) else {
+            return Err(format!("the last pass has no hit region {id}"));
+        };
+        Ok(self.touch(r.x + r.w / 2, r.y + r.h / 2))
+    }
+
+    /// The app's settings page saved a value: the module reads it from now on and is told (`reload_settings`).
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Option<CallReport> {
+        let st = self.store.data_mut();
+        st.settings.retain(|(k, _)| k != key);
+        st.settings.push((key.to_string(), value.to_string()));
+        self.opts.settings = st.settings.clone();
+        let r = self.call("kit_event", (EV_SETTINGS, 0, 0, 0, 0), |v: i32| Some(v))?;
+        if r.result.is_none_or(|v| v != 0) {
+            self.host.owed = true;
+        }
+        self.read_input();
+        Some(r)
+    }
+
+    /// The host's tick (`apphost_tick`), then the flush.
+    fn iteration(&mut self) {
+        self.tick();
+        self.flush();
+    }
+
+    fn tick(&mut self) {
+        if !self.open || self.failed() {
+            return;
+        }
+        let now = self.now;
+        // (the simulator's contacts are lifted within their batch: the pass input owes is drawn at once, Ui,
+        // unless the panel's last fast refresh still shows)
+        if self.host.owed && !self.panel.fast_busy(now) {
+            let (changed, _) = self.pass(Mode::Ui);
+            self.host.refreshed(changed, Mode::Ui, now);
+            if self.failed() {
+                return;
+            }
+        }
+        let clock = self.clock();
+        if self.store.data().redraw.is_some_and(|r| r.due(clock)) && self.error.is_none() {
+            self.store.data_mut().redraw = None;
+            let (mode, chained) = self.host.requested_mode(now);
+            let (changed, _) = self.pass(mode);
+            self.host.after_requested(changed, mode, chained, now);
+        }
+        self.host.wear(now, self.screen.bounds());
+        // (the status bar's clock: its minute's pass)
+        let minute = (WALL_START_MS + now as i64) / 60_000;
+        if minute != self.minute {
+            self.minute = minute;
+            if self.shown_bar {
+                self.pass(Mode::Ui);
+            }
+        }
+    }
+
+    /// Ends the input batch being read: the tick and the flush follow it at once.
+    pub fn end_batch(&mut self) {
+        if self.batch == 0 {
+            return;
+        }
+        self.batch = 0;
+        self.iteration();
+        self.next_tick = self.now + self.poll_ms;
+    }
+
+    /// The clocks move on `ms` and nothing else happens: the host's loop is held (an input batch read before is
+    /// ticked first).
+    pub fn advance(&mut self, ms: u64) {
+        self.end_batch();
+        self.now += ms;
+        self.next_tick = self.next_tick.max(self.now);
+    }
+
+    /// Sets the clocks forward to `ms` (the app's is this as a u32: set it near 2^32 to see the wrap); the host's
+    /// loop is held across the jump, and the next pass's `elapsed_ms` counts from here, not across it.
+    pub fn set_clock(&mut self, ms: u64) -> Result<(), String> {
+        if ms < self.now {
+            return Err(format!("the clock is at {} and only moves forward", self.now));
+        }
+        self.end_batch();
+        self.now = ms;
+        self.next_tick = ms + self.poll_ms;
+        self.last_draw = ms as u32;
+        Ok(())
+    }
+
+    /// The host's loop runs `ms`: with no input it wakes every `poll_ms` to tick and flush.
+    pub fn run(&mut self, ms: u64) {
+        self.end_batch();
+        let end = self.now + ms;
+        while self.next_tick <= end && self.open {
+            self.now = self.next_tick;
+            self.iteration();
+            self.next_tick = self.now + self.poll_ms.max(1);
+        }
+        self.now = end;
+    }
+
+    /// A drawing pass now, refreshed Ui (as the host's own reasons draw one: the status bar's minute, a guard's
+    /// repaint), and the flush.
+    pub fn draw(&mut self) -> CallReport {
+        self.end_batch();
+        if !self.open {
+            return CallReport {
+                export: "app_draw",
+                at: self.now,
+                line: self.line,
+                error: Some("the app is closed".into()),
+                ..CallReport::default()
+            };
+        }
+        let (changed, r) = self.pass(Mode::Ui);
+        self.host.refreshed(changed, Mode::Ui, self.now);
+        self.failed();
+        self.flush();
+        r
+    }
+
+    /// `app_stop`, the state saved, the app closed: the user left it.
+    pub fn stop(&mut self) -> Option<CallReport> {
+        self.end_batch();
+        let before = self.events.len();
+        self.close();
+        self.events[before..].iter().find_map(|e| if let Event::Call(c) = e { Some(c.clone()) } else { None })
+    }
+
+    /// The app left and opened again on the same screen and clock (a suspend and resume): `app_stop`, the state
+    /// saved; a new instance from the same module, its state read back, launched.
+    pub fn relaunch(&mut self) -> Result<CallReport, String> {
+        self.stop();
         let st = self.store.data();
-        st.redraw.is_some_and(|r| r.due(st.clock))
-    }
-
-    pub fn png(&self, path: &Path) -> Result<(), String> {
-        self.store.data().canvas.write_png(path)
+        let (state, status_bar) = (st.state.clone(), self.opts.status_bar);
+        let mut fresh = host_state(&self.opts, status_bar, self.now as u32, WALL_START_MS + self.now as i64);
+        if self.opts.state_file.is_none() && self.opts.storage {
+            fresh.state = state;
+        }
+        let (store, instance, used) = instantiate(&self.engine, &self.module, fresh)?;
+        self.store = store;
+        self.instance = instance;
+        self.shown_bar = status_bar;
+        self.open = true;
+        self.error = None;
+        // (the screen's Ui count and the pen are the host's, not the app's)
+        self.host =
+            HostModel { ui_since_full: self.host.ui_since_full, pen_near: self.host.pen_near, ..HostModel::default() };
+        self.events.push(Event::Call(CallReport {
+            export: "start",
+            at: self.now,
+            line: self.line,
+            fuel: used,
+            ..CallReport::default()
+        }));
+        Ok(self.launch())
     }
 }
