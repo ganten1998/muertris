@@ -435,6 +435,12 @@ impl Game {
         sink.event(&Event::Garbage { rows });
         if !ok {
             self.top_out(TopOut::PushedOut, sink);
+        } else if self.lock_due.is_some() && !self.grounded() {
+            // A piece resting on the floor now rests on the new row, which holds it up unless its hole is under
+            // every cell the piece stood on: then it has left the ground and falls again from this moment, and
+            // lands afresh (Landed, a new lock delay or, with no resets left, an at-once lock).
+            self.lock_due = None;
+            self.piece_moved(t, false, sink);
         }
         self.advance(t, sink);
     }
@@ -474,6 +480,8 @@ impl Game {
             return;
         }
         self.phase = Phase::Stopped;
+        // (rows waiting to clear stay on the board as they were; they are no longer waiting)
+        self.clearing = 0;
         self.clear_timers();
         self.bump();
     }
@@ -1285,8 +1293,12 @@ impl Game {
             }
             _ => return None,
         };
-        if phase == Phase::Falling && active.is_none() {
-            return None;
+        // (a piece is in play only while falling, or kept by stop, and it always fits the stack)
+        match (phase, active) {
+            (Phase::Falling, None) => return None,
+            (Phase::Falling | Phase::Stopped, Some(a)) if !board.fits(&a) => return None,
+            (Phase::Ready | Phase::Entry | Phase::Clearing | Phase::Over(_), Some(_)) => return None,
+            _ => {}
         }
         let hold_piece = match r.u8()? {
             0 => None,
@@ -1330,6 +1342,9 @@ impl Game {
         }
         let pending_over = r.bool()?;
         let pending = *r.take::<ROWS>()?;
+        if pending[pending_len as usize..].iter().any(|&h| h != 0) {
+            return None;
+        }
         let pieces = r.u32()?;
         let lines = r.u32()?;
         let combo = match (r.u8()?, r.u16()?) {
@@ -1527,5 +1542,56 @@ mod tests {
         assert_eq!(g.soft_drop(), Some(SoftDrop::Factor(1)));
         g.command(0, Command::SoftDrop(Some(SoftDrop::Factor(200))), &mut ());
         assert_eq!(g.soft_drop(), Some(SoftDrop::Factor(40)));
+    }
+
+    fn still_game(rules: Rules, board: Board) -> Game {
+        let mut g = Game::with_board(rules, Timing { gravity: Gravity::None, ..Timing::default() }, 1, 0, board);
+        g.advance(0, &mut ());
+        g
+    }
+
+    #[test]
+    fn a_shift_after_a_turn_forgets_the_turn_and_a_failed_one_does_not() {
+        let mut g = still_game(Rules::default(), Board::new());
+        assert!(g.command(0, Command::Rotate(Turn::Cw), &mut ()));
+        assert_eq!(g.last_turn, Some(LastTurn { half: false, kick: 0 }));
+        assert!(g.command(0, Command::Shift(Dir::Left), &mut ()));
+        assert_eq!(g.last_turn, None);
+        assert!(g.command(0, Command::Rotate(Turn::Half), &mut ()));
+        assert_eq!(g.last_turn, Some(LastTurn { half: true, kick: 0 }));
+        assert!(g.command(0, Command::ShiftToWall(Dir::Left), &mut ()));
+        assert!(g.command(0, Command::Rotate(Turn::Ccw), &mut ()));
+        // (already at the wall: the shift fails and the turn stays the last action)
+        assert!(!g.command(0, Command::ShiftToWall(Dir::Left), &mut ()));
+        assert!(g.last_turn.is_some());
+        assert!(g.command(0, Command::SoftDrop(Some(SoftDrop::Factor(2))), &mut ()));
+        assert!(g.last_turn.is_some(), "turning soft drop on moves nothing yet");
+        g.advance(SECOND, &mut ());
+        assert_eq!(g.last_turn, None, "the soft drop row moved it");
+    }
+
+    #[test]
+    fn an_o_is_never_a_twist() {
+        // A closed pocket two wide on the floor, with the O in it as if it had just turned there, and an I in a
+        // closed pocket four wide for contrast.
+        let mut b = Board::new();
+        for (x, y) in [(2, 0), (2, 1), (0, 2), (1, 2)] {
+            b.set(x, y, Cell::GARBAGE);
+        }
+        for x in 0..4 {
+            b.set(x + 5, 1, Cell::GARBAGE);
+        }
+        b.set(4, 0, Cell::GARBAGE);
+        b.set(9, 0, Cell::GARBAGE);
+        let mut g = still_game(Rules { spins: SpinRule::AllPieces, ..Rules::default() }, b);
+        g.last_turn = Some(LastTurn { half: false, kick: 0 });
+        let o = Active { piece: Piece::O, rot: Rot::Right, x: 0, y: 0 };
+        assert!(g.board.fits(&o) && !g.board.fits(&o.moved(1, 0)) && !g.board.fits(&o.moved(0, 1)));
+        assert_eq!(g.spin_of(&o), Spin::None);
+        let i = Active { piece: Piece::I, rot: Rot::Spawn, x: 5, y: -2 };
+        assert!(g.board.fits(&i));
+        assert_eq!(g.spin_of(&i), Spin::Mini);
+        g.last_turn = None;
+        assert_eq!(g.spin_of(&i), Spin::None);
     }
 }
