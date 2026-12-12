@@ -139,6 +139,8 @@ pub struct CallReport {
     pub fuel: u64,
     /// The drawing commands it recorded (a drawing pass draws them all).
     pub commands: usize,
+    /// The module's linear memory when the call ended, in bytes (Grimoire gives at most 48 MiB).
+    pub memory: usize,
     /// The export's i32 result, if it has one.
     pub result: Option<i32>,
     /// Why the call was stopped, if it was.
@@ -447,6 +449,11 @@ impl Sim {
         &self.status
     }
 
+    /// How many bytes the app's saved state holds now (`state/runtime.bin`, at most 256 KiB).
+    pub fn state_len(&self) -> usize {
+        self.store.data().state.len()
+    }
+
     pub fn texts(&self) -> &[String] {
         &self.texts
     }
@@ -516,6 +523,7 @@ impl Sim {
 
     fn end(&mut self, export: &'static str, called: Result<Option<i32>, wasmi::Error>) -> CallReport {
         let fuel = CALL_FUEL.saturating_sub(self.store.get_fuel().unwrap_or(0));
+        let memory = self.instance.get_memory(&self.store, "memory").map_or(0, |m| m.data_size(&self.store));
         let st = self.store.data();
         let (result, error) = match called {
             Ok(r) => (r, None),
@@ -528,7 +536,16 @@ impl Sim {
                 }),
             ),
         };
-        let r = CallReport { export, at: self.now, line: self.line, fuel, commands: st.commands.len(), result, error };
+        let r = CallReport {
+            export,
+            at: self.now,
+            line: self.line,
+            fuel,
+            commands: st.commands.len(),
+            memory,
+            result,
+            error,
+        };
         if let Some(e) = &r.error {
             self.error.get_or_insert_with(|| format!("The app stopped in {export}: {e}"));
         }

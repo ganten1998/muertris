@@ -278,6 +278,14 @@ pub fn summary(sim: &Sim) -> Vec<String> {
         count(Mode::Clean),
         count(Mode::Full)
     ));
+    let memory = calls.iter().map(|c| c.memory).max().unwrap_or(0);
+    out.push(format!(
+        "memory: at most {memory} bytes ({} KiB of {} KiB); state: {} bytes (of {})",
+        memory / 1024,
+        crate::imports::MEMORY_MAX / 1024,
+        sim.state_len(),
+        crate::imports::STATE_MAX
+    ));
     out.push(format!("status: {}", sim.status()));
     out
 }
