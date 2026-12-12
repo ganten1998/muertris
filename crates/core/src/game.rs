@@ -3,10 +3,10 @@
 //! Time is passed in: `advance(t)` runs every deadline at or before `t`, each at its own moment, so the result is
 //! the same however often the caller advances (DESIGN.md 5.2, "the determinism contract").
 
-use crate::board::{Board, RowMask, VISIBLE_DEFAULT};
-use crate::kicks::Kicks;
-use crate::piece::{Active, Dir, Piece, Turn};
-use crate::queue::{Queue, Randomizer};
+use crate::board::{Board, Cell, RowMask, COLS, ROWS, VISIBLE_DEFAULT, VISIBLE_MAX, VISIBLE_MIN};
+use crate::kicks::{kick_offsets, Kicks};
+use crate::piece::{Active, Dir, Piece, Rot, Turn};
+use crate::queue::{Queue, Randomizer, QUEUE_BYTES};
 use crate::{Micros, MS, SECOND};
 
 pub const PREVIEW_MAX: usize = 6;
@@ -220,6 +220,25 @@ impl Sink for () {
 /// The version byte of `encode`'s snapshot.
 const SNAPSHOT_VERSION: u8 = 1;
 
+/// How the piece in play falls right now: the gravity, as soft drop changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fall {
+    Never,
+    Every(Micros),
+    /// To the floor whenever it enters or moves; `soft` when soft drop, not gravity, takes it there.
+    Instant {
+        soft: bool,
+    },
+}
+
+/// The last successful action of the piece in play, when it was a turn (twists look at it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LastTurn {
+    half: bool,
+    /// The index of the kick that fitted (0: none was needed).
+    kick: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
     rules: Rules,
@@ -236,7 +255,27 @@ pub struct Game {
     held_input: HeldInput,
     soft: Option<SoftDrop>,
     clearing: RowMask,
+    /// Set exactly while the piece in play is grounded.
     lock_due: Option<Micros>,
+    /// The next gravity row, set only while the piece in play is in the air and something makes it fall.
+    fall_at: Option<Micros>,
+    /// When the next piece enters (Phase::Entry).
+    entry_at: Option<Micros>,
+    /// When the full rows collapse (Phase::Clearing).
+    clear_at: Option<Micros>,
+    /// Lock delay resets this piece has used since it last reached a new lowest row.
+    resets: u8,
+    /// The lowest row this piece's box has reached.
+    lowest: i8,
+    /// Whether this piece has been grounded since it last reached a new lowest row.
+    touched: bool,
+    last_turn: Option<LastTurn>,
+    soft_rows: u8,
+    /// Garbage rows added while rows wait to collapse, in the order they will be pushed in.
+    pending: [u8; ROWS],
+    pending_len: u8,
+    /// More garbage came than the board holds: whatever else happens, the stack goes past the top.
+    pending_over: bool,
     pieces: u32,
     lines: u32,
     combo: Option<u16>,
@@ -255,6 +294,8 @@ impl Game {
 
     /// The same with a board the caller prepared (the dig mode's rubble, practice).
     pub fn with_board(rules: Rules, timing: Timing, seed: u64, start: Micros, board: Board) -> Game {
+        // (a field outside the range would put the entry places off the board, or in a snapshot decode refuses)
+        let rules = Rules { visible_rows: rules.visible_rows.clamp(VISIBLE_MIN, VISIBLE_MAX), ..rules };
         Game {
             rules,
             timing,
@@ -271,6 +312,17 @@ impl Game {
             soft: None,
             clearing: 0,
             lock_due: None,
+            fall_at: None,
+            entry_at: None,
+            clear_at: None,
+            resets: 0,
+            lowest: 0,
+            touched: false,
+            last_turn: None,
+            soft_rows: 0,
+            pending: [0; ROWS],
+            pending_len: 0,
+            pending_over: false,
             pieces: 0,
             lines: 0,
             combo: None,
@@ -283,27 +335,52 @@ impl Game {
     /// Runs every deadline at or before `t`, each at its own time, in time order: Ready's end, gravity rows,
     /// the lock, entry delay, the clear's collapse. A `t` earlier than `now()` does nothing.
     pub fn advance(&mut self, t: Micros, sink: &mut dyn Sink) {
-        // Placeholder (lane L1): only the clock moves.
-        let _ = sink;
-        if t > self.now {
-            self.now = t;
+        if t < self.now {
+            return;
         }
+        // Each deadline runs at its own moment and moves the game on (a phase ends, or the piece falls or lands),
+        // so the loop ends. Only one phase is live at a time, and a falling piece has a gravity row or a lock due,
+        // never both, so the order of DESIGN 5.2 for one moment follows from the phases.
+        while let Some(d) = self.next_deadline() {
+            if d > t {
+                break;
+            }
+            self.now = self.now.max(d);
+            self.run_deadline(sink);
+        }
+        self.now = t;
     }
 
     /// The earliest moment `advance` has something to do; None when nothing is pending.
     pub fn next_deadline(&self) -> Option<Micros> {
-        // Placeholder (lane L1).
-        None
+        match self.phase {
+            Phase::Ready => Some(self.start),
+            Phase::Falling => match (self.fall_at, self.lock_due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
+            Phase::Entry => self.entry_at,
+            Phase::Clearing => self.clear_at,
+            Phase::Over(_) | Phase::Stopped => None,
+        }
     }
 
     /// Advances to `t`, then applies the command at `t`. Whether it changed anything.
     pub fn command(&mut self, t: Micros, cmd: Command, sink: &mut dyn Sink) -> bool {
+        let t = t.max(self.now);
         self.advance(t, sink);
-        // Placeholder (lane L1): soft drop is kept whatever the phase; nothing else acts yet.
-        if let Command::SoftDrop(s) = cmd {
-            self.soft = s;
-        }
-        false
+        let changed = match cmd {
+            Command::SoftDrop(s) => self.set_soft(t, s, sink),
+            _ if self.phase != Phase::Falling => false,
+            Command::Shift(dir) => self.shift(t, dir, false, sink),
+            Command::ShiftToWall(dir) => self.shift(t, dir, true, sink),
+            Command::HardDrop => self.hard_drop(t, sink),
+            Command::Rotate(turn) => self.rotate(t, turn, sink),
+            Command::Hold => self.hold_piece(t, sink),
+        };
+        // (a lock, clear or entry delay of 0 the command set going falls due at this very moment)
+        self.advance(t, sink);
+        changed
     }
 
     /// What the player holds now, for the next piece to enter.
@@ -313,36 +390,100 @@ impl Game {
 
     /// Advances to `t`, then the mode's new timing: gravity at once, the rest from their next use.
     pub fn set_timing(&mut self, t: Micros, timing: Timing, sink: &mut dyn Sink) {
+        let t = t.max(self.now);
         self.advance(t, sink);
         self.timing = timing;
+        self.fall_changed(t, sink);
+        self.advance(t, sink);
     }
 
     /// Advances to `t`, then garbage rows from the bottom, `holes[0]` lowest. The piece in play rides up
     /// with the stack; ToppedOut(PushedOut) when anything passes the top.
     pub fn add_garbage(&mut self, t: Micros, holes: &[u8], sink: &mut dyn Sink) {
+        let t = t.max(self.now);
         self.advance(t, sink);
-        // Placeholder (lane L1): no riding piece, no top out, no Garbage event yet.
-        for &h in holes {
-            self.board.push_garbage_row(h);
+        if holes.is_empty() {
+            return;
         }
-        self.revision = self.revision.wrapping_add(1);
+        match self.phase {
+            Phase::Over(_) | Phase::Stopped => return,
+            Phase::Clearing => {
+                // (pushed in after the collapse, so the rows waiting to go are not pushed past the top first)
+                for &h in holes.iter().rev() {
+                    if (self.pending_len as usize) < ROWS {
+                        self.pending[self.pending_len as usize] = h;
+                        self.pending_len += 1;
+                    } else {
+                        self.pending_over = true;
+                    }
+                }
+                return;
+            }
+            Phase::Ready | Phase::Falling | Phase::Entry => {}
+        }
+        // (the last hole is pushed in first, so that holes[0] ends up lowest)
+        let mut rows = 0u8;
+        let mut ok = true;
+        for &h in holes.iter().rev() {
+            rows = rows.saturating_add(1);
+            if !self.push_garbage_row(h) {
+                ok = false;
+                break;
+            }
+        }
+        self.bump();
+        sink.event(&Event::Garbage { rows });
+        if !ok {
+            self.top_out(TopOut::PushedOut, sink);
+        } else if self.lock_due.is_some() && !self.grounded() {
+            // A piece resting on the floor now rests on the new row, which holds it up unless its hole is under
+            // every cell the piece stood on: then it has left the ground and falls again from this moment, and
+            // lands afresh (Landed, a new lock delay or, with no resets left, an at-once lock).
+            self.lock_due = None;
+            self.piece_moved(t, false, sink);
+        }
+        self.advance(t, sink);
     }
 
     /// After a top out (or at any time): a fresh board and play goes on with the next piece (calm modes).
     pub fn restart_board(&mut self, t: Micros, board: Board, sink: &mut dyn Sink) {
+        let t = t.max(self.now);
         self.advance(t, sink);
+        if self.phase == Phase::Stopped {
+            return;
+        }
         self.board = board;
         self.combo = None;
         self.streak = 0;
-        self.revision = self.revision.wrapping_add(1);
+        self.clearing = 0;
+        self.pending = [0; ROWS];
+        self.pending_len = 0;
+        self.pending_over = false;
+        self.active = None;
+        self.clear_timers();
+        self.bump();
         sink.event(&Event::BoardRestarted);
+        // (before the start, the start itself brings the first piece)
+        if self.phase == Phase::Ready {
+            return;
+        }
+        self.hold_used = false;
+        self.spawn_next(t, sink);
+        self.advance(t, sink);
     }
 
     /// Ends the game at `t` (a goal reached, time up, the player quit): Phase::Stopped.
     pub fn stop(&mut self, t: Micros) {
         self.advance(t, &mut ());
+        // (a game that topped out keeps saying how it ended)
+        if matches!(self.phase, Phase::Over(_) | Phase::Stopped) {
+            return;
+        }
         self.phase = Phase::Stopped;
-        self.revision = self.revision.wrapping_add(1);
+        // (rows waiting to clear stay on the board as they were; they are no longer waiting)
+        self.clearing = 0;
+        self.clear_timers();
+        self.bump();
     }
 
     pub fn now(&self) -> Micros {
@@ -435,26 +576,822 @@ impl Game {
         self.revision
     }
 
+    // ---- the deadlines
+
+    fn run_deadline(&mut self, sink: &mut dyn Sink) {
+        let t = self.now;
+        match self.phase {
+            Phase::Ready | Phase::Entry => self.spawn_next(t, sink),
+            Phase::Clearing => self.collapse(t, sink),
+            Phase::Falling => {
+                if self.fall_at.is_some_and(|f| f <= t) {
+                    self.gravity_row(t, sink);
+                } else {
+                    self.lock(t, 0, sink);
+                }
+            }
+            Phase::Over(_) | Phase::Stopped => {}
+        }
+    }
+
+    /// The fall speed of the piece in play, from the gravity and the soft drop held.
+    fn fall(&self) -> Fall {
+        match (self.timing.gravity, self.soft) {
+            (Gravity::Instant, _) => Fall::Instant { soft: false },
+            (_, Some(SoftDrop::Instant)) => Fall::Instant { soft: true },
+            (g, Some(SoftDrop::Factor(f))) => {
+                let base = match g {
+                    Gravity::Every(iv) => iv.max(1),
+                    // (soft drop works without gravity too, from one row a second)
+                    Gravity::None | Gravity::Instant => SECOND,
+                };
+                Fall::Every((base / f.clamp(1, 40) as Micros).max(1))
+            }
+            (Gravity::Every(iv), None) => Fall::Every(iv.max(1)),
+            (Gravity::None, None) => Fall::Never,
+        }
+    }
+
+    /// The first gravity row of a piece that is in the air from `t`.
+    fn first_fall(&self, t: Micros) -> Option<Micros> {
+        match self.fall() {
+            Fall::Every(iv) => Some(t.saturating_add(iv)),
+            Fall::Never | Fall::Instant { .. } => None,
+        }
+    }
+
+    /// One gravity row at `t`.
+    fn gravity_row(&mut self, t: Micros, sink: &mut dyn Sink) {
+        let Some(a) = self.active else {
+            self.fall_at = None;
+            return;
+        };
+        let down = a.moved(0, -1);
+        if !self.board.fits(&down) {
+            // (a piece in the air can always fall; landing here only keeps the loop going if it ever cannot)
+            self.fall_at = None;
+            self.land(t, true, sink);
+            return;
+        }
+        let soft = self.soft.is_some();
+        self.active = Some(down);
+        self.last_turn = None;
+        if soft {
+            self.soft_rows = self.soft_rows.saturating_add(1);
+        }
+        self.bump();
+        sink.event(&Event::Fell { rows: 1, soft });
+        self.reached(down.y);
+        if self.board.fits(&down.moved(0, -1)) {
+            self.fall_at = self.first_fall(t);
+        } else {
+            self.fall_at = None;
+            self.land(t, true, sink);
+        }
+    }
+
+    /// The step reset: a new lowest row gives the piece its lock delay resets back.
+    fn reached(&mut self, y: i8) -> bool {
+        if y < self.lowest {
+            self.lowest = y;
+            self.resets = 0;
+            self.touched = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The piece in play is grounded at `t`: its lock delay starts.
+    fn land(&mut self, t: Micros, announce: bool, sink: &mut dyn Sink) {
+        // A piece that has used every reset, been grounded before at this depth and lands again (after a move
+        // or a kick lifted it) locks at once; otherwise lifting it would buy a fresh delay forever.
+        let used_up = match self.timing.move_resets {
+            MoveResets::Limit(n) => self.resets >= n,
+            MoveResets::Unlimited => false,
+        };
+        let delay = if used_up && self.touched { 0 } else { self.timing.lock_delay };
+        self.lock_due = Some(t.saturating_add(delay));
+        self.touched = true;
+        self.bump();
+        if announce {
+            sink.event(&Event::Landed);
+        }
+    }
+
+    /// Whether a move may reset the lock delay, given the resets used before it.
+    fn reset_allowed(&self, used: u8) -> bool {
+        match self.timing.move_resets {
+            MoveResets::Limit(n) => used < n,
+            MoveResets::Unlimited => true,
+        }
+    }
+
+    /// Under the fastest fall, takes the piece in play to the floor (one `Fell`). The rows it fell.
+    fn drop_if_instant(&mut self, sink: &mut dyn Sink) -> u8 {
+        let Fall::Instant { soft } = self.fall() else {
+            return 0;
+        };
+        let (Some(a), Some(g)) = (self.active, self.ghost()) else {
+            return 0;
+        };
+        let rows = (a.y - g.y) as u8;
+        if rows > 0 {
+            self.active = Some(g);
+            self.last_turn = None;
+            if soft {
+                self.soft_rows = self.soft_rows.saturating_add(rows);
+            }
+            self.bump();
+            sink.event(&Event::Fell { rows, soft });
+        }
+        rows
+    }
+
+    /// Settles the piece in play after it entered, after the player shifted or turned it (`player`), or after
+    /// its fall speed changed: the instant fall, the step reset, landing, and the lock delay's move reset.
+    fn piece_moved(&mut self, t: Micros, player: bool, sink: &mut dyn Sink) {
+        let was_grounded = self.lock_due.is_some();
+        let used = self.resets;
+        if player && was_grounded {
+            self.resets = self.resets.saturating_add(1);
+        }
+        self.drop_if_instant(sink);
+        let Some(a) = self.active else {
+            return;
+        };
+        let stepped = self.reached(a.y);
+        if self.board.fits(&a.moved(0, -1)) {
+            if was_grounded {
+                // (off the ground: the lock waits, gravity starts again from this moment)
+                self.lock_due = None;
+                self.fall_at = self.first_fall(t);
+            } else if self.fall_at.is_none() {
+                self.fall_at = self.first_fall(t);
+            }
+        } else {
+            self.fall_at = None;
+            if !was_grounded || stepped {
+                self.land(t, !was_grounded, sink);
+            } else if player && self.reset_allowed(used) {
+                self.lock_due = Some(t.saturating_add(self.timing.lock_delay));
+            }
+        }
+    }
+
+    /// The fall speed changed at `t` (soft drop on or off, a new timing). A change never delays a row that was
+    /// due sooner.
+    fn fall_changed(&mut self, t: Micros, sink: &mut dyn Sink) {
+        if self.phase != Phase::Falling || self.lock_due.is_some() {
+            return;
+        }
+        match self.fall() {
+            Fall::Instant { .. } => self.piece_moved(t, false, sink),
+            Fall::Every(iv) => {
+                let next = t.saturating_add(iv);
+                self.fall_at = Some(self.fall_at.map_or(next, |f| f.min(next)));
+            }
+            Fall::Never => self.fall_at = None,
+        }
+    }
+
+    // ---- the commands
+
+    fn set_soft(&mut self, t: Micros, s: Option<SoftDrop>, sink: &mut dyn Sink) -> bool {
+        if matches!(self.phase, Phase::Over(_) | Phase::Stopped) {
+            return false;
+        }
+        let s = s.map(|s| match s {
+            SoftDrop::Factor(f) => SoftDrop::Factor(f.clamp(1, 40)),
+            SoftDrop::Instant => SoftDrop::Instant,
+        });
+        if self.soft == s {
+            return false;
+        }
+        self.soft = s;
+        self.fall_changed(t, sink);
+        true
+    }
+
+    fn shift(&mut self, t: Micros, dir: Dir, to_wall: bool, sink: &mut dyn Sink) -> bool {
+        let Some(mut a) = self.active else {
+            return false;
+        };
+        let dx = dir.dx();
+        if !self.board.fits(&a.moved(dx, 0)) {
+            return false;
+        }
+        // Under the fastest fall a piece sent to the wall drops at every column, as it would moving one column
+        // at a time, so it stops at the first well in its way.
+        let drops = to_wall && matches!(self.fall(), Fall::Instant { .. });
+        let mut columns = 0u8;
+        while self.board.fits(&a.moved(dx, 0)) {
+            a = a.moved(dx, 0);
+            columns += 1;
+            if !to_wall {
+                break;
+            }
+            if drops && self.board.fits(&a.moved(0, -1)) {
+                self.active = Some(a);
+                self.bump();
+                sink.event(&Event::Shifted { dir, columns });
+                columns = 0;
+                self.drop_if_instant(sink);
+                a = self.active.unwrap_or(a);
+            }
+        }
+        self.active = Some(a);
+        self.last_turn = None;
+        if columns > 0 {
+            self.bump();
+            sink.event(&Event::Shifted { dir, columns });
+        }
+        self.piece_moved(t, true, sink);
+        true
+    }
+
+    fn rotate(&mut self, t: Micros, turn: Turn, sink: &mut dyn Sink) -> bool {
+        let Some(a) = self.active else {
+            return false;
+        };
+        if turn == Turn::Half && !self.rules.half_turns {
+            return false;
+        }
+        let rot = a.rot.turned(turn);
+        for (i, &(dx, dy)) in kick_offsets(self.rules.kicks, a.piece, a.rot, turn).iter().enumerate() {
+            let b = Active { piece: a.piece, rot, x: a.x + dx, y: a.y + dy };
+            if self.board.fits(&b) {
+                let kick = i as u8;
+                self.active = Some(b);
+                self.last_turn = Some(LastTurn { half: turn == Turn::Half, kick });
+                self.bump();
+                sink.event(&Event::Rotated { turn, kick });
+                self.piece_moved(t, true, sink);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn hard_drop(&mut self, t: Micros, sink: &mut dyn Sink) -> bool {
+        let (Some(a), Some(g)) = (self.active, self.ghost()) else {
+            return false;
+        };
+        let rows = (a.y - g.y) as u8;
+        if rows > 0 {
+            self.last_turn = None;
+        }
+        self.active = Some(g);
+        self.lock(t, rows, sink);
+        true
+    }
+
+    fn hold_piece(&mut self, t: Micros, sink: &mut dyn Sink) -> bool {
+        let Some(a) = self.active else {
+            return false;
+        };
+        if !self.hold_available() {
+            return false;
+        }
+        let next = match self.hold.replace(a.piece) {
+            Some(h) => h,
+            None => self.queue.take(),
+        };
+        self.active = None;
+        sink.event(&Event::Held { piece: a.piece });
+        self.enter(t, next, true, None, sink);
+        true
+    }
+
+    // ---- pieces entering and locking
+
+    /// The next piece from the queue enters at `t`, with the initial hold and rotation the player holds.
+    fn spawn_next(&mut self, t: Micros, sink: &mut dyn Sink) {
+        let mut piece = self.queue.take();
+        let mut from_hold = false;
+        // (hold is always available here: a lock or a restart has just made it so)
+        if self.rules.initial_hold && self.rules.hold && self.held_input.hold {
+            let next = match self.hold.replace(piece) {
+                Some(h) => h,
+                None => self.queue.take(),
+            };
+            sink.event(&Event::Held { piece });
+            piece = next;
+            from_hold = true;
+        }
+        let turn = match self.held_input.turn {
+            _ if !self.rules.initial_rotation => None,
+            Some(Turn::Half) if !self.rules.half_turns => None,
+            turn => turn,
+        };
+        self.enter(t, piece, from_hold, turn, sink);
+    }
+
+    /// `piece` enters at its spawn place at `t`, turned by `turn` if that fits without kicks.
+    fn enter(&mut self, t: Micros, piece: Piece, from_hold: bool, turn: Option<Turn>, sink: &mut dyn Sink) {
+        let (x, y) = piece.spawn(self.rules.visible_rows);
+        let plain = Active { piece, rot: Rot::Spawn, x, y };
+        let turned = turn
+            .map(|turn| (turn, Active { rot: Rot::Spawn.turned(turn), ..plain }))
+            .filter(|(_, a)| self.board.fits(a));
+        let (a, initial_turn) = match turned {
+            Some((turn, a)) => (a, Some(turn)),
+            None => (plain, None),
+        };
+        self.clear_timers();
+        self.resets = 0;
+        self.touched = false;
+        self.lowest = a.y;
+        self.last_turn = None;
+        self.soft_rows = 0;
+        self.hold_used = from_hold;
+        self.bump();
+        if !self.board.fits(&a) {
+            self.active = None;
+            self.top_out(TopOut::BlockOut, sink);
+            return;
+        }
+        self.active = Some(a);
+        self.phase = Phase::Falling;
+        self.spawns = self.spawns.wrapping_add(1);
+        sink.event(&Event::Spawned { piece, from_hold, initial_turn });
+        self.piece_moved(t, false, sink);
+    }
+
+    /// The piece in play locks at `t` where it is.
+    fn lock(&mut self, t: Micros, hard_rows: u8, sink: &mut dyn Sink) {
+        let Some(a) = self.active.take() else {
+            self.lock_due = None;
+            return;
+        };
+        let spin = self.spin_of(&a);
+        for (x, y) in a.cells() {
+            if x >= 0 && y >= 0 {
+                self.board.set(x as u8, y as u8, Cell::of(a.piece));
+            }
+        }
+        let full = self.board.full_rows();
+        let lines = full.count_ones() as u8;
+        let garbage_cleared = (0..ROWS as i8)
+            .filter(|&y| full & (1 << y) != 0 && (0..COLS as i8).any(|x| self.board.get(x, y).is_garbage()))
+            .count() as u8;
+        let clean_board = lines > 0 && {
+            let mut after = self.board.clone();
+            after.collapse(full);
+            after.is_empty()
+        };
+        let lock_out = lines == 0 && a.cells().iter().all(|&(_, y)| y >= self.rules.visible_rows as i8);
+
+        let (combo, streak, streak_bonus) = if lines > 0 {
+            let combo = self.combo.map_or(0, |c| c.saturating_add(1));
+            self.combo = Some(combo);
+            let difficult = lines >= 4 || spin != Spin::None;
+            if difficult {
+                let bonus = self.streak > 0;
+                self.streak = self.streak.saturating_add(1);
+                (combo, self.streak, bonus)
+            } else {
+                self.streak = 0;
+                (combo, 0, false)
+            }
+        } else {
+            self.combo = None;
+            (0, 0, false)
+        };
+
+        self.pieces = self.pieces.wrapping_add(1);
+        self.lines = self.lines.wrapping_add(lines as u32);
+        self.hold_used = false;
+        self.clear_timers();
+        self.bump();
+        sink.event(&Event::Locked(LockReport {
+            piece: a.piece,
+            at: t,
+            lines,
+            cleared: full,
+            garbage_cleared,
+            spin,
+            combo,
+            streak,
+            streak_bonus,
+            clean_board,
+            soft_rows: self.soft_rows,
+            hard_rows,
+        }));
+
+        if lock_out {
+            self.top_out(TopOut::LockOut, sink);
+        } else if lines == 0 {
+            self.begin_entry(t, self.timing.entry_delay, sink);
+        } else if self.timing.clear_delay > 0 {
+            self.phase = Phase::Clearing;
+            self.clearing = full;
+            self.clear_at = Some(t.saturating_add(self.timing.clear_delay));
+        } else {
+            self.clearing = full;
+            self.collapse(t, sink);
+        }
+    }
+
+    /// The rows waiting to clear go at `t`, then any garbage that came meanwhile, then the entry delay.
+    fn collapse(&mut self, t: Micros, sink: &mut dyn Sink) {
+        let rows = self.board.collapse(self.clearing);
+        self.clearing = 0;
+        self.clear_at = None;
+        self.bump();
+        sink.event(&Event::Collapsed { rows });
+        if self.pending_len > 0 || self.pending_over {
+            let n = self.pending_len as usize;
+            let holes = self.pending;
+            let over = self.pending_over;
+            self.pending = [0; ROWS];
+            self.pending_len = 0;
+            self.pending_over = false;
+            let mut pushed = 0u8;
+            let mut ok = true;
+            for &h in &holes[..n] {
+                pushed += 1;
+                if !self.push_garbage_row(h) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && over {
+                // (a board full of garbage and one row more: the top row is pushed out)
+                pushed += 1;
+                ok = self.push_garbage_row(0);
+            }
+            sink.event(&Event::Garbage { rows: pushed });
+            if !ok {
+                self.top_out(TopOut::PushedOut, sink);
+                return;
+            }
+        }
+        self.begin_entry(t, self.timing.clear_entry_delay, sink);
+    }
+
+    fn begin_entry(&mut self, t: Micros, delay: Micros, sink: &mut dyn Sink) {
+        if delay == 0 {
+            self.spawn_next(t, sink);
+        } else {
+            self.phase = Phase::Entry;
+            self.entry_at = Some(t.saturating_add(delay));
+            self.bump();
+        }
+    }
+
+    /// One garbage row in at the bottom, the piece in play riding up with the stack. False when anything went
+    /// past the top row.
+    fn push_garbage_row(&mut self, hole: u8) -> bool {
+        let mut ok = self.board.push_garbage_row(hole);
+        if let Some(a) = self.active.as_mut() {
+            *a = a.moved(0, 1);
+            self.lowest = self.lowest.saturating_add(1);
+            if a.cells().iter().any(|&(_, y)| y >= ROWS as i8) {
+                ok = false;
+            }
+        }
+        ok
+    }
+
+    fn top_out(&mut self, why: TopOut, sink: &mut dyn Sink) {
+        self.phase = Phase::Over(why);
+        self.active = None;
+        self.clear_timers();
+        self.bump();
+        sink.event(&Event::ToppedOut(why));
+    }
+
+    fn clear_timers(&mut self) {
+        self.lock_due = None;
+        self.fall_at = None;
+        self.entry_at = None;
+        self.clear_at = None;
+    }
+
+    fn bump(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The twist a lock of `a` makes, before its cells are written to the board.
+    fn spin_of(&self, a: &Active) -> Spin {
+        let Some(last) = self.last_turn else {
+            return Spin::None;
+        };
+        match (self.rules.spins, a.piece) {
+            (SpinRule::Off, _) => Spin::None,
+            (_, Piece::T) => {
+                let filled = |&(cx, cy): &(i8, i8)| self.board.occupied(a.x + cx, a.y + cy);
+                let corners = [(0, 0), (2, 0), (0, 2), (2, 2)].iter().filter(|c| filled(c)).count();
+                if corners < 3 {
+                    return Spin::None;
+                }
+                let front = match a.rot {
+                    Rot::Spawn => [(0, 2), (2, 2)],
+                    Rot::Right => [(2, 2), (2, 0)],
+                    Rot::Half => [(0, 0), (2, 0)],
+                    Rot::Left => [(0, 0), (0, 2)],
+                };
+                // (the last kick of a quarter turn is the one that takes a T deep into a slot)
+                if front.iter().all(filled) || (!last.half && last.kick == 4) {
+                    Spin::Full
+                } else {
+                    Spin::Mini
+                }
+            }
+            // (the O turns in place: turning it never puts it anywhere)
+            (SpinRule::AllPieces, Piece::O) => Spin::None,
+            (SpinRule::AllPieces, _) => {
+                let stuck = [(-1, 0), (1, 0), (0, 1)].iter().all(|&(dx, dy)| !self.board.fits(&a.moved(dx, dy)));
+                if stuck {
+                    Spin::Mini
+                } else {
+                    Spin::None
+                }
+            }
+            (SpinRule::TPiece, _) => Spin::None,
+        }
+    }
+
+    // ---- snapshots
+
     /// The whole state as bytes (suspend, undo, digests). `out` must hold SNAPSHOT_MAX bytes.
     pub fn encode(&self, out: &mut [u8]) -> usize {
-        // Placeholder (lane L1): the version byte, the seed and the clock, not yet every field.
-        let mut n = 0;
-        let mut put = |bytes: &[u8]| {
-            let end = (n + bytes.len()).min(out.len());
-            out[n..end].copy_from_slice(&bytes[..end - n]);
-            n = end;
+        let mut w = Writer { out, n: 0 };
+        w.u8(SNAPSHOT_VERSION);
+
+        let r = &self.rules;
+        w.u8(r.visible_rows);
+        w.u8(r.kicks as u8);
+        w.u8(r.half_turns as u8);
+        w.u8(r.hold as u8);
+        w.u8(r.initial_rotation as u8);
+        w.u8(r.initial_hold as u8);
+        w.u8(r.randomizer as u8);
+        w.u8(r.spins as u8);
+
+        let tm = &self.timing;
+        let (tag, every) = match tm.gravity {
+            Gravity::None => (0, 0),
+            Gravity::Every(iv) => (1, iv),
+            Gravity::Instant => (2, 0),
         };
-        put(&[SNAPSHOT_VERSION]);
-        put(&self.seed.to_le_bytes());
-        put(&self.start.to_le_bytes());
-        put(&self.now.to_le_bytes());
-        n
+        w.u8(tag);
+        w.u64(every);
+        w.u64(tm.lock_delay);
+        match tm.move_resets {
+            MoveResets::Limit(n) => w.bytes(&[0, n]),
+            MoveResets::Unlimited => w.bytes(&[1, 0]),
+        }
+        w.u64(tm.entry_delay);
+        w.u64(tm.clear_entry_delay);
+        w.u64(tm.clear_delay);
+
+        w.u64(self.seed);
+        w.u64(self.start);
+        w.u64(self.now);
+        let (tag, why) = match self.phase {
+            Phase::Ready => (0, 0),
+            Phase::Falling => (1, 0),
+            Phase::Entry => (2, 0),
+            Phase::Clearing => (3, 0),
+            Phase::Over(why) => (4, why as u8),
+            Phase::Stopped => (5, 0),
+        };
+        w.bytes(&[tag, why]);
+
+        // (two cells a byte: every cell is 0..=8)
+        for y in 0..ROWS as i8 {
+            for x in (0..COLS as i8).step_by(2) {
+                w.u8(self.board.get(x, y).raw() | (self.board.get(x + 1, y).raw() << 4));
+            }
+        }
+        let mut q = [0u8; QUEUE_BYTES];
+        self.queue.encode(&mut q);
+        w.bytes(&q);
+
+        match self.active {
+            Some(a) => w.bytes(&[1, a.piece as u8, a.rot as u8, a.x as u8, a.y as u8]),
+            None => w.bytes(&[0; 5]),
+        }
+        w.u8(self.hold.map_or(0, |p| p as u8 + 1));
+        w.u8(self.hold_used as u8);
+        w.u8(self.held_input.turn.map_or(0, |t| t as u8 + 1));
+        w.u8(self.held_input.hold as u8);
+        match self.soft {
+            None => w.bytes(&[0, 0]),
+            Some(SoftDrop::Factor(f)) => w.bytes(&[1, f]),
+            Some(SoftDrop::Instant) => w.bytes(&[2, 0]),
+        }
+        w.u64(self.clearing);
+        for due in [self.lock_due, self.fall_at, self.entry_at, self.clear_at] {
+            w.u8(due.is_some() as u8);
+            w.u64(due.unwrap_or(0));
+        }
+        w.u8(self.resets);
+        w.u8(self.lowest as u8);
+        w.u8(self.touched as u8);
+        match self.last_turn {
+            Some(l) => w.bytes(&[1, l.half as u8, l.kick]),
+            None => w.bytes(&[0, 0, 0]),
+        }
+        w.u8(self.soft_rows);
+        w.u8(self.pending_len);
+        w.u8(self.pending_over as u8);
+        w.bytes(&self.pending);
+        w.u32(self.pieces);
+        w.u32(self.lines);
+        w.u8(self.combo.is_some() as u8);
+        w.u16(self.combo.unwrap_or(0));
+        w.u16(self.streak);
+        w.u32(self.spawns);
+        w.u32(self.revision);
+        w.n.min(w.out.len())
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Game> {
-        // Placeholder (lane L1): refuses everything until the snapshot holds every field.
-        let _ = bytes;
-        None
+        let mut r = Reader { b: bytes, i: 0 };
+        if r.u8()? != SNAPSHOT_VERSION {
+            return None;
+        }
+        let visible_rows = r.u8()?;
+        if !(VISIBLE_MIN..=VISIBLE_MAX).contains(&visible_rows) {
+            return None;
+        }
+        let kicks = match r.u8()? {
+            0 => Kicks::Standard,
+            1 => Kicks::None,
+            _ => return None,
+        };
+        let half_turns = r.bool()?;
+        let hold = r.bool()?;
+        let initial_rotation = r.bool()?;
+        let initial_hold = r.bool()?;
+        let randomizer = Randomizer::from_index(r.u8()?)?;
+        let spins = match r.u8()? {
+            0 => SpinRule::TPiece,
+            1 => SpinRule::AllPieces,
+            2 => SpinRule::Off,
+            _ => return None,
+        };
+        let rules = Rules { visible_rows, kicks, half_turns, hold, initial_rotation, initial_hold, randomizer, spins };
+
+        let gravity = match (r.u8()?, r.u64()?) {
+            (0, 0) => Gravity::None,
+            (1, iv) => Gravity::Every(iv),
+            (2, 0) => Gravity::Instant,
+            _ => return None,
+        };
+        let lock_delay = r.u64()?;
+        let move_resets = match (r.u8()?, r.u8()?) {
+            (0, n) => MoveResets::Limit(n),
+            (1, 0) => MoveResets::Unlimited,
+            _ => return None,
+        };
+        let entry_delay = r.u64()?;
+        let clear_entry_delay = r.u64()?;
+        let clear_delay = r.u64()?;
+        let timing = Timing { gravity, lock_delay, move_resets, entry_delay, clear_entry_delay, clear_delay };
+
+        let seed = r.u64()?;
+        let start = r.u64()?;
+        let now = r.u64()?;
+        let phase = match (r.u8()?, r.u8()?) {
+            (0, 0) => Phase::Ready,
+            (1, 0) => Phase::Falling,
+            (2, 0) => Phase::Entry,
+            (3, 0) => Phase::Clearing,
+            (4, 0) => Phase::Over(TopOut::BlockOut),
+            (4, 1) => Phase::Over(TopOut::LockOut),
+            (4, 2) => Phase::Over(TopOut::PushedOut),
+            (5, 0) => Phase::Stopped,
+            _ => return None,
+        };
+
+        let mut board = Board::new();
+        for y in 0..ROWS as u8 {
+            for x in (0..COLS as u8).step_by(2) {
+                let b = r.u8()?;
+                board.set(x, y, Cell::from_raw(b & 0x0f)?);
+                board.set(x + 1, y, Cell::from_raw(b >> 4)?);
+            }
+        }
+        let queue = Queue::decode(r.take::<QUEUE_BYTES>()?)?;
+        if queue.randomizer() != randomizer {
+            return None;
+        }
+
+        let active = match *r.take::<5>()? {
+            [0, 0, 0, 0, 0] => None,
+            [1, p, rot, x, y] => {
+                let (x, y) = (x as i8, y as i8);
+                // (a piece never strays further than its box and the kicks take it outside the board)
+                if !(-4..=COLS as i8 + 4).contains(&x) || !(-4..=ROWS as i8 + 4).contains(&y) {
+                    return None;
+                }
+                Some(Active { piece: Piece::from_index(p)?, rot: Rot::from_index(rot)?, x, y })
+            }
+            _ => return None,
+        };
+        // (a piece is in play only while falling, or kept by stop, and it always fits the stack)
+        match (phase, active) {
+            (Phase::Falling, None) => return None,
+            (Phase::Falling | Phase::Stopped, Some(a)) if !board.fits(&a) => return None,
+            (Phase::Ready | Phase::Entry | Phase::Clearing | Phase::Over(_), Some(_)) => return None,
+            _ => {}
+        }
+        let hold_piece = match r.u8()? {
+            0 => None,
+            v => Some(Piece::from_index(v - 1)?),
+        };
+        let hold_used = r.bool()?;
+        let turn = match r.u8()? {
+            0 => None,
+            1 => Some(Turn::Cw),
+            2 => Some(Turn::Ccw),
+            3 => Some(Turn::Half),
+            _ => return None,
+        };
+        let held_input = HeldInput { turn, hold: r.bool()? };
+        let soft = match (r.u8()?, r.u8()?) {
+            (0, 0) => None,
+            (1, f @ 1..=40) => Some(SoftDrop::Factor(f)),
+            (2, 0) => Some(SoftDrop::Instant),
+            _ => return None,
+        };
+        let clearing = r.u64()?;
+        if clearing >> ROWS != 0 {
+            return None;
+        }
+        let lock_due = r.due()?;
+        let fall_at = r.due()?;
+        let entry_at = r.due()?;
+        let clear_at = r.due()?;
+        let resets = r.u8()?;
+        let lowest = r.u8()? as i8;
+        let touched = r.bool()?;
+        let last_turn = match *r.take::<3>()? {
+            [0, 0, 0] => None,
+            [1, half, kick @ 0..=6] if half <= 1 => Some(LastTurn { half: half == 1, kick }),
+            _ => return None,
+        };
+        let soft_rows = r.u8()?;
+        let pending_len = r.u8()?;
+        if pending_len as usize > ROWS {
+            return None;
+        }
+        let pending_over = r.bool()?;
+        let pending = *r.take::<ROWS>()?;
+        if pending[pending_len as usize..].iter().any(|&h| h != 0) {
+            return None;
+        }
+        let pieces = r.u32()?;
+        let lines = r.u32()?;
+        let combo = match (r.u8()?, r.u16()?) {
+            (0, 0) => None,
+            (1, c) => Some(c),
+            _ => return None,
+        };
+        let streak = r.u16()?;
+        let spawns = r.u32()?;
+        let revision = r.u32()?;
+        if r.i != bytes.len() {
+            return None;
+        }
+        Some(Game {
+            rules,
+            timing,
+            seed,
+            start,
+            now,
+            phase,
+            board,
+            queue,
+            active,
+            hold: hold_piece,
+            hold_used,
+            held_input,
+            soft,
+            clearing,
+            lock_due,
+            fall_at,
+            entry_at,
+            clear_at,
+            resets,
+            lowest,
+            touched,
+            last_turn,
+            soft_rows,
+            pending,
+            pending_len,
+            pending_over,
+            pieces,
+            lines,
+            combo,
+            streak,
+            spawns,
+            revision,
+        })
     }
 
     /// FNV-1a (32-bit) of `encode`'s bytes: replays and tests compare it.
@@ -462,6 +1399,86 @@ impl Game {
         let mut buf = [0u8; Game::SNAPSHOT_MAX];
         let n = self.encode(&mut buf);
         buf[..n].iter().fold(0x811c_9dc5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193))
+    }
+}
+
+/// Writes little-endian values into a snapshot, keeping count past the end so `encode` never panics.
+struct Writer<'a> {
+    out: &'a mut [u8],
+    n: usize,
+}
+
+impl Writer<'_> {
+    fn bytes(&mut self, b: &[u8]) {
+        for &v in b {
+            if let Some(o) = self.out.get_mut(self.n) {
+                *o = v;
+            }
+            self.n += 1;
+        }
+    }
+
+    fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+
+    fn u16(&mut self, v: u16) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+}
+
+/// Reads what `Writer` wrote; None past the end.
+struct Reader<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take<const N: usize>(&mut self) -> Option<&'a [u8; N]> {
+        let s = self.b.get(self.i..self.i + N)?;
+        self.i += N;
+        s.try_into().ok()
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take::<1>()?[0])
+    }
+
+    fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(*self.take()?))
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(*self.take()?))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(*self.take()?))
+    }
+
+    /// An optional moment: a flag byte, then the time (0 when absent).
+    fn due(&mut self) -> Option<Option<Micros>> {
+        match (self.u8()?, self.u64()?) {
+            (0, 0) => Some(None),
+            (1, t) => Some(Some(t)),
+            _ => None,
+        }
     }
 }
 
@@ -473,24 +1490,108 @@ mod tests {
     fn defaults_are_the_documented_ones() {
         let r = Rules::default();
         assert_eq!((r.visible_rows, r.kicks, r.half_turns, r.hold), (22, Kicks::Standard, true, true));
+        assert_eq!(
+            (r.initial_rotation, r.initial_hold, r.randomizer, r.spins),
+            (false, false, Randomizer::Bag7, SpinRule::TPiece)
+        );
         let t = Timing::default();
         assert_eq!(t.gravity, Gravity::Every(SECOND));
+        assert_eq!(t.lock_delay, 500 * MS);
         assert_eq!(t.move_resets, MoveResets::Limit(15));
+        assert_eq!((t.entry_delay, t.clear_entry_delay, t.clear_delay), (0, 0, 0));
     }
 
     #[test]
     fn a_new_game_waits_for_its_start() {
-        let g = Game::new(Rules::default(), Timing::default(), 1, 0);
+        let mut g = Game::new(Rules::default(), Timing::default(), 1, 1_000 * MS);
         assert_eq!(g.phase(), Phase::Ready);
+        assert_eq!(g.next_deadline(), Some(1_000 * MS));
+        g.advance(999 * MS, &mut ());
+        assert_eq!(g.phase(), Phase::Ready);
+        assert_eq!(g.active(), None);
         assert_eq!(g.digest(), g.clone().digest());
     }
 
     #[test]
-    #[ignore = "pending: lane L1 writes the state machine (DESIGN.md 5.3)"]
     fn the_first_piece_enters_at_start() {
         let mut g = Game::new(Rules::default(), Timing::default(), 1, 0);
+        let first = g.next(0);
         g.advance(0, &mut ());
         assert_eq!(g.phase(), Phase::Falling);
-        assert!(g.active().is_some());
+        let a = g.active().unwrap();
+        assert_eq!(a.piece, first);
+        assert_eq!((a.x, a.y), first.spawn(22));
+        assert_eq!(g.spawns(), 1);
+    }
+
+    #[test]
+    fn the_snapshot_fits_with_room_to_spare() {
+        let g = Game::new(Rules::default(), Timing::default(), 1, 0);
+        let mut buf = [0u8; Game::SNAPSHOT_MAX];
+        let n = g.encode(&mut buf);
+        assert!(n <= Game::SNAPSHOT_MAX / 2, "{n} bytes");
+        // (a short buffer gets what fits, and never a panic)
+        let mut short = [0u8; 10];
+        assert_eq!(g.encode(&mut short), 10);
+    }
+
+    #[test]
+    fn soft_drop_factors_are_kept_in_range() {
+        let mut g = Game::new(Rules::default(), Timing::default(), 1, 0);
+        g.command(0, Command::SoftDrop(Some(SoftDrop::Factor(0))), &mut ());
+        assert_eq!(g.soft_drop(), Some(SoftDrop::Factor(1)));
+        g.command(0, Command::SoftDrop(Some(SoftDrop::Factor(200))), &mut ());
+        assert_eq!(g.soft_drop(), Some(SoftDrop::Factor(40)));
+    }
+
+    fn still_game(rules: Rules, board: Board) -> Game {
+        let mut g = Game::with_board(rules, Timing { gravity: Gravity::None, ..Timing::default() }, 1, 0, board);
+        g.advance(0, &mut ());
+        g
+    }
+
+    #[test]
+    fn a_shift_after_a_turn_forgets_the_turn_and_a_failed_one_does_not() {
+        let mut g = still_game(Rules::default(), Board::new());
+        assert!(g.command(0, Command::Rotate(Turn::Cw), &mut ()));
+        assert_eq!(g.last_turn, Some(LastTurn { half: false, kick: 0 }));
+        assert!(g.command(0, Command::Shift(Dir::Left), &mut ()));
+        assert_eq!(g.last_turn, None);
+        assert!(g.command(0, Command::Rotate(Turn::Half), &mut ()));
+        assert_eq!(g.last_turn, Some(LastTurn { half: true, kick: 0 }));
+        assert!(g.command(0, Command::ShiftToWall(Dir::Left), &mut ()));
+        assert!(g.command(0, Command::Rotate(Turn::Ccw), &mut ()));
+        // (already at the wall: the shift fails and the turn stays the last action)
+        assert!(!g.command(0, Command::ShiftToWall(Dir::Left), &mut ()));
+        assert!(g.last_turn.is_some());
+        assert!(g.command(0, Command::SoftDrop(Some(SoftDrop::Factor(2))), &mut ()));
+        assert!(g.last_turn.is_some(), "turning soft drop on moves nothing yet");
+        g.advance(SECOND, &mut ());
+        assert_eq!(g.last_turn, None, "the soft drop row moved it");
+    }
+
+    #[test]
+    fn an_o_is_never_a_twist() {
+        // A closed pocket two wide on the floor, with the O in it as if it had just turned there, and an I in a
+        // closed pocket four wide for contrast.
+        let mut b = Board::new();
+        for (x, y) in [(2, 0), (2, 1), (0, 2), (1, 2)] {
+            b.set(x, y, Cell::GARBAGE);
+        }
+        for x in 0..4 {
+            b.set(x + 5, 1, Cell::GARBAGE);
+        }
+        b.set(4, 0, Cell::GARBAGE);
+        b.set(9, 0, Cell::GARBAGE);
+        let mut g = still_game(Rules { spins: SpinRule::AllPieces, ..Rules::default() }, b);
+        g.last_turn = Some(LastTurn { half: false, kick: 0 });
+        let o = Active { piece: Piece::O, rot: Rot::Right, x: 0, y: 0 };
+        assert!(g.board.fits(&o) && !g.board.fits(&o.moved(1, 0)) && !g.board.fits(&o.moved(0, 1)));
+        assert_eq!(g.spin_of(&o), Spin::None);
+        let i = Active { piece: Piece::I, rot: Rot::Spawn, x: 5, y: -2 };
+        assert!(g.board.fits(&i));
+        assert_eq!(g.spin_of(&i), Spin::Mini);
+        g.last_turn = None;
+        assert_eq!(g.spin_of(&i), Spin::None);
     }
 }
