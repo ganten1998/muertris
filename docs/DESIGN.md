@@ -1832,8 +1832,10 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    ghost, clear rows, the countdown), **Notice**, **Next**, **Hold**, **Stats**, and the **pulse** marks. The
    renderer keeps, for each zone, the content last drawn (`shown`) and when it last changed (`sent_at`). In each
    pass it builds the target content from `session.view()` and draws:
-   - at most **one** zone from its target: the first that differs from `shown`, in the order Board, Notice,
-     Next, Hold, Stats, whose `sent_at` is at least **pace** ago (Screen pace, default 200 ms);
+   - at most **one** zone from its target, of those that differ from `shown` and whose `sent_at` is at least
+     **pace** ago (Screen pace, default 200 ms): the Board when it is one of them, else the one sent longest
+     ago (ties in the order Notice, Next, Hold, Stats), so a zone that changes with every piece (Next, at five
+     pieces a second or more) never keeps the Stats from showing;
    - every other zone from `shown`, so it does not change;
    - if no zone was sent and the run is live, one **pulse** mark toggles (a 4 x 4 px square under the stats
      column; `max(2, pace / 100 + 1)` marks taken in turn, so each mark too waits a pace before it changes
