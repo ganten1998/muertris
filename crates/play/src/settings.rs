@@ -784,7 +784,7 @@ impl Bindings {
     /// code met twice stays only where it was met last (a code is bound to at most one slot). None when the length
     /// is not whole triples.
     pub(crate) fn decode(bytes: &[u8]) -> Option<Bindings> {
-        if bytes.len() % 4 != 0 {
+        if !bytes.len().is_multiple_of(4) {
             return None;
         }
         let mut b = Bindings::defaults();

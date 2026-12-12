@@ -240,7 +240,7 @@ impl Curve {
         };
         let at = match self {
             Curve::Standard => l,
-            Curve::Gentle => (l + 1) / 2,
+            Curve::Gentle => l.div_ceil(2),
             Curve::Steep => {
                 let s = l + l / 2;
                 if s > LEVEL_MAX {

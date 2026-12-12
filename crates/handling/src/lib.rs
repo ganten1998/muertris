@@ -4,8 +4,22 @@
 //! It knows nothing of the rules: it turns presses and releases into outputs at moments, and the game's notices
 //! back into repeats. `game-play` maps one onto the other.
 //!
-//! Skeleton: every public type and signature of DESIGN.md 6.1 is here. `Handler` already sends one-shot actions,
-//! soft drop and the first shift of a direction on their press; DAS, ARR, DCD and the charged rules are lane L2's.
+//! The rules, in short (DESIGN.md 6.2):
+//!
+//! - HardDrop, the three turns and Hold go out once, on their press. SoftDrop is `SoftOn` on its press and
+//!   `SoftOff` on its release.
+//! - A direction's press shifts at once and starts its DAS; at the charge moment it goes to the wall (ARR 0) or
+//!   shifts and then repeats every ARR.
+//! - The newest held direction wins. Letting it go hands auto shift to the other one, if still held, whose DAS
+//!   starts again at the release, with no shift.
+//! - A charged direction follows the piece: with ARR 0 every `Spawned`, `Rotated`, `Held` and `Fell` sends it to
+//!   the wall again; with ARR above 0 a `Spawned` shifts at once and the repeats run on from there.
+//! - `Spawned`, `Rotated` and `Held` start a DCD wait: an auto shift due inside it goes out at its end. A fresh
+//!   press never waits.
+//!
+//! Every output carries its own moment, never the caller's: a repeat due at 166 ms is sent at 166 ms whether the
+//! caller advances at 170 ms or at 1 s. So the same inputs at the same times give the same outputs however often
+//! the caller advances in between (the determinism contract, DESIGN.md 3).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -51,6 +65,15 @@ impl Action {
             None
         }
     }
+
+    /// The side a direction moves to; None for the other actions.
+    const fn side(self) -> Option<Side> {
+        match self {
+            Action::Left => Some(Side::Left),
+            Action::Right => Some(Side::Right),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,6 +81,22 @@ impl Action {
 pub enum Side {
     Left = 0,
     Right = 1,
+}
+
+impl Side {
+    const fn action(self) -> Action {
+        match self {
+            Side::Left => Action::Left,
+            Side::Right => Action::Right,
+        }
+    }
+
+    const fn other(self) -> Side {
+        match self {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -149,6 +188,13 @@ impl HeldSet {
     }
 }
 
+/// What the next auto shift of a charged direction is: one column (ARR above 0) or the trip to the wall (ARR 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Auto {
+    Repeat,
+    Wall,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handler {
     cfg: HandlingConfig,
@@ -157,25 +203,53 @@ pub struct Handler {
     held: HeldSet,
     /// The direction auto shift follows: the newest held.
     direction: Option<Side>,
+    /// The moment that direction charges: its press (or the hand-over to it) plus DAS. Kept when the config
+    /// changes, so a running DAS is not moved.
+    das_at: Micros,
+    /// The direction has been held past `das_at`.
+    charged: bool,
+    /// The next auto shift of the charged direction: its own moment and what it is. It goes out at that moment,
+    /// or at the end of a DCD wait that covers it. Only a charged direction has one.
+    auto: Option<(Micros, Auto)>,
+    /// Auto shifts due before this moment wait until it (DCD after a spawn, a turn or a hold).
+    dcd_until: Micros,
+    /// The latest moment handling has been told of. An earlier time passed later is taken as this one, so
+    /// outputs never go back in time.
+    now: Micros,
     presses: u32,
 }
 
 impl Handler {
     pub fn new(cfg: HandlingConfig) -> Handler {
-        Handler { cfg: cfg.clamped(), holders: [0; Action::COUNT], held: HeldSet(0), direction: None, presses: 0 }
+        Handler {
+            cfg: cfg.clamped(),
+            holders: [0; Action::COUNT],
+            held: HeldSet(0),
+            direction: None,
+            das_at: 0,
+            charged: false,
+            auto: None,
+            dcd_until: 0,
+            now: 0,
+            presses: 0,
+        }
     }
 
     pub fn config(&self) -> HandlingConfig {
         self.cfg
     }
 
+    /// The new values apply from the next scheduling: a running DAS keeps its charge moment and a repeat already
+    /// due keeps its moment; the next repeat after it, the next notice and the next press use the new values.
     pub fn set_config(&mut self, cfg: HandlingConfig) {
         self.cfg = cfg.clamped();
     }
 
     /// An input began holding `a` at `t`. Several inputs holding one action count once.
     pub fn press(&mut self, t: Micros, a: Action, out: &mut dyn Outputs) {
+        // (repeats due at this moment go before the press: the caller's order at one moment)
         self.advance(t, out);
+        let t = self.now;
         let k = a.index();
         self.holders[k] = self.holders[k].saturating_add(1);
         if self.holders[k] > 1 {
@@ -186,8 +260,8 @@ impl Handler {
         let o = match a {
             Action::Left | Action::Right => {
                 let side = if a == Action::Left { Side::Left } else { Side::Right };
-                self.direction = Some(side);
-                // Placeholder (lane L2): the DAS charge and its repeats are not scheduled yet.
+                // The newest press wins and starts its own DAS; a fresh press never waits for DCD.
+                self.follow(side, t);
                 Output::Shift(side)
             }
             Action::SoftDrop => Output::SoftOn(self.cfg.soft),
@@ -204,6 +278,7 @@ impl Handler {
     /// that is not held is ignored.
     pub fn release(&mut self, t: Micros, a: Action, out: &mut dyn Outputs) {
         self.advance(t, out);
+        let t = self.now;
         let k = a.index();
         if self.holders[k] == 0 {
             return;
@@ -213,46 +288,100 @@ impl Handler {
             return;
         }
         self.held.0 &= !(1 << k);
-        match a {
-            Action::SoftDrop => out.output(t, Output::SoftOff),
-            Action::Left | Action::Right => {
-                // (auto shift goes to the other direction, still held, if any)
-                let other = if a == Action::Left { Action::Right } else { Action::Left };
-                self.direction = if self.held.contains(other) {
-                    Some(if other == Action::Left { Side::Left } else { Side::Right })
-                } else {
-                    None
-                };
-            }
-            _ => {}
+        if a == Action::SoftDrop {
+            out.output(t, Output::SoftOff);
+        }
+        let Some(side) = a.side() else { return };
+        // Only letting go of the direction auto shift follows changes anything: an older one let go while a
+        // newer one is held was not being followed.
+        if self.direction != Some(side) {
+            return;
+        }
+        let other = side.other();
+        if self.held.contains(other.action()) {
+            // The hand-over: the other direction's DAS starts again now, and nothing moves until it charges.
+            self.follow(other, t);
+        } else {
+            self.stop_following();
         }
     }
 
     /// Everything let go at `t` (pause, the app leaving).
     pub fn release_all(&mut self, t: Micros, out: &mut dyn Outputs) {
-        for a in Action::ALL {
-            while self.holders[a.index()] > 0 {
-                self.release(t, a, out);
-            }
+        self.advance(t, out);
+        let t = self.now;
+        let soft = self.held.contains(Action::SoftDrop);
+        self.holders = [0; Action::COUNT];
+        self.held = HeldSet(0);
+        self.stop_following();
+        if soft {
+            out.output(t, Output::SoftOff);
         }
     }
 
     pub fn notice(&mut self, t: Micros, n: Notice, out: &mut dyn Outputs) {
-        // Placeholder (lane L2): charged directions and DCD do not react to notices yet.
-        let _ = n;
+        self.advance(t, out);
+        let t = self.now;
+        if matches!(n, Notice::Spawned | Notice::Rotated | Notice::Held) {
+            self.dcd_until = t + self.cfg.dcd;
+        }
+        if self.charged() {
+            if self.cfg.arr == 0 {
+                // The piece moved, turned, fell or is new: it may have room toward the wall again. A trip to the
+                // wall already waiting (for DCD) keeps its earlier moment; it is the same trip.
+                if !matches!(self.auto, Some((_, Auto::Wall))) {
+                    self.auto = Some((t, Auto::Wall));
+                }
+            } else if n == Notice::Spawned {
+                // A charged direction moves a new piece at once, and the repeats run on from there.
+                self.auto = Some((t, Auto::Repeat));
+            }
+        }
+        // (what is due now goes out now: with no DCD, the trip to the wall comes with the notice)
         self.advance(t, out);
     }
 
     /// The next repeat (or the end of a DCD wait that has one waiting), if any.
     pub fn next_deadline(&self) -> Option<Micros> {
-        // Placeholder (lane L2): no repeats are scheduled yet.
-        None
+        self.direction?;
+        let at = if self.charged { self.auto?.0 } else { self.das_at };
+        Some(at.max(self.dcd_until))
     }
 
     /// Emits every repeat due at or before `t`, each at its own time.
     pub fn advance(&mut self, t: Micros, out: &mut dyn Outputs) {
-        // Placeholder (lane L2).
-        let _ = (t, out);
+        if t < self.now {
+            return;
+        }
+        while let Some(side) = self.direction {
+            if !self.charged {
+                if self.das_at > t {
+                    break;
+                }
+                // The charge moment: the first auto shift is due now (it may wait for DCD).
+                self.charged = true;
+                self.auto = Some((self.das_at, self.auto_kind()));
+                continue;
+            }
+            let Some((at, kind)) = self.auto else { break };
+            let due = at.max(self.dcd_until);
+            if due > t {
+                break;
+            }
+            match kind {
+                Auto::Wall => {
+                    // At the wall nothing more repeats until a notice says the piece may have room again.
+                    self.auto = None;
+                    out.output(due, Output::ShiftToWall(side));
+                }
+                Auto::Repeat => {
+                    // (the next repeat with the config of now: ARR 0 since means the wall, at once)
+                    self.auto = Some((due + self.cfg.arr, self.auto_kind()));
+                    out.output(due, Output::Shift(side));
+                }
+            }
+        }
+        self.now = t;
     }
 
     pub fn held(&self) -> HeldSet {
@@ -266,70 +395,36 @@ impl Handler {
 
     /// Whether that direction has been held past DAS.
     pub fn charged(&self) -> bool {
-        // Placeholder (lane L2).
-        false
+        self.direction.is_some() && self.charged
     }
 
     /// Presses counted so far (0 to 1 transitions of any action), for keys per piece.
     pub fn presses(&self) -> u32 {
         self.presses
     }
+
+    /// Auto shift follows `side` from `t`: its DAS starts, nothing is charged and nothing is due before it charges.
+    fn follow(&mut self, side: Side, t: Micros) {
+        self.direction = Some(side);
+        self.das_at = t + self.cfg.das;
+        self.charged = false;
+        self.auto = None;
+    }
+
+    fn stop_following(&mut self) {
+        self.direction = None;
+        self.charged = false;
+        self.auto = None;
+    }
+
+    fn auto_kind(&self) -> Auto {
+        if self.cfg.arr == 0 {
+            Auto::Wall
+        } else {
+            Auto::Repeat
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    extern crate std;
-    use super::*;
-    use std::vec::Vec;
-
-    struct Log(Vec<(Micros, Output)>);
-
-    impl Outputs for Log {
-        fn output(&mut self, t: Micros, o: Output) {
-            self.0.push((t, o));
-        }
-    }
-
-    #[test]
-    fn one_shots_on_their_press() {
-        let mut h = Handler::new(HandlingConfig::default());
-        let mut log = Log(Vec::new());
-        h.press(5 * MS, Action::HardDrop, &mut log);
-        h.press(6 * MS, Action::SoftDrop, &mut log);
-        h.release(9 * MS, Action::SoftDrop, &mut log);
-        assert_eq!(
-            log.0,
-            [(5 * MS, Output::HardDrop), (6 * MS, Output::SoftOn(SoftSpeed::Factor(20))), (9 * MS, Output::SoftOff)]
-        );
-        assert_eq!(h.presses(), 2);
-    }
-
-    #[test]
-    fn two_inputs_hold_one_action_once() {
-        let mut h = Handler::new(HandlingConfig::default());
-        let mut log = Log(Vec::new());
-        h.press(0, Action::Left, &mut log);
-        h.press(1, Action::Left, &mut log);
-        h.release(2, Action::Left, &mut log);
-        assert!(h.held().contains(Action::Left));
-        h.release(3, Action::Left, &mut log);
-        assert!(h.held().is_empty());
-        assert_eq!(log.0, [(0, Output::Shift(Side::Left))]);
-    }
-
-    #[test]
-    fn clamped_moves_into_range() {
-        let c = HandlingConfig { das: 0, arr: 999 * MS, dcd: 0, soft: SoftSpeed::Factor(0) }.clamped();
-        assert_eq!((c.das, c.arr, c.soft), (50 * MS, 200 * MS, SoftSpeed::Factor(1)));
-    }
-
-    #[test]
-    #[ignore = "pending: lane L2 writes DAS and ARR (DESIGN.md 6.2)"]
-    fn das_then_arr_zero_goes_to_the_wall() {
-        let mut h = Handler::new(HandlingConfig::default());
-        let mut log = Log(Vec::new());
-        h.press(0, Action::Right, &mut log);
-        h.advance(133 * MS, &mut log);
-        assert_eq!(log.0, [(0, Output::Shift(Side::Right)), (133 * MS, Output::ShiftToWall(Side::Right))]);
-    }
-}
+mod tests;
