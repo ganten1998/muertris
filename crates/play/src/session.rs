@@ -330,10 +330,13 @@ impl Session {
             self.handler.release(tg, a, &mut Gathered(&mut outs));
         }
         self.absorb(VecDeque::new(), outs);
-        let held = self.held_input();
-        self.game.set_held_input(held);
         self.count_presses();
-        self.update_time();
+        // (a run this input ended keeps the game as it was at its end: the replay's digest)
+        if self.outcome.is_none() {
+            let held = self.held_input();
+            self.game.set_held_input(held);
+            self.update_time();
+        }
     }
 
     pub fn release_all(&mut self, t: Micros) {
@@ -813,7 +816,9 @@ impl Session {
         // The replay so far, while it still plays the run back and is small enough to be kept.
         let mut events = Vec::new();
         encode_events(&self.replay.events, &mut events);
-        let keep = self.replay_valid && self.handler.held().is_empty() && events.len() <= KEEP_MAX;
+        // (a finished run's keys are as the end left them: its log is whole)
+        let settled = self.outcome.is_some() || self.handler.held().is_empty();
+        let keep = self.replay_valid && settled && events.len() <= KEEP_MAX;
         out.push(keep as u8);
         if keep {
             out.extend_from_slice(&events);
@@ -912,7 +917,12 @@ impl Session {
             s.notice = Some(ClearNotice { lines, spin, piece, combo, streak, clean_board, at, serial });
         }
 
+        // A fresh handler holds nothing, so the game does not either: no soft drop it could never let go of.
         s.game.set_held_input(HeldInput::default());
+        if s.outcome.is_none() && s.game.soft_drop().is_some() {
+            let t = s.game.now();
+            s.game.command(t, Command::SoftDrop(None), &mut ());
+        }
         s.replay_valid = r.flag()? && mode != ModeId::Taller;
         if s.replay_valid {
             s.replay.events = decode_events(&mut r)?;
