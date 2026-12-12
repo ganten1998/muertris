@@ -1,9 +1,28 @@
 //! The save file, `state/runtime.bin`: versioned sections, each checked, unknown ones kept (DESIGN.md 7.11).
+//!
+//! ```text
+//! magic "GSAV", version 1, then sections: tag u8, length u32 LE, payload, check u32 LE (FNV-1a of the payload)
+//!   1 SETTINGS  (id u8, value varint) pairs
+//!   2 BINDINGS  (action u8, slot u8, code u16 LE) triples
+//!   3 RECORDS   per board: mode, variant, standard, count, then each record as a length and varints
+//!   4 REPLAYS   (id u16, pinned u8, length u32, the replay's bytes)
+//!   5 SUSPEND   (engine u16, Session::encode bytes)
+//!   6 LIFETIME  varints in Lifetime's order
+//! ```
+//!
+//! Reading never fails: a section whose check fails or that does not parse takes its defaults, and a tag this
+//! version does not know is kept as it was and written back.
 
 use alloc::vec::Vec;
 
+use game_core::{ENGINE_VERSION, MS};
+
+use crate::codec::{fnv1a, put_u16, put_u32, put_varint, Reader};
+use crate::modes::ModeId;
 use crate::records::Records;
-use crate::settings::Settings;
+use crate::replay::{KEEP_MAX, MODE_AT};
+use crate::session::Session;
+use crate::settings::{setting_defs, Bindings, SettingId, Settings};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Lifetime {
@@ -41,11 +60,61 @@ impl ReplayStore {
     pub fn remove(&mut self, id: u16) {
         self.entries.retain(|e| e.0 != id);
     }
+
+    /// The ids kept, oldest first, each with whether it is pinned.
+    pub fn ids(&self) -> impl Iterator<Item = (u16, bool)> + '_ {
+        self.entries.iter().map(|e| (e.0, e.1))
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The newest replay of a mode: the last run of that mode the store holds.
+    pub fn last_of(&self, mode: ModeId) -> Option<u16> {
+        self.entries.iter().rev().find(|e| mode_of(&e.2) == Some(mode)).map(|e| e.0)
+    }
+
+    fn bytes(&self) -> usize {
+        self.entries.iter().map(|e| entry_size(&e.2)).sum()
+    }
+}
+
+/// The mode an encoded replay is of, read from its header without decoding it.
+fn mode_of(bytes: &[u8]) -> Option<ModeId> {
+    bytes.get(MODE_AT).and_then(|&m| ModeId::from_index(m))
+}
+
+/// An entry's bytes in the REPLAYS section.
+fn entry_size(bytes: &[u8]) -> usize {
+    2 + 1 + 4 + bytes.len()
 }
 
 /// The file's first bytes and its version.
 const MAGIC: &[u8; 4] = b"GSAV";
 const VERSION: u8 = 1;
+/// A section's bytes beyond its payload: tag, length, check.
+const SECTION_OVERHEAD: usize = 1 + 4 + 4;
+
+const TAG_SETTINGS: u8 = 1;
+const TAG_BINDINGS: u8 = 2;
+const TAG_RECORDS: u8 = 3;
+const TAG_REPLAYS: u8 = 4;
+const TAG_SUSPEND: u8 = 5;
+const TAG_LIFETIME: u8 = 6;
+
+/// What `SaveFile::finish_run` did with a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct RunSaved {
+    /// Its place on its board (0 = a new best), when it made the board.
+    pub rank: Option<usize>,
+    /// Its replay's id, when the replay was kept.
+    pub replay: Option<u16>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaveFile {
@@ -81,24 +150,232 @@ impl SaveFile {
 
     /// Never fails: a damaged or unknown section falls back to its defaults (and an unknown one is kept).
     pub fn decode(bytes: &[u8]) -> SaveFile {
-        // Placeholder (lane L3): the sections of 7.11. Until then every file reads as a new one.
-        let _ = bytes;
-        SaveFile::new()
+        let mut f = SaveFile::new();
+        // (a version 0 is no file of ours; a newer version's sections are read for the tags this one knows)
+        if bytes.len() < MAGIC.len() + 1 || &bytes[..4] != MAGIC || bytes[4] == 0 {
+            return f;
+        }
+        let mut r = Reader::new(&bytes[5..]);
+        let mut bindings = None;
+        while let (Some(tag), Some(len)) = (r.u8(), r.u32()) {
+            // A length past the end means the rest of the file is lost; what was read stays.
+            let (Some(payload), Some(check)) = (r.take(len as usize), r.u32()) else { break };
+            if fnv1a(payload) != check {
+                continue;
+            }
+            match tag {
+                TAG_SETTINGS => f.settings = decode_settings(payload).unwrap_or_else(Settings::defaults),
+                TAG_BINDINGS => bindings = Bindings::decode(payload),
+                TAG_RECORDS => f.records = Records::decode(payload).unwrap_or_default(),
+                TAG_REPLAYS => f.replays = decode_replays(payload).unwrap_or_default(),
+                TAG_SUSPEND => f.suspended = decode_suspend(payload),
+                TAG_LIFETIME => f.lifetime = decode_lifetime(payload),
+                _ => {
+                    if !f.unknown.iter().any(|(t, _)| *t == tag) {
+                        f.unknown.push((tag, payload.to_vec()));
+                    }
+                }
+            }
+        }
+        f.settings.bindings = bindings.unwrap_or_else(Bindings::defaults);
+        // A record keeps a replay id only while the replay is there.
+        let gone: Vec<u16> = f.records.replay_ids().filter(|&id| f.replays.get(id).is_none()).collect();
+        for id in gone {
+            f.records.remove_replay(id);
+        }
+        f
     }
 
     /// At most MAX bytes: unpinned replays go first, oldest first, then pinned ones (their records stay).
     pub fn encode(&mut self) -> Vec<u8> {
-        // Placeholder (lane L3): the header alone, no sections yet.
-        let mut out = Vec::with_capacity(5);
+        loop {
+            let fixed = self.encode_without_replays();
+            let budget = Self::MAX.saturating_sub(fixed.len() + SECTION_OVERHEAD);
+            if fixed.len() + SECTION_OVERHEAD > Self::MAX {
+                // Never expected (records and settings are small): newer sections go, then the suspended run.
+                if self.unknown.pop().is_none() && self.suspended.take().is_none() {
+                    self.drop_replays(0);
+                    return fixed;
+                }
+                continue;
+            }
+            self.drop_replays(budget);
+            let mut out = fixed;
+            let mut payload = Vec::with_capacity(self.replays.bytes());
+            for (id, pinned, bytes) in &self.replays.entries {
+                put_u16(&mut payload, *id);
+                payload.push(*pinned as u8);
+                put_u32(&mut payload, bytes.len() as u32);
+                payload.extend_from_slice(bytes);
+            }
+            section(&mut out, TAG_REPLAYS, &payload);
+            return out;
+        }
+    }
+
+    /// Every section but REPLAYS.
+    fn encode_without_replays(&self) -> Vec<u8> {
+        let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.push(VERSION);
+        let mut p = Vec::new();
+        for d in setting_defs() {
+            p.push(d.id as u8);
+            put_varint(&mut p, self.settings.get(d.id) as u64);
+        }
+        section(&mut out, TAG_SETTINGS, &p);
+        p.clear();
+        self.settings.bindings.encode(&mut p);
+        section(&mut out, TAG_BINDINGS, &p);
+        p.clear();
+        self.records.encode(&mut p);
+        section(&mut out, TAG_RECORDS, &p);
+        if let Some(s) = &self.suspended {
+            p.clear();
+            put_u16(&mut p, ENGINE_VERSION);
+            p.extend_from_slice(s);
+            section(&mut out, TAG_SUSPEND, &p);
+        }
+        p.clear();
+        let l = &self.lifetime;
+        for v in l.games.iter().map(|&g| g as u64).chain([l.pieces, l.lines, l.play_ms]) {
+            put_varint(&mut p, v);
+        }
+        section(&mut out, TAG_LIFETIME, &p);
+        for (tag, payload) in &self.unknown {
+            section(&mut out, *tag, payload);
+        }
         out
     }
+
+    /// Drops replays until they fit `budget` bytes of entries: unpinned first, then pinned, oldest first in each.
+    fn drop_replays(&mut self, budget: usize) {
+        let mut total = self.replays.bytes();
+        for pinned in [false, true] {
+            while total > budget {
+                let Some(i) = self.replays.entries.iter().position(|e| e.1 == pinned) else { break };
+                let (id, _, bytes) = self.replays.entries.remove(i);
+                total -= entry_size(&bytes);
+                self.records.remove_replay(id);
+            }
+        }
+    }
+
+    /// Everything a finished run leaves (DESIGN.md 7.8, 7.9): the lifetime counts grow; a ranked run is offered to
+    /// its board; the replay is kept as the mode's last run (unless it is practice, broken by an undo or over
+    /// 32 KiB). Then the store keeps only what is still wanted: each mode's last run and every replay a record
+    /// holds, the boards' bests pinned. A run that has not finished leaves nothing.
+    pub fn finish_run(&mut self, session: &Session, date: u32) -> RunSaved {
+        let Some(outcome) = session.outcome() else { return RunSaved::default() };
+        let stats = session.stats();
+        let l = &mut self.lifetime;
+        l.games[outcome.mode as usize] = l.games[outcome.mode as usize].saturating_add(1);
+        l.pieces = l.pieces.saturating_add(stats.pieces as u64);
+        l.lines = l.lines.saturating_add(stats.lines as u64);
+        l.play_ms = l.play_ms.saturating_add(stats.time / MS);
+
+        let mut replay = None;
+        if session.replay_valid() {
+            let mut bytes = Vec::new();
+            session.replay().encode(&mut bytes);
+            if bytes.len() <= KEEP_MAX {
+                replay = Some(self.replays.put(bytes, false));
+            }
+        }
+        let rank = self.records.insert(outcome, stats, date, replay);
+        self.tidy_replays();
+        RunSaved { rank, replay: replay.filter(|&id| self.replays.get(id).is_some()) }
+    }
+
+    /// Keeps each mode's newest replay and every replay a record holds; pins the boards' bests.
+    fn tidy_replays(&mut self) {
+        let held: Vec<u16> = self.records.replay_ids().collect();
+        let newest: Vec<u16> = ModeId::ALL.iter().filter_map(|&m| self.replays.last_of(m)).collect();
+        let records = &self.records;
+        self.replays.entries.retain(|e| held.contains(&e.0) || newest.contains(&e.0));
+        for e in &mut self.replays.entries {
+            e.1 = records.is_best_replay(e.0);
+        }
+    }
+}
+
+/// Writes one section: tag, length, payload, check.
+fn section(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
+    out.push(tag);
+    put_u32(out, payload.len() as u32);
+    out.extend_from_slice(payload);
+    put_u32(out, fnv1a(payload));
+}
+
+fn decode_settings(payload: &[u8]) -> Option<Settings> {
+    let mut s = Settings::defaults();
+    let mut r = Reader::new(payload);
+    while !r.is_empty() {
+        let id = r.u8()?;
+        let v = r.varint()?;
+        if let Some(id) = SettingId::from_u8(id) {
+            s.set(id, v.min(u32::MAX as u64) as u32);
+        }
+    }
+    Some(s)
+}
+
+fn decode_replays(payload: &[u8]) -> Option<ReplayStore> {
+    let mut store = ReplayStore::default();
+    let mut r = Reader::new(payload);
+    while !r.is_empty() {
+        let id = r.u16()?;
+        let pinned = r.flag()?;
+        let len = r.u32()? as usize;
+        let bytes = r.take(len)?.to_vec();
+        if id == 0 || store.get(id).is_some() {
+            return None;
+        }
+        store.entries.push((id, pinned, bytes));
+        store.next_id = store.next_id.max(id);
+    }
+    Some(store)
+}
+
+/// A suspended run of another engine cannot be resumed, so it is not offered.
+fn decode_suspend(payload: &[u8]) -> Option<Vec<u8>> {
+    let mut r = Reader::new(payload);
+    if r.u16()? != ENGINE_VERSION {
+        return None;
+    }
+    Some(payload[2..].to_vec())
+}
+
+/// Reads as many counts as there are (an older file has fewer); a damaged one ends the reading.
+fn decode_lifetime(payload: &[u8]) -> Lifetime {
+    let mut l = Lifetime::default();
+    let mut r = Reader::new(payload);
+    for g in l.games.iter_mut() {
+        match r.varint32() {
+            Some(v) => *g = v,
+            None => return l,
+        }
+    }
+    let mut rest = [0u64; 3];
+    for v in rest.iter_mut() {
+        match r.varint() {
+            Some(x) => *v = x,
+            None => break,
+        }
+    }
+    [l.pieces, l.lines, l.play_ms] = rest;
+    l
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::records::BoardKey;
+    use crate::session::{End, Outcome};
+    use crate::settings::PlayAction;
+    use crate::stats::Stats;
+    use alloc::vec;
+    use game_core::SECOND;
 
     #[test]
     fn replay_ids_are_kept_apart() {
@@ -114,6 +391,189 @@ mod tests {
     #[test]
     fn a_file_never_fails_to_read() {
         assert_eq!(SaveFile::decode(b"nonsense"), SaveFile::new());
-        assert!(SaveFile::new().encode().starts_with(b"GSAV"));
+        assert_eq!(SaveFile::decode(b""), SaveFile::new());
+        assert_eq!(SaveFile::decode(b"GSAV\x00"), SaveFile::new());
+        assert!(SaveFile::new().encode().starts_with(b"GSAV\x01"));
+    }
+
+    /// A replay's bytes for `mode` (only the mode byte matters to the store).
+    fn fake_replay(mode: ModeId, len: usize) -> Vec<u8> {
+        let mut b = vec![0u8; len.max(3)];
+        b[MODE_AT] = mode as u8;
+        b
+    }
+
+    fn outcome(mode: ModeId, secs: u64) -> Outcome {
+        Outcome {
+            mode,
+            variant: 1,
+            end: End::Goal,
+            time: secs * SECOND,
+            score: 0,
+            lines: 40,
+            grade: None,
+            standard: true,
+            ranked: true,
+        }
+    }
+
+    fn full() -> SaveFile {
+        let mut f = SaveFile::new();
+        f.settings.set(SettingId::Das, 99);
+        f.settings.set(SettingId::Skin, 2);
+        f.settings.bindings.bind(PlayAction::Hold, 1, 57);
+        let r = f.replays.put(fake_replay(ModeId::Carrera, 40), true);
+        f.replays.put(fake_replay(ModeId::Vela, 10), false);
+        f.records.insert(&outcome(ModeId::Carrera, 50), &Stats::default(), 1_700_000_000, Some(r));
+        f.suspended = Some(vec![9, 8, 7]);
+        f.lifetime = Lifetime { games: [1, 2, 3, 4, 5, 6, 7, 8], pieces: 1234, lines: 567, play_ms: 89_000 };
+        f
+    }
+
+    #[test]
+    fn a_file_round_trips() {
+        let mut f = full();
+        let bytes = f.encode();
+        assert_eq!(SaveFile::decode(&bytes), f);
+        // And again, byte for byte.
+        let mut g = SaveFile::decode(&bytes);
+        assert_eq!(g.encode(), bytes);
+    }
+
+    /// The (tag, payload start, payload length) of every section.
+    fn sections(bytes: &[u8]) -> Vec<(u8, usize, usize)> {
+        let mut out = Vec::new();
+        let mut at = 5;
+        while at < bytes.len() {
+            let len = u32::from_le_bytes(bytes[at + 1..at + 5].try_into().unwrap()) as usize;
+            out.push((bytes[at], at + 5, len));
+            at += 5 + len + 4;
+        }
+        out
+    }
+
+    #[test]
+    fn a_damaged_section_takes_its_defaults_alone() {
+        let mut f = full();
+        let bytes = f.encode();
+        for (tag, start, len) in sections(&bytes) {
+            if len == 0 {
+                continue;
+            }
+            let mut broken = bytes.clone();
+            broken[start] ^= 0x55;
+            let g = SaveFile::decode(&broken);
+            let mut want = f.clone();
+            match tag {
+                TAG_SETTINGS => {
+                    let b = want.settings.bindings.clone();
+                    want.settings = Settings::defaults();
+                    want.settings.bindings = b;
+                }
+                TAG_BINDINGS => want.settings.bindings = Bindings::defaults(),
+                TAG_RECORDS => want.records = Records::default(),
+                TAG_REPLAYS => {
+                    want.replays = ReplayStore::default();
+                    for (id, _) in f.replays.ids() {
+                        want.records.remove_replay(id);
+                    }
+                }
+                TAG_SUSPEND => want.suspended = None,
+                TAG_LIFETIME => want.lifetime = Lifetime::default(),
+                _ => unreachable!(),
+            }
+            assert_eq!(g, want, "tag {tag}");
+        }
+    }
+
+    #[test]
+    fn a_cut_file_keeps_the_sections_before_the_cut() {
+        let mut f = full();
+        let bytes = f.encode();
+        let secs = sections(&bytes);
+        let (_, start, _) = secs[2];
+        let g = SaveFile::decode(&bytes[..start + 1]);
+        assert_eq!(g.settings, f.settings);
+        assert_eq!(g.records, Records::default());
+    }
+
+    #[test]
+    fn an_unknown_section_is_kept_and_written_back() {
+        let mut f = full();
+        let mut bytes = f.encode();
+        section(&mut bytes, 77, b"from the future");
+        let mut g = SaveFile::decode(&bytes);
+        assert_eq!(g.unknown, vec![(77u8, b"from the future".to_vec())]);
+        let again = g.encode();
+        assert!(sections(&again)
+            .iter()
+            .any(|&(tag, start, len)| tag == 77 && &again[start..start + len] == b"from the future"));
+        // A newer version number still reads the tags this one knows.
+        let mut newer = bytes.clone();
+        newer[4] = 2;
+        assert_eq!(SaveFile::decode(&newer).settings, f.settings);
+    }
+
+    #[test]
+    fn a_suspended_run_of_another_engine_is_dropped() {
+        let mut f = SaveFile::new();
+        f.suspended = Some(vec![1, 2, 3]);
+        let mut bytes = f.encode();
+        let (_, start, _) = sections(&bytes).into_iter().find(|s| s.0 == TAG_SUSPEND).unwrap();
+        bytes[start] ^= 0xff;
+        // (fix the check, so only the engine differs)
+        let (_, start, len) = sections(&bytes).into_iter().find(|s| s.0 == TAG_SUSPEND).unwrap();
+        let check = fnv1a(&bytes[start..start + len]).to_le_bytes();
+        bytes[start + len..start + len + 4].copy_from_slice(&check);
+        assert_eq!(SaveFile::decode(&bytes).suspended, None);
+    }
+
+    #[test]
+    fn the_cap_drops_unpinned_replays_oldest_first_then_pinned() {
+        let mut f = SaveFile::new();
+        let big = 70 * 1024;
+        let pinned_old = f.replays.put(fake_replay(ModeId::Carrera, big), true);
+        let loose_old = f.replays.put(fake_replay(ModeId::Vela, big), false);
+        let pinned_new = f.replays.put(fake_replay(ModeId::Cripta, big), true);
+        let loose_new = f.replays.put(fake_replay(ModeId::Vigilia, big), false);
+        f.records.insert(&outcome(ModeId::Carrera, 50), &Stats::default(), 1, Some(pinned_old));
+        let bytes = f.encode();
+        assert!(bytes.len() <= SaveFile::MAX);
+        // Four of 70 KiB do not fit in 256 KiB with the rest; the oldest unpinned went.
+        let kept: Vec<u16> = f.replays.ids().map(|(id, _)| id).collect();
+        assert_eq!(kept, [pinned_old, pinned_new, loose_new]);
+
+        f.replays.put(fake_replay(ModeId::Tierra, 200 * 1024), false);
+        f.replays.put(fake_replay(ModeId::Catrina, 200 * 1024), true);
+        let bytes = f.encode();
+        assert!(bytes.len() <= SaveFile::MAX);
+        let kept: Vec<u16> = f.replays.ids().map(|(id, _)| id).collect();
+        assert!(!kept.contains(&loose_new) && !kept.contains(&loose_old));
+        // The record stays, without its replay once that went.
+        let key = BoardKey { mode: ModeId::Carrera, variant: 1, standard: true };
+        let best = f.records.best(key).unwrap();
+        assert_eq!(best.replay.is_some(), kept.contains(&pinned_old));
+        assert_eq!(SaveFile::decode(&bytes), f);
+    }
+
+    #[test]
+    fn the_cap_holds_for_anything() {
+        let mut f = SaveFile::new();
+        f.suspended = Some(vec![0; 300 * 1024]);
+        f.replays.put(fake_replay(ModeId::Tierra, 100), true);
+        let bytes = f.encode();
+        assert!(bytes.len() <= SaveFile::MAX);
+        assert_eq!(f.suspended, None);
+    }
+
+    #[test]
+    fn lifetime_reads_what_an_older_file_had() {
+        let mut p = Vec::new();
+        for v in [3u64, 4] {
+            put_varint(&mut p, v);
+        }
+        let l = decode_lifetime(&p);
+        assert_eq!(l.games[..3], [3, 4, 0]);
+        assert_eq!(l.pieces, 0);
     }
 }
