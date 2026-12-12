@@ -1,0 +1,17 @@
+[package]
+name = "game-app"
+description = "The Grimoire app: ABI bindings, screens, renderer, keys and strings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "game_app"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+game-core = { path = "../core" }
+game-handling = { path = "../handling" }
+game-play = { path = "../play" }

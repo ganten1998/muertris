@@ -1,0 +1,22 @@
+name: Muertris
+id: muertris
+version: 0.1.0
+type: app
+author: ganten1998
+description: A falling-block puzzle game for e-ink, with a Día de Muertos look.
+license: GPL-3.0-or-later
+min_grimoire_version: 2.3.0
+platforms: [all]
+repository: https://github.com/ganten1998/muertris
+artifact:
+  path: app.wasm
+  sha256: <computed>
+  size: <computed>
+capabilities: [storage:app-local]
+spec:
+  runtime: wasm
+  entry: _start
+  icon: icon.ico
+  icon_sha256: <computed>
+  icon_size: <computed>
+  status_bar: false
