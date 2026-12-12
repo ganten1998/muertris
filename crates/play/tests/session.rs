@@ -201,3 +201,39 @@ fn clear_notices_name_notable_clears() {
     }
     assert!(seen > 0, "a 100-line race earns some words");
 }
+
+/// Two inputs on one action held at a pause: `release_all` lets both go (two releases in the replay), so the
+/// action is not held after it, and the replay plays the run back.
+#[test]
+fn release_all_lets_go_of_every_input_that_holds_an_action() {
+    let mut s = Session::new(start(ModeId::Carrera, 0, 5, &[]));
+    s.advance(SECOND);
+    s.press(SECOND + 10 * MS, Action::SoftDrop);
+    s.press(SECOND + 20 * MS, Action::SoftDrop);
+    s.press(SECOND + 30 * MS, Action::Left);
+    s.release_all(SECOND + 100 * MS);
+    assert!(s.held().is_empty());
+    let releases = s.replay().events.iter().filter(|e| !e.down && e.action == Action::SoftDrop).count();
+    assert_eq!(releases, 2);
+    // (a later real release of either key is nothing)
+    let n = s.replay().events.len();
+    s.release(SECOND + 200 * MS, Action::SoftDrop);
+    assert_eq!(s.replay().events.len(), n);
+    s.quit(2 * SECOND);
+    assert!(s.replay().verify());
+}
+
+/// Two keys on one turn, rolled (the second down before the first comes up): two turns.
+#[test]
+fn two_keys_rolled_on_one_turn_turn_twice() {
+    let mut s = Session::new(start(ModeId::Taller, 0, 3, &[(SettingId::TallerGravity, 0)]));
+    s.advance(SECOND);
+    let before = s.game().active().unwrap();
+    s.press(SECOND + 100 * MS, Action::RotateCw);
+    s.press(SECOND + 130 * MS, Action::RotateCw);
+    s.release(SECOND + 160 * MS, Action::RotateCw);
+    s.release(SECOND + 170 * MS, Action::RotateCw);
+    let after = s.game().active().unwrap();
+    assert_eq!(after.rot as u8, (before.rot as u8 + 2) % 4);
+    assert!(s.held().is_empty());
+}

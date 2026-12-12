@@ -59,17 +59,6 @@ impl End {
             _ => None,
         }
     }
-
-    /// The end in words ("Time up", "Fin").
-    pub const fn label(self) -> crate::i18n::TextId {
-        use crate::i18n::TextId;
-        match self {
-            End::Goal => TextId::END_GOAL,
-            End::TimeUp => TextId::END_TIME_UP,
-            End::ToppedOut => TextId::END_TOPPED_OUT,
-            End::Quit => TextId::END_QUIT,
-        }
-    }
 }
 
 /// A grade of the expert trial: 1..=18, and 19 for the Catrina title.
@@ -339,9 +328,11 @@ impl Session {
         }
     }
 
+    /// Everything let go at `t`: each held action released once for every input that holds it (two keys on one
+    /// action are two releases, as the replay logs them), so nothing stays held whatever the caller saw.
     pub fn release_all(&mut self, t: Micros) {
         for a in Action::ALL {
-            if self.handler.held().contains(a) {
+            while self.outcome.is_none() && self.handler.held().contains(a) {
                 self.release(t, a);
             }
         }
@@ -651,6 +642,11 @@ impl Session {
 
     pub fn stats(&self) -> &Stats {
         &self.stats
+    }
+
+    /// The actions held now, as handling counts them.
+    pub fn held(&self) -> game_handling::HeldSet {
+        self.handler.held()
     }
 
     pub fn outcome(&self) -> Option<&Outcome> {

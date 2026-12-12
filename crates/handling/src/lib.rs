@@ -6,8 +6,9 @@
 //!
 //! The rules, in short (DESIGN.md 6.2):
 //!
-//! - HardDrop, the three turns and Hold go out once, on their press. SoftDrop is `SoftOn` on its press and
-//!   `SoftOff` on its release.
+//! - HardDrop, the three turns and Hold go out on every input's press, a second key's press while the first is
+//!   still down included (two keys rolled for two turns turn twice). SoftDrop is `SoftOn` on its press and
+//!   `SoftOff` on its release; a direction and soft drop held by two inputs count once.
 //! - A direction's press shifts at once and starts its DAS; at the charge moment it goes to the wall (ARR 0) or
 //!   shifts and then repeats every ARR.
 //! - The newest held direction wins. Letting it go hands auto shift to the other one, if still held, whose DAS
@@ -198,7 +199,8 @@ enum Auto {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handler {
     cfg: HandlingConfig,
-    /// How many inputs hold each action (two keys bound to one action count once).
+    /// How many inputs hold each action: a direction or soft drop held by two keys is held once, until the last
+    /// lets go.
     holders: [u8; Action::COUNT],
     held: HeldSet,
     /// The direction auto shift follows: the newest held.
@@ -245,14 +247,16 @@ impl Handler {
         self.cfg = cfg.clamped();
     }
 
-    /// An input began holding `a` at `t`. Several inputs holding one action count once.
+    /// An input began holding `a` at `t`. A direction or soft drop already held by another input changes
+    /// nothing; a one-shot (a turn, hard drop, hold) acts on every input's press.
     pub fn press(&mut self, t: Micros, a: Action, out: &mut dyn Outputs) {
         // (repeats due at this moment go before the press: the caller's order at one moment)
         self.advance(t, out);
         let t = self.now;
         let k = a.index();
         self.holders[k] = self.holders[k].saturating_add(1);
-        if self.holders[k] > 1 {
+        let held_state = matches!(a, Action::Left | Action::Right | Action::SoftDrop);
+        if self.holders[k] > 1 && held_state {
             return;
         }
         self.held.0 |= 1 << k;
@@ -398,7 +402,8 @@ impl Handler {
         self.direction.is_some() && self.charged
     }
 
-    /// Presses counted so far (0 to 1 transitions of any action), for keys per piece.
+    /// Presses counted so far (a direction's or soft drop's 0 to 1 transitions, every press of a one-shot), for
+    /// keys per piece.
     pub fn presses(&self) -> u32 {
         self.presses
     }

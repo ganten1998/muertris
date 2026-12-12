@@ -497,19 +497,56 @@ fn a_second_input_does_not_restart_das() {
 }
 
 #[test]
-fn a_one_shot_from_two_inputs_goes_out_once() {
+fn a_one_shot_acts_on_every_input_s_press() {
+    // (two keys bound to one turn, rolled: the second goes down before the first comes up, and turns again)
     let got = timeline(
         HandlingConfig::default(),
         &[
-            (0, press(A::Hold)),
-            (5, press(A::Hold)),
-            (9, release(A::Hold)),
-            (12, release(A::Hold)),
-            (15, press(A::Hold)),
+            (0, press(A::RotateCw)),
+            (5, press(A::RotateCw)),
+            (9, release(A::RotateCw)),
+            (12, release(A::RotateCw)),
+            (15, press(A::RotateCw)),
+            (20, press(A::Hold)),
+            (21, press(A::Hold)),
+            (22, press(A::HardDrop)),
+            (23, press(A::HardDrop)),
         ],
         100,
     );
-    assert_eq!(got, [(0, Hold), (15, Hold)]);
+    assert_eq!(
+        got,
+        [(0, RotateCw), (5, RotateCw), (15, RotateCw), (20, Hold), (21, Hold), (22, HardDrop), (23, HardDrop)]
+    );
+    // (still held while either input holds it: the initial rotation reads that)
+    let mut h = Handler::new(HandlingConfig::default());
+    let mut log = Log::default();
+    h.press(0, A::RotateCw, &mut log);
+    h.press(MS, A::RotateCw, &mut log);
+    h.release(2 * MS, A::RotateCw, &mut log);
+    assert!(h.held().contains(A::RotateCw));
+    h.release(3 * MS, A::RotateCw, &mut log);
+    assert!(!h.held().contains(A::RotateCw));
+    assert_eq!(h.presses(), 2);
+}
+
+#[test]
+fn a_direction_or_soft_drop_from_two_inputs_counts_once() {
+    let got = timeline(
+        HandlingConfig::default(),
+        &[
+            (0, press(A::SoftDrop)),
+            (5, press(A::SoftDrop)),
+            (9, release(A::SoftDrop)),
+            (12, release(A::SoftDrop)),
+            (20, press(A::Left)),
+            (30, press(A::Left)),
+            (40, release(A::Left)),
+        ],
+        300,
+    );
+    // (the second Left neither shifts nor restarts DAS; the first's release leaves it held, so it charges)
+    assert_eq!(got, [(0, SoftOn(SoftSpeed::Factor(20))), (12, SoftOff), (20, Shift(L)), (153, ShiftToWall(L))]);
 }
 
 #[test]
