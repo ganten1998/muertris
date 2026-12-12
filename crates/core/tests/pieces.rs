@@ -71,7 +71,7 @@ fn a_hold_resets_the_new_piece() {
     assert_eq!(g.next_deadline(), Some(ms(130)));
     cmd(&mut g, ms(40), Command::HardDrop, &mut log);
     let r = log.locks()[0];
-    assert_eq!((r.piece, r.soft_rows, r.hard_rows), (Piece::I, 0, 21));
+    assert_eq!((r.piece, r.soft_rows, r.hard_rows), (Piece::I, 0, 20));
 }
 
 // ---- initial rotation and initial hold

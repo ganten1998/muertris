@@ -137,7 +137,7 @@ fn a_soft_drop_held_through_the_entry_delay_works_on_the_next_piece() {
         log.take(),
         vec![
             Event::Spawned { piece: Piece::I, from_hold: false, initial_turn: None },
-            Event::Fell { rows: 19, soft: true },
+            Event::Fell { rows: 18, soft: true },
             Event::Landed
         ]
     );
@@ -311,7 +311,8 @@ fn landing_again_with_no_resets_left_locks_at_once() {
         let mut g = game(Rules::default(), timing, &[Piece::I], b.clone(), &mut log);
         g.advance(ms(200), &mut log);
         assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, -1)));
-        assert_eq!(g.lock_due(), Some(ms(700)));
+        // (the I enters in row 20 and lands after 19 rows)
+        assert_eq!(g.lock_due(), Some(ms(690)));
         log.take();
         assert!(cmd(&mut g, ms(300), Command::Rotate(Turn::Cw), &mut log));
         assert_eq!(log.take(), vec![Event::Rotated { turn: Turn::Cw, kick: 4 }]);

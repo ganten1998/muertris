@@ -82,11 +82,13 @@ impl Piece {
         c
     }
 
-    /// Where the box's bottom-left cell enters on the board, for a field `visible_rows` high.
+    /// Where the box's bottom-left cell enters on the board, for a field `visible_rows` high. The boxes' tops meet
+    /// the top visible row, so the I lies in the row of the T's flat side (the lower of the two entry rows).
     pub const fn spawn(self, visible_rows: u8) -> (i8, i8) {
         let v = visible_rows as i8;
         match self {
             Piece::O => (4, v - 2),
+            Piece::I => (3, v - 4),
             _ => (3, v - 3),
         }
     }
@@ -185,11 +187,13 @@ mod tests {
 
     #[test]
     fn spawn_places_with_22_rows() {
-        assert_eq!(Piece::I.spawn(22), (3, 19));
+        assert_eq!(Piece::I.spawn(22), (3, 18));
         assert_eq!(Piece::O.spawn(22), (4, 20));
-        // (the I's cells sit in row 21, the top visible row)
-        let a = Active { piece: Piece::I, rot: Rot::Spawn, x: 3, y: 19 };
-        assert!(a.cells().iter().all(|&(_, y)| y == 21));
+        // (the I's cells sit in row 20, the row of the T's flat side, one under the top visible row)
+        let a = Active { piece: Piece::I, rot: Rot::Spawn, x: 3, y: 18 };
+        assert!(a.cells().iter().all(|&(_, y)| y == 20));
+        let t = Active { piece: Piece::T, rot: Rot::Spawn, x: 3, y: 19 };
+        assert_eq!(t.cells().iter().map(|c| c.1).min(), Some(20));
     }
 
     #[test]

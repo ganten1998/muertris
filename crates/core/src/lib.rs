@@ -2,9 +2,6 @@
 //!
 //! Pure and integer-only, on a clock the caller passes: nothing here reads a time or a chance of its own, so the
 //! same seed, settings and inputs at the same times give the same game on every target (docs/DESIGN.md, 5).
-//!
-//! Skeleton: every public type and signature of DESIGN.md 5.1 is here; the bodies that are still placeholders
-//! say so, and lane L1 fills them in.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -30,5 +27,6 @@ pub use rng::Rng;
 pub type Micros = u64;
 pub const MS: Micros = 1_000;
 pub const SECOND: Micros = 1_000_000;
-/// Bumped whenever a change would make an old replay play differently.
-pub const ENGINE_VERSION: u16 = 1;
+/// Bumped whenever a change would make an old replay play differently. 2: the I enters in the T's flat row,
+/// garbage at the moment a piece enters goes in under it, and a one-shot action acts on every key's press.
+pub const ENGINE_VERSION: u16 = 2;

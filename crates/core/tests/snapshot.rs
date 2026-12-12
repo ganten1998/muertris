@@ -35,7 +35,7 @@ fn sample_games() -> Vec<Game> {
     out
 }
 
-/// Byte offsets in the version 1 layout, for the refusals below. (The layout is versioned: a change to it
+/// Byte offsets in the version 2 layout, for the refusals below. (The layout is versioned: a change to it
 /// changes SNAPSHOT_VERSION and these together.)
 const VISIBLE_ROWS: usize = 1;
 const KICKS: usize = 2;
@@ -51,10 +51,11 @@ const HELD_TURN: usize = 328;
 const SOFT: usize = 330;
 const CLEARING: usize = 332;
 const LAST_TURN: usize = 379;
-const PENDING_LEN: usize = 383;
-const PENDING: usize = 385;
-const COMBO: usize = 433;
-const LEN: usize = 446;
+const ENTERED: usize = 383;
+const PENDING_LEN: usize = 400;
+const PENDING: usize = 402;
+const COMBO: usize = 450;
+const LEN: usize = 463;
 
 #[test]
 fn a_snapshot_restores_the_same_game_in_every_phase() {
@@ -113,7 +114,8 @@ fn damaged_snapshots_are_refused() {
         assert!(Game::decode(&b).is_none(), "{what} was accepted");
     };
     refused("nothing", &|b| b.clear());
-    refused("another version", &|b| b[0] = 2);
+    refused("the version before", &|b| b[0] = 1);
+    refused("another version", &|b| b[0] = 3);
     refused("a trailing byte", &|b| b.push(0));
     for n in 0..LEN {
         assert!(Game::decode(&good[..n]).is_none(), "cut at {n}");
@@ -135,8 +137,13 @@ fn damaged_snapshots_are_refused() {
     let mut b = good.clone();
     b[BOARD..BOARD + 200].fill(0x88);
     b[ACTIVE..ACTIVE + 5].fill(0);
+    b[ENTERED..ENTERED + 17].fill(0);
     b[PHASE] = 2;
     assert!(Game::decode(&b).is_some());
+    refused("an entry with no piece in play", &|b| {
+        b[ACTIVE..ACTIVE + 5].fill(0);
+        b[PHASE] = 2;
+    });
     refused("falling with no piece", &|b| b[ACTIVE..ACTIVE + 5].fill(0));
     refused("an eighth piece held", &|b| b[HOLD] = 8);
     refused("a fourth turn held", &|b| b[HELD_TURN] = 4);
@@ -147,6 +154,17 @@ fn damaged_snapshots_are_refused() {
     refused("41 rows waiting", &|b| b[PENDING_LEN] = 41);
     refused("a hole past the rows waiting", &|b| b[PENDING + 39] = 3);
     refused("a combo flag 2", &|b| b[COMBO] = 2);
+    refused("an entry flag 2", &|b| b[ENTERED] = 2);
+    refused("an entry with no flag", &|b| b[ENTERED] = 0);
+    refused("an entry of an eighth piece", &|b| b[ENTERED + 9] = 7);
+    refused("an entry that settled as another piece", &|b| b[ENTERED + 13] = (b[ENTERED + 9] + 1) % 7);
+    // (a piece in play always has its entry, and it is that piece)
+    assert_eq!(good[ENTERED], 1);
+    assert_eq!(good[ENTERED + 9], good[ACTIVE + 1]);
+    refused("an entry of another piece", &|b| {
+        let p = (b[ENTERED + 9] + 1) % 7;
+        (b[ENTERED + 9], b[ENTERED + 13]) = (p, p);
+    });
     // (and a piece in play outside the phases that have one)
     let entry = games.iter().find(|g| g.phase() == Phase::Entry).unwrap();
     let mut b = bytes(entry);

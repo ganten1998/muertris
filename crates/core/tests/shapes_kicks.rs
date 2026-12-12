@@ -77,9 +77,16 @@ fn every_piece_enters_in_the_top_two_visible_rows() {
             assert!(cols.iter().all(|&x| (3..=6).contains(&x)), "{p:?}: {cols:?}");
             assert!(Board::new().fits(&a));
         }
-        // (the I lies in the top visible row)
+        // (the boxes' tops meet the top visible row: the I lies in the row of the T's flat side, one under the top)
         let (x, y) = Piece::I.spawn(v);
-        assert!(at(Piece::I, Rot::Spawn, x, y).cells().iter().all(|c| c.1 == v as i8 - 1));
+        assert!(at(Piece::I, Rot::Spawn, x, y).cells().iter().all(|c| c.1 == v as i8 - 2));
+        let (tx, ty) = Piece::T.spawn(v);
+        let t_flat = at(Piece::T, Rot::Spawn, tx, ty).cells().iter().map(|c| c.1).min();
+        assert_eq!(t_flat, Some(v as i8 - 2));
+        for p in Piece::ALL {
+            let n = p.box_size();
+            assert_eq!(p.spawn(v).1 + n, v as i8, "{p:?}: the box's top is the top visible row");
+        }
     }
     assert_eq!(Piece::T.spawn(VISIBLE_DEFAULT), (3, 19));
     assert_eq!(Piece::O.spawn(VISIBLE_DEFAULT), (4, 20));
@@ -156,14 +163,14 @@ fn an_i_against_the_left_wall_kicks_one_column_right() {
     let mut log = Log::default();
     let mut g = game(Rules::default(), still(), &[Piece::I], Board::new(), &mut log);
     assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Ccw), &mut log));
-    assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, 3, 19)));
+    assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, 3, 18)));
     assert!(cmd(&mut g, ms(20), Command::ShiftToWall(Dir::Left), &mut log));
-    assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, -1, 19)));
+    assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, -1, 18)));
     log.take();
     // (lying flat in place would cross the wall; the first kick, one column right, fits)
     assert!(cmd(&mut g, ms(30), Command::Rotate(Turn::Cw), &mut log));
     assert_eq!(log.take(), vec![Event::Rotated { turn: Turn::Cw, kick: 1 }]);
-    assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 0, 19)));
+    assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 0, 18)));
 }
 
 #[test]

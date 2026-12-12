@@ -218,7 +218,7 @@ impl Sink for () {
 }
 
 /// The version byte of `encode`'s snapshot.
-const SNAPSHOT_VERSION: u8 = 1;
+const SNAPSHOT_VERSION: u8 = 2;
 
 /// How the piece in play falls right now: the gravity, as soft drop changes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +237,16 @@ struct LastTurn {
     half: bool,
     /// The index of the kick that fitted (0: none was needed).
     kick: u8,
+}
+
+/// The piece in play as it entered: the moment, its entry place, and where it was once settled (the fastest fall
+/// takes it to the floor as it enters). Garbage that comes at that same moment, while the piece is still where it
+/// settled, goes in under it and the piece enters again over the new rows (DESIGN.md 5.2, Garbage).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Entered {
+    at: Micros,
+    place: Active,
+    settled: Active,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +281,7 @@ pub struct Game {
     touched: bool,
     last_turn: Option<LastTurn>,
     soft_rows: u8,
+    entered: Option<Entered>,
     /// Garbage rows added while rows wait to collapse, in the order they will be pushed in.
     pending: [u8; ROWS],
     pending_len: u8,
@@ -320,6 +331,7 @@ impl Game {
             touched: false,
             last_turn: None,
             soft_rows: 0,
+            entered: None,
             pending: [0; ROWS],
             pending_len: 0,
             pending_over: false,
@@ -421,6 +433,12 @@ impl Game {
             }
             Phase::Ready | Phase::Falling | Phase::Entry => {}
         }
+        // A piece that entered at this very moment and is still where it settled does not ride up: the rows came
+        // with its entry (the dig race's top-up after the clear that let it in), so it enters again over them.
+        let fresh = self.entered.filter(|e| e.at == t && self.active == Some(e.settled));
+        if fresh.is_some() {
+            self.active = None;
+        }
         // (the last hole is pushed in first, so that holes[0] ends up lowest)
         let mut rows = 0u8;
         let mut ok = true;
@@ -435,6 +453,8 @@ impl Game {
         sink.event(&Event::Garbage { rows });
         if !ok {
             self.top_out(TopOut::PushedOut, sink);
+        } else if let Some(e) = fresh {
+            self.enter_again(t, e, sink);
         } else if self.lock_due.is_some() && !self.grounded() {
             // A piece resting on the floor now rests on the new row, which holds it up unless its hole is under
             // every cell the piece stood on: then it has left the ground and falls again from this moment, and
@@ -460,6 +480,7 @@ impl Game {
         self.pending_len = 0;
         self.pending_over = false;
         self.active = None;
+        self.entered = None;
         self.clear_timers();
         self.bump();
         sink.event(&Event::BoardRestarted);
@@ -889,6 +910,7 @@ impl Game {
 
     /// `piece` enters at its spawn place at `t`, turned by `turn` if that fits without kicks.
     fn enter(&mut self, t: Micros, piece: Piece, from_hold: bool, turn: Option<Turn>, sink: &mut dyn Sink) {
+        self.entered = None;
         let (x, y) = piece.spawn(self.rules.visible_rows);
         let plain = Active { piece, rot: Rot::Spawn, x, y };
         let turned = turn
@@ -916,6 +938,28 @@ impl Game {
         self.spawns = self.spawns.wrapping_add(1);
         sink.event(&Event::Spawned { piece, from_hold, initial_turn });
         self.piece_moved(t, false, sink);
+        self.entered = self.active.map(|settled| Entered { at: t, place: a, settled });
+    }
+
+    /// Garbage came at the moment the piece in play entered, before anything moved it: the piece enters again at
+    /// its entry place over the new rows, as if the rows had come first (no second `Spawned`; a block out when
+    /// the place is taken now).
+    fn enter_again(&mut self, t: Micros, e: Entered, sink: &mut dyn Sink) {
+        self.clear_timers();
+        self.resets = 0;
+        self.touched = false;
+        self.lowest = e.place.y;
+        self.last_turn = None;
+        self.soft_rows = 0;
+        self.entered = None;
+        self.bump();
+        if !self.board.fits(&e.place) {
+            self.top_out(TopOut::BlockOut, sink);
+            return;
+        }
+        self.active = Some(e.place);
+        self.piece_moved(t, false, sink);
+        self.entered = self.active.map(|settled| Entered { settled, ..e });
     }
 
     /// The piece in play locks at `t` where it is.
@@ -924,6 +968,7 @@ impl Game {
             self.lock_due = None;
             return;
         };
+        self.entered = None;
         let spin = self.spin_of(&a);
         for (x, y) in a.cells() {
             if x >= 0 && y >= 0 {
@@ -1057,6 +1102,7 @@ impl Game {
     fn top_out(&mut self, why: TopOut, sink: &mut dyn Sink) {
         self.phase = Phase::Over(why);
         self.active = None;
+        self.entered = None;
         self.clear_timers();
         self.bump();
         sink.event(&Event::ToppedOut(why));
@@ -1196,6 +1242,20 @@ impl Game {
             None => w.bytes(&[0, 0, 0]),
         }
         w.u8(self.soft_rows);
+        match self.entered {
+            Some(e) => {
+                w.u8(1);
+                w.u64(e.at);
+                for a in [e.place, e.settled] {
+                    w.bytes(&[a.piece as u8, a.rot as u8, a.x as u8, a.y as u8]);
+                }
+            }
+            None => {
+                w.u8(0);
+                w.u64(0);
+                w.bytes(&[0; 8]);
+            }
+        }
         w.u8(self.pending_len);
         w.u8(self.pending_over as u8);
         w.bytes(&self.pending);
@@ -1283,14 +1343,7 @@ impl Game {
 
         let active = match *r.take::<5>()? {
             [0, 0, 0, 0, 0] => None,
-            [1, p, rot, x, y] => {
-                let (x, y) = (x as i8, y as i8);
-                // (a piece never strays further than its box and the kicks take it outside the board)
-                if !(-4..=COLS as i8 + 4).contains(&x) || !(-4..=ROWS as i8 + 4).contains(&y) {
-                    return None;
-                }
-                Some(Active { piece: Piece::from_index(p)?, rot: Rot::from_index(rot)?, x, y })
-            }
+            [1, p, rot, x, y] => Some(placed(p, rot, x, y)?),
             _ => return None,
         };
         // (a piece is in play only while falling, or kept by stop, and it always fits the stack)
@@ -1336,6 +1389,19 @@ impl Game {
             _ => return None,
         };
         let soft_rows = r.u8()?;
+        let entered = match (r.u8()?, r.u64()?, *r.take::<8>()?) {
+            (0, 0, [0, 0, 0, 0, 0, 0, 0, 0]) => None,
+            (1, at, [p, rot, x, y, sp, srot, sx, sy]) if p == sp => {
+                let place = placed(p, rot, x, y)?;
+                let settled = placed(sp, srot, sx, sy)?;
+                // (only a piece in play has an entry, and it is that piece)
+                if active.is_none_or(|a| a.piece != place.piece) {
+                    return None;
+                }
+                Some(Entered { at, place, settled })
+            }
+            _ => return None,
+        };
         let pending_len = r.u8()?;
         if pending_len as usize > ROWS {
             return None;
@@ -1382,6 +1448,7 @@ impl Game {
             touched,
             last_turn,
             soft_rows,
+            entered,
             pending,
             pending_len,
             pending_over,
@@ -1400,6 +1467,16 @@ impl Game {
         let n = self.encode(&mut buf);
         buf[..n].iter().fold(0x811c_9dc5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193))
     }
+}
+
+/// A piece's place as a snapshot writes it, if it is one: a piece never strays further than its box and the kicks
+/// take it outside the board.
+fn placed(p: u8, rot: u8, x: u8, y: u8) -> Option<Active> {
+    let (x, y) = (x as i8, y as i8);
+    if !(-4..=COLS as i8 + 4).contains(&x) || !(-4..=ROWS as i8 + 4).contains(&y) {
+        return None;
+    }
+    Some(Active { piece: Piece::from_index(p)?, rot: Rot::from_index(rot)?, x, y })
 }
 
 /// Writes little-endian values into a snapshot, keeping count past the end so `encode` never panics.

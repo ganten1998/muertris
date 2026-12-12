@@ -290,6 +290,69 @@ fn garbage_comes_in_from_the_bottom_and_the_piece_rides_up() {
     assert_eq!(g.board().garbage_rows(), 2);
 }
 
+/// The dig race with no entry or clear delay: a lock clears rubble, the next piece enters at that moment, and the
+/// mode's top-up comes in at the same moment. The new piece stays at its entry place, over the new rows.
+#[test]
+fn garbage_at_the_moment_a_piece_enters_goes_in_under_it() {
+    let b = board(&["#########.", "#########."]);
+    let mut log = Log::default();
+    let mut g = game(Rules::default(), still(), &[Piece::I, Piece::T], b, &mut log);
+    assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Cw), &mut log));
+    assert!(cmd(&mut g, ms(10), Command::ShiftToWall(Dir::Right), &mut log));
+    assert!(cmd(&mut g, ms(10), Command::HardDrop, &mut log));
+    assert_eq!((log.locks()[0].lines, log.locks()[0].garbage_cleared), (2, 2));
+    let spawn = Piece::T.spawn(22);
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, spawn.0, spawn.1)));
+    log.take();
+    g.add_garbage(ms(10), &[3, 5], &mut log);
+    // (no second Spawned: the piece is the same piece, entered over the rows that came with it)
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 2 }]);
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, spawn.0, spawn.1)));
+    assert_eq!(show(g.board(), 4), vec![".........I", ".........I", "#####.####", "###.######"]);
+    // (it falls from its entry place as a piece just entered does)
+    assert_eq!(g.next_deadline(), None);
+    // A moment later the rows lift it as they lift any piece in play.
+    g.add_garbage(ms(20), &[1], &mut log);
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, spawn.0, spawn.1 + 1)));
+}
+
+#[test]
+fn garbage_at_the_moment_of_entry_lifts_a_piece_already_moved() {
+    // (moved at that moment, the piece is the player's: it rides up as any piece in play does)
+    let mut log = Log::default();
+    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let spawn = Piece::T.spawn(22);
+    assert!(cmd(&mut g, 0, Command::Shift(Dir::Left), &mut log));
+    g.add_garbage(0, &[0], &mut log);
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, spawn.0 - 1, spawn.1 + 1)));
+}
+
+#[test]
+fn garbage_at_the_moment_of_entry_under_the_fastest_fall_lands_the_piece_on_it() {
+    let timing = Timing { gravity: game_core::Gravity::Instant, ..Timing::default() };
+    let mut log = Log::default();
+    let mut g = game(Rules::default(), timing, &[Piece::O], Board::new(), &mut log);
+    assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 4, 0)));
+    log.take();
+    g.add_garbage(0, &[0, 0, 0], &mut log);
+    assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 4, 3)));
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 3 }, Event::Fell { rows: 17, soft: false }, Event::Landed]);
+    assert_eq!(g.lock_due(), Some(ms(500)));
+}
+
+#[test]
+fn garbage_at_the_moment_of_entry_that_fills_the_entry_place_is_a_block_out() {
+    // A stack up to row 17 with an open well; four rows more reach the T's entry rows (20 and 21).
+    let rows: Vec<&str> = core::iter::repeat_n(".#########", 18).collect();
+    let mut log = Log::default();
+    let mut g = game(Rules::default(), still(), &[Piece::T], board(&rows), &mut log);
+    assert!(g.active().is_some());
+    log.take();
+    g.add_garbage(0, &[0, 0, 0, 0], &mut log);
+    assert_eq!(g.phase(), Phase::Over(game_core::TopOut::BlockOut));
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 4 }, Event::ToppedOut(game_core::TopOut::BlockOut)]);
+}
+
 #[test]
 fn a_grounded_piece_stays_grounded_as_garbage_comes_in() {
     let mut log = Log::default();

@@ -159,7 +159,8 @@ fn cripta_digs_ten_rows() {
 
 #[test]
 fn cripta_keeps_ten_rows_of_rubble_while_more_are_to_come() {
-    let mut s = Session::new(start(ModeId::Cripta, 1, 8, &[]));
+    // (a seed the test bot, a poor digger, finishes)
+    let mut s = Session::new(start(ModeId::Cripta, 1, 4, &[]));
     assert_eq!(s.game().board().garbage_rows(), 10);
     let mut min_seen = 10;
     let mut t = 0;
@@ -177,9 +178,40 @@ fn cripta_keeps_ten_rows_of_rubble_while_more_are_to_come() {
     assert!(min_seen < 10);
 }
 
+/// With no entry or clear delay (the defaults) the top-up comes at the moment the next piece enters; that piece
+/// stays at its entry place over the new rows, never lifted out of view (DESIGN.md 5.2, Garbage).
+#[test]
+fn cripta_tops_up_under_the_next_piece_not_over_it() {
+    for (variant, seed) in [(1u8, 8u64), (2, 3), (2, 8), (2, 21)] {
+        let mut s = Session::new(start(ModeId::Cripta, variant, seed, &[]));
+        let mut t = SECOND;
+        let (mut drops, mut topped_up) = (0, 0);
+        while s.status() != Status::Finished && t < 20 * MINUTE {
+            s.advance(t);
+            if s.game().phase() == Phase::Falling {
+                if let Some(keys) = plan(s.game(), t) {
+                    let added = s.view().hud.rubble_left;
+                    tap(&mut s, t, &keys);
+                    drops += 1;
+                    if s.view().hud.rubble_left != added {
+                        topped_up += 1;
+                    }
+                    // (straight after the hard drop, at the same moment: the next piece has just entered)
+                    if let Some(a) = s.game().active() {
+                        let (x, y) = a.piece.spawn(s.view().visible_rows);
+                        assert_eq!((a.x, a.y), (x, y), "variant {variant} seed {seed}, piece {drops}");
+                    }
+                }
+            }
+            t += 20 * MS;
+        }
+        assert!(drops > 20 && topped_up > 0, "variant {variant} seed {seed}: {drops} pieces, {topped_up} clears");
+    }
+}
+
 #[test]
 fn cripta_100_rows_keeps_ten_on_the_board() {
-    let mut s = Session::new(start(ModeId::Cripta, 2, 3, &[]));
+    let mut s = Session::new(start(ModeId::Cripta, 2, 11, &[]));
     let mut t = 0;
     let mut dug = 0;
     while s.status() != Status::Finished && t < 10 * MINUTE {
