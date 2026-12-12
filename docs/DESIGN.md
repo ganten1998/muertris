@@ -1,0 +1,2133 @@
+# Design
+
+Written 2026-12-12 by the architect session. This is the plan the four build lanes work from (section 14).
+Working name: **Muertris**. The name and the package id live in one place, `crates/app/src/brand.rs`, so the
+rename LEGAL.md recommends stays cheap; the choice of name is still the owner's.
+
+The game is a **Grimoire app package**: one WebAssembly module that Grimoire's app host runs on the Kindle
+Scribe, on the Supernote (Manta, and Nomad when Grimoire supports it) and in Grimoire's desktop builds, installed
+and updated through Grimoire's Package Store (or the Developer-mode import folder while it is unpublished). The
+Kindle-native plan of BRIEF.md (its own A2 scheduler, evdev, FBInk) is a later phase (section 13); its device
+knowledge still holds and is why the refresh plan below looks the way it does.
+
+Contents:
+
+1. Decisions in force
+2. What Grimoire gives an app (read from the host's code)
+3. Architecture and crate layout
+4. Shared root files (verbatim)
+5. `game-core`: the rules (API and semantics)
+6. `game-handling`: held inputs over time (API and semantics)
+7. `game-play`: sessions, modes, records, replays, settings, the save file
+8. `game-app`: the Grimoire app (screens, keys, renderer, refresh plan, packaging)
+9. `tools/host-sim`: the app run outside Grimoire
+10. Gates
+11. Room to grow
+12. Notes for Grimoire's host (proposals)
+13. Later: the native Kindle front-end
+14. Lane contracts
+15. Words
+
+---
+
+## 1. Decisions in force
+
+These were made before this document and are not reopened here.
+
+- **Platform.** A Grimoire app package (`type: app`, `spec.runtime: wasm`). "Both platforms" means the Kindle
+  Scribe and the Supernote: one build runs on both through Grimoire's app host.
+- **All Rust.** A Cargo workspace: pure rules (`crates/core`), pure handling (`crates/handling`), sessions and
+  data (`crates/play`), the wasm app (`crates/app`), and tools (`tools/`). Rules and handling are integer-only,
+  run on a clock the caller passes, and build and test natively.
+- **Legal** (LEGAL.md). An original game in its genre. 10 columns, **22 visible rows** by default. Our own mode
+  names (Spanish, Día de Muertos) with a plain English description each. Words: section 15.
+- **Looks.** Crisp 1-bit black and white during play (a fast e-ink refresh shows grays as black or white). A
+  restrained Día de Muertos touch: a small calavera mark, papel picado rules. Blocks are clean squares with a few
+  skins. Menus are Grimoire's own elements through the package kit.
+- **Sound.** None. Grimoire's app host has no audio call, and the e-ink devices have no speaker for one. A host
+  audio call would be a later Grimoire feature (section 12).
+- **Keys.** The standard competitive keyboard layout by default, every action rebindable, two key slots and two
+  controller slots per action (section 8.2). Controllers mapped too.
+- **Settings.** All the competitive toggles, persisted with `storage:app-local` (section 7.10).
+- **Modes.** Eight (section 7.4), records per mode and board, deterministic replays (seed plus input events).
+
+---
+
+## 2. What Grimoire gives an app (read from the host's code)
+
+Sources, all in `~/Library/Caches/grimoire-grimacs-ro` at `cd1f52b0` (main, 2.5.0-beta.0):
+`docs/APPS.md`, `docs/KIT.md`, `rust/src/apphost.rs`, `rust/src/kithost.rs`, `rust/src/wasmhost.rs`,
+`rust/src/hidkeys.rs`, `rust/src/app.rs` (`app_event_screens`, `app_flush_in`), `rust/src/display.rs`,
+`rust/src/shortcuts.rs`, `rust/src/util.rs`. Where the docs and the code differ, the code is quoted.
+
+### 2.1 Exports
+
+| export | signature | we export it? |
+|---|---|---|
+| `memory` | the one linear memory | yes |
+| `app_draw` | `(width: i32, height: i32, scale_milli: i32, elapsed_ms: i32)` | yes |
+| `kit_event` | `(kind: i32, id: i32, a: i32, b: i32, c: i32) -> i32` | yes: every key and touch arrives here |
+| `app_status_bar` | `() -> i32` | yes, returns 0 (no status bar: section 8.6) |
+| `app_stop` | `()` | yes: suspends a game and saves |
+| `app_key` | `(code, mods, down)` | **no**: a call of it always owes a drawing pass (below) |
+| `app_pointer` | `(phase, x, y, source)` | **no**: the same reason |
+
+A call of a host's own export "says nothing of the picture, so it owes one" (`kithost.rs`, KIT.md "How a pass
+follows input"). With only `kit_event`, a key that changes nothing on screen can return 0 and owe nothing. That
+is what keeps play off the slow refresh (2.5).
+
+### 2.2 Imports we use
+
+Module `grimoire` (APPS.md, `apphost.rs` `install_imports`):
+
+```text
+fill_rect(x, y, w, h, gray)                          outline_rect(x, y, w, h, thickness, gray)
+text(x, y, w, h, ptr, len, px_milli, face, center, gray)
+text_width(ptr, len, px_milli, face) -> i32          text_height(px_milli, face) -> i32
+state_get(ptr, cap) -> i32                           state_set(ptr, len)
+request_redraw(after_ms)                             close()
+toast(ptr, len, ms)                                  now() -> i64      (wall clock, epoch seconds)
+time_text(ptr, cap) -> i32                           battery_percent() -> i32
+status(ptr, len)                                     (a line tests read)
+```
+
+Module `grimoire_kit`, level 1 (KIT.md): `level`, `version`, `metric`, `clock_ms`, `text`, `measure_width`,
+`button`, `icon_button`, `row`, `chip`, `select`, `checkbox`, `card`, `divider`, `icon`, `fill`, `frame`,
+`clip`, `clip_clear`, `hit`, `list_page`, `pager`, `key_char`. A module that imports a kit call this Grimoire
+lacks does not open ("This app needs a newer Grimoire"), so import only level-1 calls, with exactly these
+signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `metric(i) -> i32`,
+`clock_ms() -> i64`, `text(iiiiiiii) -> i32`, `text_lines(iiiiiiiii) -> i32`, `measure_width(iii) -> i32`,
+`measure_height(iiii) -> i32`, `button(iiiiiiiiii) -> i32`, `icon_button(iiiiiiii) -> i32`,
+`row(iiiiiiiiiii) -> i32`, `chip(iiiiiiii) -> i32`, `field(iiiiiiiiiiii) -> i32`, `select(iiiiiiiii) -> i32`,
+`checkbox(iiiiiiii) -> i32`, `card(iiiii)`, `divider(iii)`, `icon(iiiiiii)`, `fill(iiiii)`, `frame(iiiiiii)`,
+`line(fffffi)`, `clip(iiii)`, `clip_clear()`, `hit(iiiii)`, `list_page(iiiii) -> i64`, `pager(iiiiiii) -> i32`,
+`event_points(ii) -> i32`, `key_char(ii) -> i32`.
+
+### 2.3 Keys
+
+- **Codes are Linux evdev codes** (`hidkeys.rs`, `shortcuts.rs` `KEY_NAMES`): Esc 1, Backspace 14, Tab 15,
+  Enter 28, Space 57, F1 59, arrows Up 103 / Left 105 / Right 106 / Down 108, letters by evdev (A 30, C 46,
+  P 25, R 19, U 22, X 45, Z 44). A controller's buttons are codes 288 to 767: South 304, East 305, North 307,
+  West 308, L1 310, R1 311, L2 312, R2 313, Select 314, Start 315, the D-pad Up 544 / Down 545 / Left 546 /
+  Right 547 (the hat decodes to these), and the analog triggers LT 766 (0x2fe) and RT 767 (0x2ff). Over the
+  Kindle's Bluetooth helper a pad's buttons are numbered from 304 in report order, so which physical button is
+  "South" varies by pad: the Controls page learns by pressing (8.3).
+- **Modifiers** arrive as bits in KEY's `a`: Ctrl 1, Shift 2, Alt 4, Meta 8 (`shortcuts.rs`).
+- **A lone modifier key makes no event.** `hidkeys_event` returns nothing for codes 29, 97, 42, 54, 56, 100,
+  125, 126, pressed or let go ("held, never an event of its own"). So Shift and Ctrl cannot be game keys under
+  Grimoire 2.5. The defaults keep C (hold) and Z (rotate left), which work, and still list Shift and Ctrl in
+  the second slots so they work the day the host passes them (12.1). The help screen says so.
+- **Esc leaves the app.** While an app is open every key is the app's except those bound to Grimoire's `back`
+  or `home` shortcuts (`app.rs` `APP_LEAVE_ACTIONS`); Esc is `back` in the keys Grimoire writes. Esc runs
+  `app_stop` and returns Home. So **Pause is F1 and P** (and Start on a pad), not Esc; a game left by Esc is
+  suspended and offered back on the next launch (8.7).
+- **Kindle: Settings > Shortcuts must be on.** On a Kindle a paired keyboard or controller is read only while
+  Settings > Shortcuts is on; with it off the app gets no keys. The help screen says so.
+- **No autorepeat** reaches the app (value-2 events are dropped). Handling makes its own repeats.
+- **A detached keyboard or pad sends no releases** to the app (`hid_changed` does not tell apps). A key held as
+  a pad switches off stays held for the game until pressed and let go again (12.6).
+- **No event time.** KEY carries the code, the modifiers and down/up; its `c` is 0. The app reads `clock_ms()`
+  in the call and uses that as the input's time. The host reads at most 64 input events (or 8 ms of handling)
+  before its tick, so the error is a few milliseconds plus however long the host was busy (12.2).
+- The Supernote port feeds keyboards and controllers through the same `hidkeys` rules; its side strip's keys
+  are filtered out before they reach the core.
+
+### 2.4 Clocks
+
+- `grimoire_kit.clock_ms()` is the **app's clock**: `util.rs` `now_ms()`, CLOCK_MONOTONIC milliseconds as a
+  `u32` that wraps after about 49.7 days. It is what `request_redraw` counts in and what Grimoire's headless
+  runner holds still with a scenario's `clock` line. **The game clock is built on it** (7.3).
+- `grimoire.now_ms()` is the **wall clock** (`SystemTime`, epoch milliseconds) in the code, not the app's clock
+  as APPS.md's wording suggests. Do not use it for timing; `now()` (epoch seconds) dates records.
+- `app_draw`'s `elapsed_ms` is ignored (the game reads `clock_ms()`).
+
+### 2.5 Drawing passes and refreshes (the rules that shape play)
+
+From `apphost_tick`, `KitInput`, `app_flush_in` and `display.rs`:
+
+- **Every pass redraws the whole body.** The host fills the body white, runs every command the module issues in
+  that pass, then compares the screen with a copy kept before the pass and refreshes **one rectangle: the
+  bounding box of every changed pixel** (`canvas_changed_rect`). A pass that changes nothing refreshes nothing.
+- **A pass input owes** (a `kit_event` that returned nonzero) is drawn at the next tick. With no finger down it
+  is refreshed `Ui` (GL16, about 271 ms, no flash). **Every 30th `Ui` refresh is promoted to `Full`**, a
+  whole-screen GC16 flash (`ui_refreshes_since_full >= 30`). Menus live with that, as Grimoire's own screens do.
+- **A pass the app asked for** (`request_redraw`, at least 100 ms later, one request standing, the soonest) is
+  refreshed `Fast` (DU, about 188 ms, grays shown as black or white) when it is **chained**: within the pause
+  (150 ms, or 1.5 s with the pen near) of the app's last fast refresh (`quick_at`, moved only by a pass that
+  changed something), or while a fast refresh is still owed its clean. Otherwise it is a **rested** pass,
+  refreshed `Ui`.
+- **Everything refreshed fast is owed one `Clean`** (GC16 of that rectangle alone: a flash of that part) a pause
+  after the last fast refresh or the last chained pass that changed nothing (`apphost_wear_tick`). A pass that
+  changed nothing is chained only within 150 ms of the last pass that changed something, so with passes 100 ms
+  apart, about 250 ms without a change lets the clean out. During play that would flash the board every time a
+  slow piece hangs still for a moment. The pulse (8.5) exists to prevent it.
+- **Asked-for passes are not paced by the panel.** Input passes wait while the last fast refresh still shows
+  (`display_fast_busy`); requested passes do not. Two fast refreshes of overlapping rectangles closer than the
+  waveform (DU about 188 ms on the Scribe at room temperature, longer when cold) queue in the e-ink driver
+  (BRIEF.md: up to about 300 ms behind), and a stream of them builds a backlog. The app paces itself (8.5) and
+  12.3 proposes the host fix.
+- `kit` `line` and round corners are anti-aliased (gray edges). The play screen uses only axis-aligned
+  `fill_rect` and `outline_rect`, so its pixels are pure black or white.
+
+### 2.6 Budgets and limits (per call of the module)
+
+| limit | value |
+|---|---|
+| instructions (the module's own plus the host's charge for each import) | 30,000,000 |
+| drawing commands | 4,096 |
+| hit regions | 512 |
+| bytes of one text / all texts | 1,024 / 65,536 |
+| memory | one memory, 48 MiB at most |
+| saved state | 262,144 bytes (`state/runtime.bin`) |
+| a function's first call | about 7 instructions per byte of its code, once |
+
+Charges that matter here: every import 500; `fill_rect` and `outline_rect` 1 per 32 pixels; `text` per byte 32
+per pixel of height up to 64 px; kit `row` with icon and switch about 98,000; `state_set` 1 per 4 bytes. A call
+that runs out is stopped and the app is closed with a toast. Targets for this app: a play pass under 6,000,000
+(20%) and 2,500 commands at worst; a menu pass under 9,000,000; `app.wasm` under 512 KiB.
+
+### 2.7 State, settings, capabilities
+
+- `storage:app-local` gives `state_get`/`state_set` on `state/runtime.bin`, at most 256 KiB, **one blob**:
+  `state_set` replaces all of it, and the host writes the file after every call that set it. So the app never
+  calls `state_set` during live play (8.7).
+- The manifest's `settings` rows are a host-owned page; this app declares none and keeps every setting in its
+  own blob.
+- No `network:http`.
+
+### 2.8 Manifest, install, updates
+
+- `package.yaml` (APPS.md "A manifest"), `type: app`, `artifact.path: app.wasm` with its SHA-256 and size,
+  `capabilities: [storage:app-local]`, `min_grimoire_version: 2.3.0` (kit level 1), `platforms: [all]`,
+  `spec: {runtime: wasm, icon: icon.ico, icon_sha256, icon_size, status_bar: false}`. An `.ico` icon is at
+  most 256 KiB; its PNG or BMP entries are decoded by Grimoire's picture worker.
+- **While unpublished**: Developer mode on (Settings > System), the package folder (`package.yaml`, `app.wasm`,
+  `icon.ico`) copied into the data folder's `packages/import/` (on a Kindle `/mnt/us/grimoire/packages/import/`),
+  then open the Package Store: it offers the package on its trust page. A newer version, or the same version
+  rebuilt, is offered again; the app's `state/` is kept when the installed copy came from the import folder too.
+- **Published**: an entry in Grimoire's signed catalog (`grimoire-notes/package-store-contents`), which pins the
+  artifact's SHA-256 and the capabilities; the Store then installs and updates it. That is the owner's step.
+
+---
+
+## 3. Architecture and crate layout
+
+```text
+Cargo.toml                 workspace (section 4, verbatim)
+rust-toolchain.toml        1.97.1 + wasm32-unknown-unknown (section 4, verbatim)
+Makefile                   test, wasm, sim, pack, check (L4)
+crates/
+  core/      game-core       no_std, no alloc, no deps, integer-only: the rules (L1)
+  handling/  game-handling   no_std, no alloc, no deps, integer-only: DAS, ARR, DCD, SDF (L2)
+  play/      game-play       no_std + alloc, deps: core, handling: sessions, modes, scoring, records,
+                             replays, settings model, save file, its own strings (L3)
+  app/       game-app        cdylib + rlib, deps: core, handling, play: ABI bindings, screens, renderer,
+                             keys, strings, brand (L4)
+tools/
+  host-sim/  host-sim        bin + tests, deps: wasmi =2.0.2, png: loads app.wasm with fake host imports,
+                             meters fuel per call, models the host's refresh rules, renders PNGs,
+                             runs the word check (L2)
+  pack/      pack            bin, deps: game-app (rlib, for brand.rs): builds dist/<id>/ (L4)
+docs/  BRIEF.md LEGAL.md DESIGN.md (this) DEVICE-TEST.md (L4, the owner's checks)
+```
+
+Dependency graph: `core` and `handling` know nothing of each other; `play` joins them; `app` draws `play`.
+`handling` does not depend on `core` on purpose: the two lanes build in parallel, and `play` maps one's
+outputs to the other's commands (7.2).
+
+**Toolchain.** Rust 1.97.1 (the toolchain Grimoire pins), from rustup, with `wasm32-unknown-unknown`
+installed for it. On the owner's Mac the `cargo` on `PATH` is Homebrew's (1.99.1, no wasm target), so every
+command runs with the rustup toolchain first on `PATH`:
+
+```sh
+export PATH="$HOME/.rustup/toolchains/1.97.1-aarch64-apple-darwin/bin:$PATH"
+cargo test -p game-core
+cargo build -p game-app --release --target wasm32-unknown-unknown    # target/wasm32-unknown-unknown/release/game_app.wasm
+```
+
+If the target is missing: `rustup target add wasm32-unknown-unknown --toolchain 1.97.1`. One cargo build at a
+time per agent; the machine is shared with Grimoire builds.
+
+**wasm features.** Grimoire builds its engine with wasmi 2.0.2's `Config::default()` plus fuel. Rust 1.97's
+wasm32 default features (sign-ext, mutable-globals, multivalue, reference-types, bulk-memory,
+nontrapping-fptoint) are all in that default; SIMD is not, so never enable `+simd128`. `tools/host-sim` loads
+the module with exactly Grimoire's config, so a module Grimoire would refuse fails there first.
+
+**Conventions.**
+- Comments say why, in Grimoire's style (plain sentences, no em dashes).
+- No `unsafe` in `core`, `handling`, `play` (`#![forbid(unsafe_code)]`); `app` keeps its `unsafe` to the ABI
+  module and the one global.
+- No floats in `core`, `handling`, `play` outside `#[cfg(test)]`. The app uses `f32` only for kit `line`
+  arguments, which the play screen does not use.
+- No `HashMap` or anything with random iteration order in game logic.
+- `panic = "abort"`; the app never panics on purpose: a panic is a trap, and the host closes the app.
+- Every UI string in English and Spanish. No em dashes anywhere in strings, docs or comments.
+
+**The determinism contract** (core, handling, play): given the same seed, settings and the same input events at
+the same times, the same state and the same events result, on every target, however often and at whatever times
+the caller advances the clock in between. Every lane tests it.
+
+---
+
+## 4. Shared root files (verbatim)
+
+Every lane needs the workspace to build, and the lanes work in parallel, so these two files are created by
+**every lane** from the blocks below, **byte for byte**, with the command given (git then merges identical
+additions without a conflict). Do not edit them by hand in a lane; changes go through the integrator.
+
+```sh
+awk '/^<!-- file: Cargo.toml -->$/{f=1;next} f&&/^```/{if(p){exit}p=1;next} p' docs/DESIGN.md > Cargo.toml
+awk '/^<!-- file: rust-toolchain.toml -->$/{f=1;next} f&&/^```/{if(p){exit}p=1;next} p' docs/DESIGN.md > rust-toolchain.toml
+```
+
+<!-- file: Cargo.toml -->
+```toml
+[workspace]
+resolver = "2"
+members = ["crates/*", "tools/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.97"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+```
+
+<!-- file: rust-toolchain.toml -->
+```toml
+[toolchain]
+channel = "1.97.1"
+targets = ["wasm32-unknown-unknown"]
+```
+
+The glob `members` lets each lane's branch build with only the crates it has. **No lane commits
+`Cargo.lock`**; the integrator commits the workspace's lock once all lanes are in. Crate manifests take
+`version.workspace = true`, `edition.workspace = true`, `license.workspace = true`.
+
+---
+
+## 5. `game-core`: the rules
+
+Package `game-core`, lib `game_core`, `crates/core`. `#![no_std]`, no alloc, no dependencies.
+
+### 5.1 Public API (exact)
+
+Bodies are the lane's; signatures, names, derives and variant order are fixed. Private fields are the lane's.
+
+```rust
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod piece;
+pub mod board;
+pub mod kicks;
+pub mod rng;
+pub mod queue;
+pub mod game;
+
+pub use board::{Board, Cell, RowMask, COLS, ROWS, VISIBLE_DEFAULT, VISIBLE_MAX, VISIBLE_MIN};
+pub use game::{
+    Command, Event, Game, Gravity, HeldInput, LockReport, MoveResets, Phase, Rules, Sink, SoftDrop, Spin,
+    SpinRule, Timing, TopOut, PREVIEW_MAX,
+};
+pub use kicks::{kick_offsets, Kicks};
+pub use piece::{Active, Dir, Piece, Rot, Turn};
+pub use queue::{Queue, Randomizer};
+pub use rng::Rng;
+
+/// Game time: microseconds since the session's start. Inputs arrive in whole milliseconds.
+pub type Micros = u64;
+pub const MS: Micros = 1_000;
+pub const SECOND: Micros = 1_000_000;
+/// Bumped whenever a change would make an old replay play differently.
+pub const ENGINE_VERSION: u16 = 1;
+```
+
+```rust
+// piece.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Piece { I = 0, O = 1, T = 2, S = 3, Z = 4, J = 5, L = 6 }
+
+impl Piece {
+    pub const ALL: [Piece; 7] = [Piece::I, Piece::O, Piece::T, Piece::S, Piece::Z, Piece::J, Piece::L];
+    pub const fn index(self) -> usize;
+    pub const fn from_index(i: u8) -> Option<Piece>;
+    pub const fn letter(self) -> char;
+    /// The side of the piece's box: 2 for O, 4 for I, 3 for the rest.
+    pub const fn box_size(self) -> i8;
+    /// The four cells at `rot`, as (x, y) inside the box, y up, (0, 0) the box's bottom-left cell.
+    pub const fn cells(self, rot: Rot) -> [(i8, i8); 4];
+    /// Where the box's bottom-left cell enters on the board, for a field `visible_rows` high.
+    pub const fn spawn(self, visible_rows: u8) -> (i8, i8);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Rot { #[default] Spawn = 0, Right = 1, Half = 2, Left = 3 }
+
+impl Rot {
+    pub const fn turned(self, turn: Turn) -> Rot;
+    pub const fn index(self) -> usize;
+    pub const fn from_index(i: u8) -> Option<Rot>;
+}
+
+/// A rotation command: right (clockwise), left (counterclockwise), a half turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Turn { Cw = 0, Ccw = 1, Half = 2 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Dir { Left = 0, Right = 1 }
+
+impl Dir {
+    pub const fn dx(self) -> i8; // -1, +1
+}
+
+/// The piece in play: its kind, rotation and the board place of its box's bottom-left cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Active { pub piece: Piece, pub rot: Rot, pub x: i8, pub y: i8 }
+
+impl Active {
+    /// Its four cells on the board.
+    pub const fn cells(&self) -> [(i8, i8); 4];
+    pub const fn moved(self, dx: i8, dy: i8) -> Active;
+}
+```
+
+```rust
+// board.rs
+pub const COLS: usize = 10;
+pub const ROWS: usize = 40;
+pub const VISIBLE_MIN: u8 = 20;
+pub const VISIBLE_MAX: u8 = 24;
+pub const VISIBLE_DEFAULT: u8 = 22;
+
+/// A set of board rows: bit y is row y (row 0 at the bottom).
+pub type RowMask = u64;
+
+/// One cell: empty, a piece's block, or garbage. Stored as 0 (empty), 1..=7 (piece index + 1), 8 (garbage).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Cell(u8);
+
+impl Cell {
+    pub const EMPTY: Cell = Cell(0);
+    pub const GARBAGE: Cell = Cell(8);
+    pub const fn of(p: Piece) -> Cell;
+    pub const fn is_empty(self) -> bool;
+    pub const fn is_garbage(self) -> bool;
+    pub const fn piece(self) -> Option<Piece>;
+    pub const fn raw(self) -> u8;
+    pub const fn from_raw(v: u8) -> Option<Cell>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Board { /* private: [[Cell; COLS]; ROWS] */ }
+
+impl Default for Board { fn default() -> Board; }
+
+impl Board {
+    pub const fn new() -> Board;
+    /// The cell at (x, y). Outside the walls and below the floor reads GARBAGE; above the top row, EMPTY.
+    pub fn get(&self, x: i8, y: i8) -> Cell;
+    /// Whether (x, y) blocks a piece: a filled cell, a wall or the floor.
+    pub fn occupied(&self, x: i8, y: i8) -> bool;
+    /// Sets a cell; ignored outside the board.
+    pub fn set(&mut self, x: u8, y: u8, c: Cell);
+    pub fn fits(&self, a: &Active) -> bool;
+    pub fn row_full(&self, y: u8) -> bool;
+    pub fn full_rows(&self) -> RowMask;
+    /// Removes the rows in `rows` and moves everything above them down. Returns how many went.
+    pub fn collapse(&mut self, rows: RowMask) -> u8;
+    /// The number of rows up to and including the highest one with a block (0 for an empty board).
+    pub fn height(&self) -> u8;
+    pub fn is_empty(&self) -> bool;
+    /// Rows holding at least one garbage cell.
+    pub fn garbage_rows(&self) -> u8;
+    /// Adds one garbage row at the bottom, full but for column `hole`, moving everything up a row.
+    /// False when a block was pushed past the top row (the caller's top out).
+    pub fn push_garbage_row(&mut self, hole: u8) -> bool;
+}
+```
+
+```rust
+// kicks.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Kicks { #[default] Standard = 0, None = 1 }
+
+/// The offsets a turn of `piece` from `from` tries, in order; the first is always (0, 0).
+/// Standard: 5 for a quarter turn, 7 for a half turn. None: (0, 0) alone. O: (0, 0) alone.
+pub fn kick_offsets(kicks: Kicks, piece: Piece, from: Rot, turn: Turn) -> &'static [(i8, i8)];
+```
+
+```rust
+// rng.rs
+/// PCG32 (XSH-RR): 64-bit state, a stream per use. The game's only source of chance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Rng { /* state: u64, inc: u64 */ }
+
+impl Rng {
+    pub const fn new(seed: u64, stream: u64) -> Rng;
+    pub fn next_u32(&mut self) -> u32;
+    /// Uniform in 0..n for n >= 1, without bias (rejection).
+    pub fn below(&mut self, n: u32) -> u32;
+    pub const fn to_parts(self) -> (u64, u64);
+    pub const fn from_parts(state: u64, inc: u64) -> Rng;
+}
+
+/// The streams: pieces, garbage holes, a mode's own chance.
+pub mod streams {
+    pub const PIECES: u64 = 1;
+    pub const GARBAGE: u64 = 2;
+    pub const MODE: u64 = 3;
+}
+```
+
+```rust
+// queue.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Randomizer { #[default] Bag7 = 0, Bag14 = 1, History = 2 }
+
+/// The pieces to come, generated far enough ahead for every preview.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Queue { /* private */ }
+
+impl Queue {
+    pub fn new(randomizer: Randomizer, seed: u64) -> Queue; // Rng::new(seed, streams::PIECES)
+    /// The i-th piece to come (0 = the next), for i < PREVIEW_MAX.
+    pub fn peek(&self, i: usize) -> Piece;
+    pub fn take(&mut self) -> Piece;
+    pub fn randomizer(&self) -> Randomizer;
+}
+```
+
+```rust
+// game.rs
+pub const PREVIEW_MAX: usize = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Gravity {
+    /// Pieces fall only by soft or hard drop.
+    None,
+    /// One row every so many microseconds (at least 1).
+    Every(Micros),
+    /// A piece is at the floor the moment it enters or moves (the fastest gravity).
+    Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SoftDrop {
+    /// Gravity times this factor (1..=40); with Gravity::None, from one row a second.
+    Factor(u8),
+    /// To the floor at once, without locking.
+    Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MoveResets { Limit(u8), Unlimited }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum SpinRule {
+    /// Twists of the T piece by the corner rule.
+    #[default]
+    TPiece = 0,
+    /// The T piece as above, and any other piece that rotated into a place it cannot leave (a mini twist).
+    AllPieces = 1,
+    Off = 2,
+}
+
+/// What stays fixed for a whole game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Rules {
+    pub visible_rows: u8,        // VISIBLE_MIN..=VISIBLE_MAX, default 22
+    pub kicks: Kicks,
+    pub half_turns: bool,        // 180 rotation allowed
+    pub hold: bool,
+    pub initial_rotation: bool,  // a rotation held as a piece enters turns it
+    pub initial_hold: bool,      // hold held as a piece enters swaps it
+    pub randomizer: Randomizer,
+    pub spins: SpinRule,
+}
+impl Default for Rules { fn default() -> Rules; } // 22, Standard, true, true, false, false, Bag7, TPiece
+
+/// What a mode may change between pieces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Timing {
+    pub gravity: Gravity,
+    pub lock_delay: Micros,
+    pub move_resets: MoveResets,
+    /// Entry delay after a lock that cleared nothing.
+    pub entry_delay: Micros,
+    /// Entry delay after a clear's rows have gone.
+    pub clear_entry_delay: Micros,
+    /// How long full rows stay before they collapse.
+    pub clear_delay: Micros,
+}
+impl Default for Timing { fn default() -> Timing; } // Every(1 s), 500 ms, Limit(15), 0, 0, 0
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Command {
+    Shift(Dir),
+    ShiftToWall(Dir),
+    /// Soft drop starts (Some) or stops (None).
+    SoftDrop(Option<SoftDrop>),
+    HardDrop,
+    Rotate(Turn),
+    Hold,
+}
+
+/// What the player holds as the next piece enters (initial rotation and initial hold).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct HeldInput { pub turn: Option<Turn>, pub hold: bool }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TopOut {
+    /// The next piece had no room to enter.
+    BlockOut,
+    /// A piece locked wholly above the visible rows and cleared nothing.
+    LockOut,
+    /// Garbage pushed the stack, or the piece, past the top.
+    PushedOut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Phase { Ready, Falling, Entry, Clearing, Over(TopOut), Stopped }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Spin { #[default] None = 0, Mini = 1, Full = 2 }
+
+/// What one lock did. A difficult clear is four lines, or any clear with a twist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LockReport {
+    pub piece: Piece,
+    pub at: Micros,
+    pub lines: u8,
+    pub cleared: RowMask,
+    pub garbage_cleared: u8,
+    pub spin: Spin,
+    /// Clearing locks in a row before this one (0: the first of a chain). 0 when lines == 0.
+    pub combo: u16,
+    /// Difficult clears in a row, this one counted (0 when this clear was not difficult or cleared nothing).
+    pub streak: u16,
+    /// This difficult clear followed another with no easy clear between.
+    pub streak_bonus: bool,
+    pub clean_board: bool,
+    pub soft_rows: u8,
+    pub hard_rows: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A piece entered. `from_hold`: it came out of hold (a hold, or an initial hold).
+    Spawned { piece: Piece, from_hold: bool, initial_turn: Option<Turn> },
+    Shifted { dir: Dir, columns: u8 },
+    /// Fell one row by gravity or soft drop (`soft`), or several at once under Instant gravity.
+    Fell { rows: u8, soft: bool },
+    Rotated { turn: Turn, kick: u8 },
+    Held { piece: Piece },
+    Landed,
+    Locked(LockReport),
+    Collapsed { rows: u8 },
+    Garbage { rows: u8 },
+    ToppedOut(TopOut),
+    BoardRestarted,
+}
+
+/// Where the game sends its events, in the order they happen.
+pub trait Sink { fn event(&mut self, e: &Event); }
+impl Sink for () { fn event(&mut self, _: &Event) {} }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Game { /* private */ }
+
+impl Game {
+    pub const SNAPSHOT_MAX: usize = 1024;
+
+    /// A new game on an empty board. Nothing happens before `start` (Phase::Ready until then).
+    pub fn new(rules: Rules, timing: Timing, seed: u64, start: Micros) -> Game;
+    /// The same with a board the caller prepared (the dig mode's rubble, practice).
+    pub fn with_board(rules: Rules, timing: Timing, seed: u64, start: Micros, board: Board) -> Game;
+
+    /// Runs every deadline at or before `t`, each at its own time, in time order: Ready's end, gravity rows,
+    /// the lock, entry delay, the clear's collapse. A `t` earlier than `now()` does nothing.
+    pub fn advance(&mut self, t: Micros, sink: &mut dyn Sink);
+    /// The earliest moment `advance` has something to do; None when nothing is pending.
+    pub fn next_deadline(&self) -> Option<Micros>;
+    /// Advances to `t`, then applies the command at `t`. Whether it changed anything.
+    pub fn command(&mut self, t: Micros, cmd: Command, sink: &mut dyn Sink) -> bool;
+    /// What the player holds now, for the next piece to enter.
+    pub fn set_held_input(&mut self, held: HeldInput);
+    /// Advances to `t`, then the mode's new timing: gravity at once, the rest from their next use.
+    pub fn set_timing(&mut self, t: Micros, timing: Timing, sink: &mut dyn Sink);
+    /// Advances to `t`, then garbage rows from the bottom, `holes[0]` lowest. The piece in play rides up
+    /// with the stack; ToppedOut(PushedOut) when anything passes the top.
+    pub fn add_garbage(&mut self, t: Micros, holes: &[u8], sink: &mut dyn Sink);
+    /// After a top out (or at any time): a fresh board and play goes on with the next piece (calm modes).
+    pub fn restart_board(&mut self, t: Micros, board: Board, sink: &mut dyn Sink);
+    /// Ends the game at `t` (a goal reached, time up, the player quit): Phase::Stopped.
+    pub fn stop(&mut self, t: Micros);
+
+    pub fn now(&self) -> Micros;
+    pub fn phase(&self) -> Phase;
+    pub fn rules(&self) -> &Rules;
+    pub fn timing(&self) -> &Timing;
+    pub fn board(&self) -> &Board;
+    pub fn active(&self) -> Option<Active>;
+    /// Where a hard drop would put the piece in play.
+    pub fn ghost(&self) -> Option<Active>;
+    pub fn hold(&self) -> Option<Piece>;
+    /// Hold allowed by the rules and not yet used by this piece.
+    pub fn hold_available(&self) -> bool;
+    /// The i-th piece to come, for i < PREVIEW_MAX.
+    pub fn next(&self, i: usize) -> Piece;
+    /// The rows waiting to collapse (Phase::Clearing), else 0.
+    pub fn clearing(&self) -> RowMask;
+    pub fn grounded(&self) -> bool;
+    pub fn lock_due(&self) -> Option<Micros>;
+    pub fn soft_drop(&self) -> Option<SoftDrop>;
+    pub fn pieces(&self) -> u32;
+    pub fn lines(&self) -> u32;
+    /// The running combo after the last lock (None after a lock that cleared nothing).
+    pub fn combo(&self) -> Option<u16>;
+    pub fn streak(&self) -> u16;
+    pub fn spawns(&self) -> u32;
+    /// Bumped by every change of anything a screen draws.
+    pub fn revision(&self) -> u32;
+
+    /// The whole state as bytes (suspend, undo, digests). `out` must hold SNAPSHOT_MAX bytes.
+    pub fn encode(&self, out: &mut [u8]) -> usize;
+    pub fn decode(bytes: &[u8]) -> Option<Game>;
+    /// FNV-1a (32-bit) of `encode`'s bytes: replays and tests compare it.
+    pub fn digest(&self) -> u32;
+}
+```
+
+### 5.2 Semantics
+
+**Coordinates.** x 0..10 left to right, y 0..40 bottom to top. The board is 40 rows; rows 0..visible_rows are
+shown. A piece's box is N x N (N = `box_size`), cells listed y up from the box's bottom-left; `Active.x/y` is
+that corner's board place.
+
+**Shapes at `Rot::Spawn`** (other rotations by turning the box: a cell (x, y) turned right becomes
+(y, N - 1 - x); O is the same in every rotation). A test derives every rotation from these and compares with
+the const table:
+
+| piece | N | cells at Spawn |
+|---|---|---|
+| I | 4 | (0,2) (1,2) (2,2) (3,2) |
+| O | 2 | (0,0) (1,0) (0,1) (1,1) |
+| T | 3 | (1,2) (0,1) (1,1) (2,1) |
+| S | 3 | (1,2) (2,2) (0,1) (1,1) |
+| Z | 3 | (0,2) (1,2) (1,1) (2,1) |
+| J | 3 | (0,2) (0,1) (1,1) (2,1) |
+| L | 3 | (2,2) (0,1) (1,1) (2,1) |
+
+**Entry.** `spawn(v)` is (3, v - 3) for I, J, L, S, T, Z and (4, v - 2) for O: with 22 visible rows every
+piece enters in the top two visible rows (rows 20 and 21), centred, the I in row 21. A piece that does not fit
+there is a **block out**. If gravity is Instant the piece drops to the floor as it enters.
+
+**Standard kicks** (quarter turns), offsets (dx, dy) with y up, tried in order until one fits. J, L, S, T, Z:
+
+| from -> to | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| Spawn -> Right | (0,0) | (-1,0) | (-1,+1) | (0,-2) | (-1,-2) |
+| Right -> Spawn | (0,0) | (+1,0) | (+1,-1) | (0,+2) | (+1,+2) |
+| Right -> Half | (0,0) | (+1,0) | (+1,-1) | (0,+2) | (+1,+2) |
+| Half -> Right | (0,0) | (-1,0) | (-1,+1) | (0,-2) | (-1,-2) |
+| Half -> Left | (0,0) | (+1,0) | (+1,+1) | (0,-2) | (+1,-2) |
+| Left -> Half | (0,0) | (-1,0) | (-1,-1) | (0,+2) | (-1,+2) |
+| Left -> Spawn | (0,0) | (-1,0) | (-1,-1) | (0,+2) | (-1,+2) |
+| Spawn -> Left | (0,0) | (+1,0) | (+1,+1) | (0,-2) | (+1,-2) |
+
+I:
+
+| from -> to | 0 | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|---|
+| Spawn -> Right | (0,0) | (-2,0) | (+1,0) | (-2,-1) | (+1,+2) |
+| Right -> Spawn | (0,0) | (+2,0) | (-1,0) | (+2,+1) | (-1,-2) |
+| Right -> Half | (0,0) | (-1,0) | (+2,0) | (-1,+2) | (+2,-1) |
+| Half -> Right | (0,0) | (+1,0) | (-2,0) | (+1,-2) | (-2,+1) |
+| Half -> Left | (0,0) | (+2,0) | (-1,0) | (+2,+1) | (-1,-2) |
+| Left -> Half | (0,0) | (-2,0) | (+1,0) | (-2,-1) | (+1,+2) |
+| Left -> Spawn | (0,0) | (+1,0) | (-2,0) | (+1,-2) | (-2,+1) |
+| Spawn -> Left | (0,0) | (-1,0) | (+2,0) | (-1,+2) | (+2,-1) |
+
+**Half turns** (our own table, every piece but O, from any rotation): (0,0), (0,+1), (+1,0), (-1,0), (+1,+1),
+(-1,+1), (0,-1). Refused when `rules.half_turns` is false. With `Kicks::None` every turn tries (0,0) only. O
+always turns in place (its cells do not move) and reports `Rotated { kick: 0 }`.
+
+**Gravity.** While a piece is in play and not grounded, it falls one row at `fall_at`, then `fall_at` moves on by
+the interval: `g` for `Every(g)`; with soft drop `Factor(f)`, `max(1, base / f)` where base is `g`, or one
+second under `Gravity::None`. Each row falls at its own time, inside `advance`, never at the caller's `t`.
+When the interval changes at `t` (soft drop on or off, `set_timing`), `fall_at = min(fall_at, t + new)`: a change
+never delays a row already due sooner. Under `Instant` gravity, or soft drop `Instant`, the piece goes to the
+floor at once whenever it enters or moves (one `Fell { rows }`). A piece that cannot fall is grounded: `Landed`.
+
+**Lock delay.** When a piece lands at `t`: `lock_due = t + lock_delay` (0 locks at once). A successful shift or
+turn while `lock_due` is set resets it to `now + lock_delay` if fewer than the limit of resets have been used
+(`Unlimited`: always), and counts one. A move that leaves the piece ungrounded clears `lock_due` (gravity resumes
+from the move's time) but keeps the count. Reaching a row lower than any this piece reached before sets the count
+back to 0. At `lock_due`, still grounded, the piece locks.
+
+**Hard drop** moves the piece to its ghost and locks it at once (`hard_rows` = rows moved). **Soft drop** rows are
+counted in `soft_rows`. `SoftDrop(Some(..))` and `SoftDrop(None)` are kept whatever the phase, so a soft drop held
+through the entry delay works on the next piece.
+
+**Hold.** `Hold` while a piece is in play, `rules.hold` set and hold not yet used by this piece: the piece goes
+to hold; the old hold piece (or the queue's next) enters at its spawn place unturned: `Held`, then `Spawned {
+from_hold: true }`. Hold is available again after the next lock.
+
+**Initial rotation and hold.** As a piece enters from the queue: if `rules.initial_hold` and the held input says
+hold, and hold is available, the swap happens first (the event says `from_hold`). Then if
+`rules.initial_rotation` and a turn is held (a half turn only when allowed), the piece enters turned if that
+fits without kicks, unturned otherwise.
+
+**Locking and clears.** A lock writes the cells, then: full rows? With `clear_delay` > 0 the phase is `Clearing`
+until `t + clear_delay` (the rows stay on the board, `clearing()` names them), then `Collapsed`, then the entry
+delay `clear_entry_delay`. With `clear_delay` 0 the rows go at once. Without a clear, the entry delay is
+`entry_delay`. An entry delay of 0 brings the next piece at the same moment (`Locked` then `Spawned`).
+
+**Twists** (`SpinRule::TPiece` and `AllPieces`). A lock of a T whose last successful action was a turn
+(a shift or a fall by gravity or soft drop after it cancels that; a hard drop of zero rows does not) is a twist
+when at least three of the four corner cells of its 3x3 box ((0,0), (2,0), (0,2), (2,2)) are occupied (walls and
+floor count). It is a **full** twist when both front corners are occupied (Spawn: (0,2) and (2,2); Right: (2,2)
+and (2,0); Half: (0,0) and (2,0); Left: (0,0) and (0,2)), or when the turn used kick 4; otherwise **mini**.
+Under `AllPieces`, any other piece whose last action was a turn and that can move neither left, right nor up is a
+mini twist. `Off`: no twists.
+
+**Combo, streak, clean board.** `combo` counts clearing locks in a row (the first clear of a chain reports 0); a
+lock that clears nothing ends the chain. Difficult clears in a row build `streak`; an easy clear (1 to 3 lines
+without a twist) sets it back to 0; locks that clear nothing leave it. `streak_bonus` is set on a difficult clear
+that follows another. `clean_board`: the board is empty after the clear.
+
+**Garbage.** `add_garbage` pushes rows in at the bottom (each full but for its hole). A piece in play rides up
+with the stack; if that would take it, or any block, past row 39, the game ends with `PushedOut`. A garbage row
+added while rows are waiting to collapse is added after the collapse.
+
+**Top outs.** Block out (entry), lock out (a lock wholly at rows >= visible_rows that cleared nothing), pushed
+out (garbage). Each ends with `ToppedOut` and `Phase::Over`. `restart_board` replaces the board, keeps hold and
+the queue, ends combo and streak, and brings the next piece at once (`BoardRestarted`, `Spawned`).
+
+**Commands and phases.** Shift, turns, hard drop and hold act only in `Falling`; elsewhere they return false and
+emit nothing (initial rotation and hold work through the held input). Nothing acts in `Over` or `Stopped`.
+
+**Order at one moment.** Inside `advance(t)`, deadlines run in time order; two at the same moment run in the
+order: Ready's end, collapse, entry, gravity, lock. A `command(t, ..)` runs after every deadline at or before `t`.
+
+**Snapshot.** `encode` writes a version byte and every field, `decode` refuses a wrong version or any value out
+of range; `decode(encode(g)) == g`. `digest` hashes the snapshot.
+
+### 5.3 Tests the lane writes
+
+Shapes and rotations against the table; every kick row; the PCG32 reference outputs (seed 42, stream 54:
+`0xa15c02b7, 0x7b47f409, 0xba1d3330, 0x83d2f293, 0xbfa4784b, 0xcbed606e`); each 7 of `Bag7` holds every piece
+once and each 14 of `Bag14` every piece twice; `History` never repeats the last piece more than chance allows
+over 10,000 pieces and never starts with S, Z or O; gravity row times exact to the microsecond; soft drop factors
+and instant; lock delay, resets, the limit and the step reset; hold rules; initial rotation and hold; entry and
+clear delays (0 and not); twist, mini twist (by corners and by kick 4) on boards written as ASCII art in the
+tests; combo, streak, clean board; garbage with a piece in play; each top out; `restart_board`; the snapshot
+round trip; and **determinism**: 1,000 seeded random command streams, each run once with a single `advance` per
+command and once with `advance` called at random extra moments in between, must give equal digests and equal
+event lists. `cargo test -p game-core` under 30 s.
+
+---
+
+## 6. `game-handling`: held inputs over time
+
+Package `game-handling`, lib `game_handling`, `crates/handling`. `#![no_std]`, no alloc, no dependencies, no
+dependency on `game-core`.
+
+### 6.1 Public API (exact)
+
+```rust
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub type Micros = u64;
+pub const MS: Micros = 1_000;
+
+/// The game actions a player holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Action { Left = 0, Right = 1, SoftDrop = 2, HardDrop = 3, RotateCw = 4, RotateCcw = 5, Rotate180 = 6, Hold = 7 }
+
+impl Action {
+    pub const COUNT: usize = 8;
+    pub const ALL: [Action; 8];
+    pub const fn index(self) -> usize;
+    pub const fn from_index(i: u8) -> Option<Action>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Side { Left = 0, Right = 1 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SoftSpeed { Factor(u8), Instant }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HandlingConfig {
+    /// Delayed auto shift: how long a direction is held before it repeats.
+    pub das: Micros,
+    /// Auto repeat rate: time between repeats; 0 sends the piece to the wall.
+    pub arr: Micros,
+    /// After a turn, a hold or a new piece, repeats wait this long (0: no wait).
+    pub dcd: Micros,
+    pub soft: SoftSpeed,
+}
+
+impl Default for HandlingConfig { fn default() -> HandlingConfig; } // 133 ms, 0, 0, Factor(20)
+
+impl HandlingConfig {
+    pub const DAS_MS: (u32, u32) = (50, 500);
+    pub const ARR_MS: (u32, u32) = (0, 200);
+    pub const DCD_MS: (u32, u32) = (0, 200);
+    pub const SDF: (u8, u8) = (1, 40);
+    /// Every value moved into its range.
+    pub fn clamped(self) -> HandlingConfig;
+}
+
+/// What handling asks of the game, at a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Output {
+    Shift(Side),
+    ShiftToWall(Side),
+    SoftOn(SoftSpeed),
+    SoftOff,
+    HardDrop,
+    RotateCw,
+    RotateCcw,
+    Rotate180,
+    Hold,
+}
+
+/// What the game tells handling back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Notice { Spawned, Rotated, Held, Fell }
+
+/// Where outputs go, in time order.
+pub trait Outputs { fn output(&mut self, t: Micros, o: Output); }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct HeldSet(u8);
+
+impl HeldSet {
+    pub const fn contains(self, a: Action) -> bool;
+    pub const fn is_empty(self) -> bool;
+    pub const fn bits(self) -> u8;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handler { /* private */ }
+
+impl Handler {
+    pub fn new(cfg: HandlingConfig) -> Handler;
+    pub fn config(&self) -> HandlingConfig;
+    pub fn set_config(&mut self, cfg: HandlingConfig);
+    /// An input began holding `a` at `t`. Several inputs holding one action count once.
+    pub fn press(&mut self, t: Micros, a: Action, out: &mut dyn Outputs);
+    /// An input let `a` go at `t`; the action ends when its last input lets go. A release of an action
+    /// that is not held is ignored.
+    pub fn release(&mut self, t: Micros, a: Action, out: &mut dyn Outputs);
+    /// Everything let go at `t` (pause, the app leaving).
+    pub fn release_all(&mut self, t: Micros, out: &mut dyn Outputs);
+    pub fn notice(&mut self, t: Micros, n: Notice, out: &mut dyn Outputs);
+    /// The next repeat (or the end of a DCD wait that has one waiting), if any.
+    pub fn next_deadline(&self) -> Option<Micros>;
+    /// Emits every repeat due at or before `t`, each at its own time.
+    pub fn advance(&mut self, t: Micros, out: &mut dyn Outputs);
+    pub fn held(&self) -> HeldSet;
+    /// The direction auto shift follows (the newest held), if any.
+    pub fn direction(&self) -> Option<Side>;
+    /// Whether that direction has been held past DAS.
+    pub fn charged(&self) -> bool;
+    /// Presses counted so far (0 to 1 transitions of any action), for keys per piece.
+    pub fn presses(&self) -> u32;
+}
+```
+
+### 6.2 Semantics
+
+- **One-shot actions.** HardDrop, RotateCw, RotateCcw, Rotate180 and Hold output once on their press, at the
+  press's time. SoftDrop outputs `SoftOn(config.soft)` on its press and `SoftOff` on its release.
+- **A direction.** Pressing Left or Right outputs `Shift` at once, makes it *the* direction, and starts its DAS:
+  the charge moment is `t + das`. At the charge moment the direction is **charged**: with `arr` 0 it outputs
+  `ShiftToWall`; otherwise `Shift`, then one `Shift` every `arr`.
+- **Both held.** The newest press wins and starts its own DAS. Letting the newest go hands auto shift to the
+  other, still held, whose DAS **restarts** at the release (no shift on the hand-over).
+- **Charged with ARR 0** (the piece hugs the wall): on `Notice::Spawned`, `Rotated`, `Held` and `Fell`, output
+  `ShiftToWall` again (after any DCD wait). **Charged with ARR above 0**: on `Spawned`, output `Shift` at once
+  and repeat every `arr` from there ("a charged direction moves a new piece at once").
+- **DCD.** `Spawned`, `Rotated` and `Held` at `t` set `dcd_until = t + dcd`; an auto shift due before it waits
+  until it. Fresh presses never wait.
+- **Ties.** Outputs at one moment come in the order the inputs and notices arrived; repeats due at a moment come
+  before an input at the same moment (the caller advances first).
+- **Config changes** apply from the next scheduling (a running DAS keeps its charge moment).
+
+Tests: each rule above as an exact timeline of outputs (DAS 133, ARR 0 and 33, DCD 0 and 50, both directions,
+hand-over, DCD around spawns, charged spawns, soft drop, double presses from two inputs, release_all); the
+determinism property (random presses and notices with random extra `advance` calls give equal output lists).
+
+---
+
+## 7. `game-play`: sessions, modes, records, replays, settings, the save file
+
+Package `game-play`, lib `game_play`, `crates/play`. `#![no_std]` with `extern crate alloc`. Depends on
+`game-core` and `game-handling`. Owns its own strings (mode names and descriptions, setting labels, clear words,
+grade names) in English and Spanish.
+
+### 7.1 Public API used by the app (exact)
+
+```rust
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+
+pub use game_core;
+pub use game_handling;
+
+pub mod clock;    // GameClock
+pub mod i18n;     // Lang, TextId, text()
+pub mod modes;    // ModeId, ModeInfo, VariantInfo, Metric, catalogue, gravity curves
+pub mod records;  // Records, Record, BoardKey
+pub mod replay;   // Replay, ReplayHeader, InputEvent, ReplayPlayer
+pub mod save;     // SaveFile, ReplayStore, Lifetime
+pub mod score;    // points, attack, grades
+pub mod session;  // Session, Start, Status, End, Outcome, View, Hud, ClearNotice, Grade
+pub mod settings; // Settings, SettingId, SettingDef, Kind, Page, Scope, Bindings, PlayAction, Looks, ...
+pub mod stats;    // Stats
+```
+
+```rust
+// clock.rs
+/// Game time from the app's clock (`clock_ms`, a u32 that wraps): whole milliseconds as Micros, frozen while
+/// paused. A jump of more than MAX_GAP_MS while running (the device slept, the host stalled) is not counted:
+/// the clock pauses at the reading before it, and `take_gap` says so once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameClock { /* private */ }
+
+impl GameClock {
+    pub const MAX_GAP_MS: u32 = 2_000;
+    pub fn new(app_ms: u32) -> GameClock;           // game time 0 at app_ms, running
+    pub fn read(&mut self, app_ms: u32) -> Micros;
+    pub fn pause(&mut self, app_ms: u32);
+    pub fn resume(&mut self, app_ms: u32);
+    pub fn is_paused(&self) -> bool;
+    pub fn take_gap(&mut self) -> bool;
+}
+```
+
+```rust
+// i18n.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Lang { #[default] En = 0, Es = 1 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextId(pub u16);
+
+/// This crate's strings. Every TextId has both languages (a test checks it).
+pub fn text(lang: Lang, id: TextId) -> &'static str;
+```
+
+```rust
+// modes.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum ModeId { Vigilia = 0, Carrera = 1, Vela = 2, Ofrenda = 3, Cripta = 4, Catrina = 5, Tierra = 6, Taller = 7 }
+
+impl ModeId {
+    pub const ALL: [ModeId; 8];
+    pub const fn from_index(i: u8) -> Option<ModeId>;
+}
+
+/// How a board's records are ordered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Metric { TimeLow, ScoreHigh, GradeHigh, SurvivalHigh, None }
+
+#[derive(Clone, Copy, Debug)]
+pub struct VariantInfo { pub label: TextId }
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModeInfo {
+    pub id: ModeId,
+    pub name: TextId,          // the Spanish name, the same in both languages
+    pub description: TextId,   // a plain description, in each language
+    pub variants: &'static [VariantInfo],  // at least one
+    pub default_variant: u8,
+    pub metric: Metric,
+    /// The settings shown on the mode's intro page (its own options, ids 70 and up).
+    pub options: &'static [SettingId],
+    /// The rule settings this mode sets itself (shown as "set by this mode" and not applied).
+    pub fixed: &'static [SettingId],
+}
+
+pub fn modes() -> &'static [ModeInfo; 8];
+pub fn mode(id: ModeId) -> &'static ModeInfo;
+```
+
+```rust
+// session.rs
+#[derive(Clone, Debug)]
+pub struct Start {
+    pub mode: ModeId,
+    pub variant: u8,
+    pub seed: u64,
+    /// A copy of the settings at the start: handling, rules, the mode's options.
+    pub settings: Settings,
+    /// A 1 s "ready" before the first piece (DAS may charge during it).
+    pub countdown: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status { Countdown, Playing, Finished }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End { Goal, TimeUp, ToppedOut, Quit }
+
+/// A grade of the expert trial: 1..=18, and 19 for the Catrina title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Grade(pub u8);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub mode: ModeId,
+    pub variant: u8,
+    pub end: End,
+    pub time: Micros,          // play time, the countdown excluded
+    pub score: u64,
+    pub lines: u32,
+    pub grade: Option<Grade>,
+    /// All rule settings and mode options at their defaults: the run counts on the standard board.
+    pub standard: bool,
+    /// Whether this run may enter the records at all (not a quit, a mode with records).
+    pub ranked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearNotice {
+    pub lines: u8,
+    pub spin: Spin,
+    pub piece: Piece,
+    pub combo: u16,
+    pub streak: u16,
+    pub clean_board: bool,
+    pub at: Micros,
+    pub serial: u32,           // counts notices, so a repeat of the same words shows again
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Hud {
+    pub time: Micros,
+    pub time_left: Option<Micros>,
+    pub lines: u32,
+    pub lines_goal: Option<u32>,
+    pub level: Option<u16>,
+    pub score: Option<u64>,
+    pub pieces: u32,
+    pub pps_x100: u32,         // pieces per second x 100
+    pub kpp_x100: u32,         // key presses per piece x 100
+    pub apm_x10: u32,          // attack per minute x 10
+    pub attack: u32,
+    pub grade: Option<Grade>,
+    pub grade_points: Option<u8>,   // 0..=99 toward the next grade
+    pub rubble_left: Option<u32>,
+    pub falls: Option<u32>,         // calm modes: boards restarted
+}
+
+pub struct View<'a> {
+    pub board: &'a Board,
+    pub visible_rows: u8,
+    pub active: Option<Active>,
+    pub ghost: Option<Active>,
+    pub hold: Option<Piece>,
+    pub hold_enabled: bool,
+    pub hold_available: bool,
+    /// The previews the settings show (Looks::previews of them), next first.
+    pub next: [Option<Piece>; PREVIEW_MAX],
+    pub clearing: RowMask,
+    pub countdown_left: Option<Micros>,
+    pub notice: Option<ClearNotice>,
+    pub hud: Hud,
+    pub status: Status,
+    pub lock_due: Option<Micros>,
+    pub now: Micros,
+}
+
+pub struct Session { /* private */ }
+
+impl Session {
+    pub const COUNTDOWN: Micros = 1_000 * MS;
+    pub fn new(start: Start) -> Session;
+    pub fn press(&mut self, t: Micros, a: Action);
+    pub fn release(&mut self, t: Micros, a: Action);
+    pub fn release_all(&mut self, t: Micros);
+    /// Runs the game, handling and the mode to `t` (7.2).
+    pub fn advance(&mut self, t: Micros);
+    pub fn next_deadline(&self) -> Option<Micros>;
+    pub fn now(&self) -> Micros;
+    pub fn status(&self) -> Status;
+    pub fn view(&self) -> View<'_>;
+    pub fn stats(&self) -> &Stats;
+    pub fn outcome(&self) -> Option<&Outcome>;
+    /// Ends the run as a quit at `t` (from the pause screen); a quit enters no record.
+    pub fn quit(&mut self, t: Micros);
+    pub fn replay(&self) -> &Replay;
+    pub fn start(&self) -> &Start;
+    pub fn game(&self) -> &Game;
+    /// Practice only: back to the moment the last piece entered.
+    pub fn can_undo(&self) -> bool;
+    pub fn undo(&mut self, t: Micros) -> bool;
+    /// For suspending a run when the app leaves (7.11); `decode` refuses another ENGINE_VERSION.
+    pub fn encode(&self) -> alloc::vec::Vec<u8>;
+    pub fn decode(bytes: &[u8]) -> Option<Session>;
+}
+```
+
+```rust
+// stats.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Stats {
+    pub time: Micros,
+    pub pieces: u32,
+    pub lines: u32,
+    pub presses: u32,
+    pub attack: u32,
+    pub score: u64,
+    pub singles: u32, pub doubles: u32, pub triples: u32, pub quads: u32,
+    pub twists: u32, pub mini_twists: u32,
+    pub max_combo: u16,
+    pub max_streak: u16,
+    pub clean_boards: u32,
+}
+
+impl Stats {
+    pub fn pps_x100(&self) -> u32;
+    pub fn kpp_x100(&self) -> u32;
+    pub fn apm_x10(&self) -> u32;
+}
+```
+
+```rust
+// records.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BoardKey { pub mode: ModeId, pub variant: u8, pub standard: bool }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub time_ms: u32,
+    pub score: u64,
+    pub lines: u32,
+    pub pieces: u32,
+    pub pps_x100: u16,
+    pub kpp_x100: u16,
+    pub apm_x10: u16,
+    pub grade: u8,             // 0: none
+    pub date: u32,             // epoch seconds, from grimoire.now()
+    pub engine: u16,
+    pub replay: Option<u16>,   // its id in the ReplayStore
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Records { /* private */ }
+
+impl Records {
+    pub const PER_BOARD: usize = 5;
+    /// Enters a finished, ranked run. Returns its rank (0 = best) when it made the board.
+    pub fn insert(&mut self, outcome: &Outcome, stats: &Stats, date: u32, replay: Option<u16>) -> Option<usize>;
+    pub fn board(&self, key: BoardKey) -> &[Record];
+    pub fn best(&self, key: BoardKey) -> Option<&Record>;
+    pub fn remove_replay(&mut self, id: u16);
+}
+```
+
+```rust
+// replay.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputEvent { pub t: Micros, pub action: Action, pub down: bool }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayHeader {
+    pub engine: u16,
+    pub mode: ModeId,
+    pub variant: u8,
+    pub seed: u64,
+    pub settings: Settings,    // what the run used (handling, rules, mode options)
+    pub countdown: bool,
+    pub end_time: Micros,
+    pub digest: u32,           // Game::digest at the end
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Replay { pub header: ReplayHeader, pub events: alloc::vec::Vec<InputEvent> }
+
+impl Replay {
+    pub fn encode(&self, out: &mut alloc::vec::Vec<u8>);
+    pub fn decode(bytes: &[u8]) -> Option<Replay>;
+    /// Plays it again from the start; None for another ENGINE_VERSION.
+    pub fn player(&self) -> Option<ReplayPlayer>;
+    /// Runs it to its end and compares the digest.
+    pub fn verify(&self) -> bool;
+}
+
+pub struct ReplayPlayer { /* private */ }
+
+impl ReplayPlayer {
+    pub fn advance(&mut self, t: Micros);
+    pub fn session(&self) -> &Session;
+    pub fn done(&self) -> bool;
+}
+```
+
+```rust
+// settings.rs
+/// Everything bindable in play: the eight game actions, then the app's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum PlayAction {
+    Left = 0, Right = 1, SoftDrop = 2, HardDrop = 3, RotateCw = 4, RotateCcw = 5, Rotate180 = 6, Hold = 7,
+    Pause = 8, Restart = 9, Undo = 10,
+}
+
+impl PlayAction {
+    pub const COUNT: usize = 11;
+    pub const ALL: [PlayAction; 11];
+    pub const fn game(self) -> Option<Action>;
+    pub const fn from_index(i: u8) -> Option<PlayAction>;
+    pub fn label(self) -> TextId;
+}
+
+/// Two keyboard slots and two controller slots per action: [key 1, key 2, pad 1, pad 2]; 0 is empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bindings { pub slots: [[u16; 4]; PlayAction::COUNT] }
+
+impl Bindings {
+    pub fn defaults() -> Bindings;
+    /// The action a code is bound to, if any (a code is bound to at most one slot).
+    pub fn lookup(&self, code: u16) -> Option<PlayAction>;
+    /// Binds `code` to a slot. A code bound elsewhere moves here: returns the slot it left.
+    pub fn bind(&mut self, a: PlayAction, slot: usize, code: u16) -> Option<(PlayAction, usize)>;
+    pub fn clear(&mut self, a: PlayAction, slot: usize);
+}
+
+/// The ids of 7.10. A value is never reused, even when a setting goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum SettingId {
+    Das = 1, Arr = 2, Sdf = 3, Dcd = 4,
+    LockDelay = 10, MoveResets = 11, EntryDelay = 12, ClearDelay = 13, Hold = 14, Previews = 15,
+    InitialRotation = 16, InitialHold = 17, HalfTurns = 18, Kicks = 19, Randomizer = 20, Twists = 21,
+    FieldHeight = 22,
+    Ghost = 30, GhostStyle = 31, Skin = 32, Grid = 33, BoardSize = 34, Invert = 35,
+    ShowTime = 36, ShowLines = 37, ShowPps = 38, ShowKpp = 39, ShowAttack = 40, ShowLevelScore = 41,
+    ShowNotice = 42,
+    Pace = 50, CleanEvery = 51, Pulse = 52,
+    Language = 60, Countdown = 61, RestartHold = 62,
+    VigiliaGoal = 70, VigiliaStartLevel = 71, VigiliaCurve = 72, CarreraLines = 73, CarreraGravity = 74,
+    VelaMinutes = 75, OfrendaGravity = 76, CriptaRows = 77, TierraPace = 78,
+    TallerGravity = 79, TallerLevel = 80, TallerRubble = 81, TallerUndo = 82,
+}
+
+impl SettingId {
+    pub const fn from_u8(v: u8) -> Option<SettingId>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page { Handling, Rules, Looks, Screen, General, Mode(ModeId) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope { Handling, Rule, Look, Screen, General, ModeOption }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit { None, Ms, Times, Rows, Lines, Percent }
+
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    Toggle,
+    /// One of these labels; the value is the index.
+    Choice(&'static [TextId]),
+    /// A number. `special` names one value in words ("Instant" for ARR 0, "No limit" for 31 resets).
+    Number { min: u32, max: u32, step: u32, big_step: u32, unit: Unit, special: Option<(u32, TextId)> },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SettingDef {
+    pub id: SettingId,
+    pub page: Page,
+    pub scope: Scope,
+    pub kind: Kind,
+    pub default: u32,
+    pub label: TextId,
+    pub help: TextId,
+}
+
+/// Every setting, in page order. Settings pages are drawn from this table alone.
+pub fn setting_defs() -> &'static [SettingDef];
+pub fn setting_def(id: SettingId) -> &'static SettingDef;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum GhostStyle { Outline, Dots, Corners }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Skin { Solid, Hollow, Dotted, Calavera }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Grid { None, Dots, Lines }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShowStats { pub time: bool, pub lines: bool, pub pps: bool, pub kpp: bool, pub attack: bool, pub level_score: bool, pub notice: bool }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Looks {
+    pub ghost: Option<GhostStyle>,
+    pub skin: Skin,
+    pub grid: Grid,
+    pub previews: u8,
+    pub board_scale_pct: u8,
+    pub invert: bool,
+    pub show: ShowStats,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenPrefs { pub pace_ms: u16, pub clean_every_lines: u8, pub pulse: bool }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct General { pub lang: Lang, pub countdown: bool, pub restart_hold: bool }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings { /* private: values by id */ pub bindings: Bindings }
+
+impl Settings {
+    pub fn defaults() -> Settings;
+    pub fn get(&self, id: SettingId) -> u32;
+    /// Sets a value, moved into its range.
+    pub fn set(&mut self, id: SettingId, v: u32);
+    pub fn handling(&self) -> HandlingConfig;
+    pub fn rules(&self) -> Rules;
+    pub fn looks(&self) -> Looks;
+    pub fn screen(&self) -> ScreenPrefs;
+    pub fn general(&self) -> General;
+    /// Every Rule setting at its default and every option of `mode` (but the variant) at its default.
+    pub fn is_standard_for(&self, mode: ModeId) -> bool;
+}
+```
+
+```rust
+// save.rs
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Lifetime { pub games: [u32; 8], pub pieces: u64, pub lines: u64, pub play_ms: u64 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ReplayStore { /* private: (id, kind, bytes) */ }
+
+impl ReplayStore {
+    /// Keeps a replay; returns its id. `pinned` replays (a board's best) go last when room runs out.
+    pub fn put(&mut self, bytes: alloc::vec::Vec<u8>, pinned: bool) -> u16;
+    pub fn get(&self, id: u16) -> Option<&[u8]>;
+    pub fn remove(&mut self, id: u16);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveFile {
+    pub settings: Settings,
+    pub records: Records,
+    pub replays: ReplayStore,
+    pub suspended: Option<alloc::vec::Vec<u8>>,  // Session::encode of a run the app left
+    pub lifetime: Lifetime,
+    /* private: sections of a newer version, kept as they were */
+}
+
+impl SaveFile {
+    pub const MAX: usize = 256 * 1024;
+    pub fn new() -> SaveFile;
+    /// Never fails: a damaged or unknown section falls back to its defaults (and an unknown one is kept).
+    pub fn decode(bytes: &[u8]) -> SaveFile;
+    /// At most MAX bytes: unpinned replays go first, oldest first, then pinned ones (their records stay).
+    pub fn encode(&mut self) -> alloc::vec::Vec<u8>;
+}
+```
+
+### 7.2 How a session runs
+
+`Session` owns a `Game`, a `Handler`, the mode's state (`ModeRun`, private), the `Stats`, the replay log and the
+last clear notice. Handling outputs map to commands one to one (`Shift(Side)` to `Shift(Dir)`, `SoftOn(s)` to
+`SoftDrop(Some(..))`, and so on); game events map back to notices (`Spawned`, `Rotated`, `Held`, `Fell`).
+
+```text
+advance(t):
+  loop:
+    next = the earliest of game.next_deadline(), mode.next_deadline(), handler.next_deadline(), if <= t
+    none: break
+    at one moment the order is game, then mode, then handler:
+      game:    game.advance(next); its events go to the mode (on_lock, on_top_out), to the stats, and as
+               notices to the handler, whose outputs become commands at `next`
+      mode:    mode.on_deadline(next): rubble rising, time up, a grade's decay
+      handler: handler.advance(next); outputs become commands at `next`
+  game.advance(t); handler.advance(t)
+
+press(t, a):   advance(t); log (t, a, down); handler.press(t, a); outputs become commands at t;
+               game.set_held_input(from handler.held(): turn Cw, else Ccw, else Half; hold)
+release(t, a): the same with handler.release
+```
+
+A command's events can bring notices and those more outputs at the same moment; the loop drains them before it
+moves on (each notice gives at most one output, so it ends). The mode reacts to `Locked` (levels, goals, grade
+points, rubble refill) by calling `set_timing`, `add_garbage`, `stop` or `restart_board` at the lock's time.
+
+### 7.3 Clock and pause
+
+The app keeps one `GameClock` per run and reads it in every call: `t = clock.read(clock_ms())`. Pause freezes
+it (`pause`, `resume`); the session is told `release_all(t)` as the pause begins, which the replay log records.
+A gap over 2 s while running pauses the run (the app shows the pause screen). The countdown is game time 0 to
+1 s; play time is measured from the first piece.
+
+### 7.4 Modes
+
+Names are Spanish in both languages. Variants are part of a records board's key; options are not.
+
+| id | name | in English | variants | ends | record metric |
+|---|---|---|---|---|---|
+| 0 | **Vigilia** | Level climb: 15 levels of 10 lines; pieces fall faster each level. | 150 lines, Endless | the goal, or a top out | score, high |
+| 1 | **Carrera** | Line race: clear 40 lines as fast as you can. | 20, 40 (default), 100 lines | the goal | time, low |
+| 2 | **Vela** | Score attack: score all you can before the candle burns down. | 2 minutes, 3 minutes (default) | time up, or a top out | score, high |
+| 3 | **Ofrenda** | Calm: endless play with no hurry. A full board is cleared and play goes on. | one | the player leaves | none |
+| 4 | **Cripta** | Dig race: clear the rows of rubble as fast as you can. | 10 (default), 18, 100 rows | all rubble cleared | time, low |
+| 5 | **Catrina** | Expert trial: 200 lines; gravity climbs to instant by line 100, then the delays shrink. Earn a grade from 1 to 18, and the Catrina title. | one | 200 lines, or a top out | grade high, then lines high, then time low |
+| 6 | **Tierra** | Survival: rubble rises from below, faster and faster. Last as long as you can. | Calm, Standard (default), Fierce | a top out | time survived, high |
+| 7 | **Taller** | Practice: every setting applies. Choose the gravity and the rubble, undo a piece. No records. | one | the player leaves | none |
+
+Per mode (all integer; a game's `Timing` takes lock delay, move resets, entry delay and clear delay from the
+settings unless the mode fixes them):
+
+- **Vigilia.** Level = start level + lines / 10 (start level 1..15, an option; a start above 1 makes the run
+  custom). Gravity from the chosen curve (7.5) at the level, through level 20 (Endless keeps level 20's speed
+  beyond). 150 lines: the game stops at the lock that reaches 150. Score (7.6) shown with level and lines.
+- **Carrera.** Gravity option: None, Slow (one row a second, default), Climb (the standard curve by
+  1 + lines / 10), Instant. Stops at the lock that reaches the goal. Time shown to the second during play and to
+  the millisecond on the results.
+- **Vela.** The candle starts at the first piece; at the limit the game stops. Gravity: the standard curve by
+  1 + lines / 10. Score and time left shown.
+- **Ofrenda.** Gravity option: None, Slow (default), Climb (capped at level 10). A top out restarts the board
+  (`restart_board`, empty) and counts a fall. No score; lines, pieces and falls shown. No records; lifetime
+  lines count.
+- **Cripta.** The board starts with min(rows, 10) rows of rubble, each with one hole, never in the same column as
+  the row below (garbage stream). With 18 or 100 rows, after each lock the rubble is topped up from below to keep
+  10 rubble rows on the board while any remain to come. Done when `garbage_cleared` adds up to the rows. Gravity:
+  Slow. Rubble left shown.
+- **Catrina.** The mode fixes the timing by section of 20 lines (the player's lock, entry and clear settings do
+  not apply; handling, hold, previews, kicks, 180 and the randomizer do):
+
+  | lines | gravity | lock delay | entry delay | clear delay | entry after a clear |
+  |---|---|---|---|---|---|
+  | 0-19 | 1 row / 1000 ms | 500 ms | 200 ms | 300 ms | 200 ms |
+  | 20-39 | 1 row / 250 ms | 500 | 200 | 300 | 200 |
+  | 40-59 | 1 row / 60 ms | 500 | 200 | 250 | 200 |
+  | 60-79 | 1 row / 16 ms | 500 | 200 | 250 | 150 |
+  | 80-99 | 1 row / 4 ms | 500 | 150 | 200 | 150 |
+  | 100-119 | Instant | 500 | 150 | 200 | 150 |
+  | 120-139 | Instant | 450 | 150 | 150 | 100 |
+  | 140-159 | Instant | 400 | 120 | 120 | 100 |
+  | 160-179 | Instant | 350 | 100 | 100 | 80 |
+  | 180-199 | Instant | 300 | 100 | 80 | 80 |
+
+  Move resets: 15 throughout. **Grades** (our own system): the run starts at grade 1 with 0 points. A clear earns
+  `(base + 5 * combo) * (1 + section / 2)` points, base 10 / 25 / 40 / 60 for 1 to 4 lines, doubled for a full
+  twist and times 3/2 for a mini twist, `section = lines before the clear / 20`. While a piece is in play the
+  points fall by one every `decay(grade)` ms: 1200, 1000, 900, 800, 700, 650, 600, 550, 500, 450, 400, 360, 320,
+  290, 260, 230, 200, 180 for grades 1 to 18 (never below 0). At 100 points the grade rises (the rest carries),
+  at most 18. Clearing all 200 lines at grade 18 within 8 minutes earns the **Catrina** title (grade 19). Tune
+  with the owner on a device; the tables are data.
+- **Tierra.** A rubble row rises every interval: Calm starts at 12 s and shortens by 1 s every 30 s to 4 s;
+  Standard 8 s, by 0.5 s every 20 s, to 2 s; Fierce 5 s, by 0.5 s every 15 s, to 1 s. Each new row's hole is the
+  last row's column with chance 7 in 10, else another column (mode stream). Gravity: Slow. Time survived shown.
+- **Taller.** Every setting applies. Options: gravity None / Slow / Level n (1..20) / Instant; rubble at the
+  start 0..18 rows; undo on or off (the last 32 entries kept as `Game` snapshots; undo returns to the moment the
+  last piece entered and drops the replay, which is not kept in practice). A top out restarts the board as in
+  Ofrenda. No records.
+
+**Standard and custom.** A run is on the standard board when `Settings::is_standard_for(mode)` held at its start:
+every Rule setting at its default and every option of the mode (other than the variant) at its default.
+Handling and looks never matter. The records page shows the standard board, with the custom board one tap away.
+
+### 7.5 Gravity curves
+
+The **standard** curve gives the time per row at level L (1..20) as `(0.8 - (L - 1) * 0.007) ^ (L - 1)`
+seconds, rounded to the microsecond: level 1 is 1,000,000 us, level 2 is 793,000 us, down to under 1 ms at level
+20. It lives in `game-play` as a `const [Micros; 20]`; a test computes the formula with `f64` (tests may use
+floats) and compares every entry. **Gentle** at L is standard at `(L + 1) / 2`; **steep** at L is standard at
+`min(20, L + L / 2)`. Vigilia's curve option picks one; Slow is `Every(1 s)`.
+
+### 7.6 Points, attack
+
+Points (Vigilia and Vela; times the level unless said):
+
+| clear | points |
+|---|---|
+| single, double, triple, quad | 100, 300, 500, 800 |
+| mini twist with 0, 1, 2 lines | 100, 200, 400 |
+| twist with 0, 1, 2, 3 lines | 400, 800, 1200, 1600 |
+| a difficult clear with `streak_bonus` | the clear's points times 3/2 |
+| combo | 50 * combo |
+| clean board after 1, 2, 3, 4 lines | 800, 1200, 1800, 2000 (3200 for a quad with `streak_bonus`) |
+| soft drop, hard drop (not times the level) | 1 per row, 2 per row |
+
+Attack (a statistic in every mode, the rubble a clear would send): single 0, double 1, triple 2, quad 4; twist
+single 2, double 4, triple 6; mini twist single 0, double 1; +1 with `streak_bonus`; combo bonus by `combo`:
+0, 0, 1, 1, 1, 2, 2, 3, 3, 4, 4, 4, then 5; clean board +5.
+
+### 7.7 Statistics shown
+
+Time (m:ss during play, m:ss.mmm on the results), lines (and the goal), level, score, pieces per second, key
+presses per piece, attack per minute, and per mode: time left, rubble left, grade and its progress, falls. Which
+show is a Looks setting (7.10).
+
+### 7.8 Records
+
+One board per (mode, variant, standard or custom), five records each, ordered by the mode's metric (ties: the
+earlier date stays above). A finished, ranked run is offered to `Records::insert` with the date from
+`grimoire.now()`. Quits and practice enter nothing. Lifetime counts (games per mode, pieces, lines, play time)
+grow with every run.
+
+### 7.9 Replays
+
+A replay is the header (engine version, mode, variant, seed, the settings the run used, countdown, end time, the
+final digest) and the input events: each `(t, action, down)` as a varint of the milliseconds since the last
+event and one byte `action << 1 | down`. A 40-line race is about 2 KB, a 150-line climb about 10 KB. The app keeps
+the **last run of each mode** and the **best run of each board** (`ReplayStore`, pinned); a replay over 32 KiB is
+not kept. Replays play back at 1x on the play screen (8.3), and `verify` is how the tests prove determinism: a
+session driven by random inputs at random times, replayed from its log, ends with the same digest.
+
+### 7.10 Settings (ids are stable forever)
+
+Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `set`.
+
+| id | setting | page | scope | kind and range | default |
+|---|---|---|---|---|---|
+| 1 | DAS | Handling | Handling | 50..500 ms, step 1 (big 10) | 133 |
+| 2 | ARR | Handling | Handling | 0..200 ms, step 1 (big 10); 0 "Instant" | 0 |
+| 3 | Soft drop factor | Handling | Handling | 1..41 x, 41 "Instant" | 20 |
+| 4 | DCD | Handling | Handling | 0..200 ms, step 1 (big 10) | 0 |
+| 10 | Lock delay | Rules | Rule | 100..2000 ms, step 10 (big 100) | 500 |
+| 11 | Move resets | Rules | Rule | 0..31, 31 "No limit" | 15 |
+| 12 | Entry delay | Rules | Rule | 0..500 ms, step 10 | 0 |
+| 13 | Line clear delay | Rules | Rule | 0..1000 ms, step 10 (big 100) | 0 |
+| 14 | Hold | Rules | Rule | toggle | on |
+| 15 | Previews | Rules | Rule | 0..6 | 5 |
+| 16 | Initial rotation | Rules | Rule | toggle | off |
+| 17 | Initial hold | Rules | Rule | toggle | off |
+| 18 | 180 rotation | Rules | Rule | toggle | on |
+| 19 | Kicks | Rules | Rule | Standard kicks, No kicks | Standard |
+| 20 | Randomizer | Rules | Rule | 7-bag, 14-bag, Classic (random with history) | 7-bag |
+| 21 | Twists | Rules | Rule | T piece, All pieces, Off | T piece |
+| 22 | Field height | Rules | Rule | 22 rows, 24 rows | 22 |
+| 30 | Ghost piece | Looks | Look | toggle | on |
+| 31 | Ghost style | Looks | Look | Outline, Dots, Corners | Outline |
+| 32 | Block skin | Looks | Look | Solid, Hollow, Dotted, Calavera | Solid |
+| 33 | Grid | Looks | Look | None, Dots, Lines | Dots |
+| 34 | Board size | Looks | Look | 60..100 %, step 5 | 100 |
+| 35 | Light on dark | Looks | Look | toggle | off |
+| 36 | Show time | Looks | Look | toggle | on |
+| 37 | Show lines | Looks | Look | toggle | on |
+| 38 | Show pieces per second | Looks | Look | toggle | on |
+| 39 | Show keys per piece | Looks | Look | toggle | off |
+| 40 | Show attack | Looks | Look | toggle | off |
+| 41 | Show level and score | Looks | Look | toggle | on |
+| 42 | Show clear words | Looks | Look | toggle | on |
+| 50 | Screen pace | Screen | Screen | 100..400 ms, step 50 | 200 |
+| 51 | Clean the board | Screen | Screen | At pauses only, Every 10 lines, Every 20 lines, Every 40 lines | At pauses only |
+| 52 | Keep the board fast | Screen | Screen | toggle (the pulse, 8.5) | on |
+| 60 | Language | General | General | English, Español | English |
+| 61 | Countdown | General | General | toggle | on |
+| 62 | Restart by holding | General | General | toggle (hold R 0.4 s; off: at once) | on |
+| 70 | Vigilia: goal | Mode(Vigilia) | ModeOption | 150 lines, Endless (the variant) | 150 lines |
+| 71 | Vigilia: start level | Mode(Vigilia) | ModeOption | 1..15 | 1 |
+| 72 | Vigilia: gravity curve | Mode(Vigilia) | ModeOption | Standard, Gentle, Steep | Standard |
+| 73 | Carrera: lines | Mode(Carrera) | ModeOption | 20, 40, 100 (the variant) | 40 |
+| 74 | Carrera: gravity | Mode(Carrera) | ModeOption | None, Slow, Climb, Instant | Slow |
+| 75 | Vela: minutes | Mode(Vela) | ModeOption | 2, 3 (the variant) | 3 |
+| 76 | Ofrenda: gravity | Mode(Ofrenda) | ModeOption | None, Slow, Climb | Slow |
+| 77 | Cripta: rows | Mode(Cripta) | ModeOption | 10, 18, 100 (the variant) | 10 |
+| 78 | Tierra: pace | Mode(Tierra) | ModeOption | Calm, Standard, Fierce (the variant) | Standard |
+| 79 | Taller: gravity | Mode(Taller) | ModeOption | None, Slow, Level, Instant | Slow |
+| 80 | Taller: level | Mode(Taller) | ModeOption | 1..20 | 1 |
+| 81 | Taller: rubble | Mode(Taller) | ModeOption | 0..18 rows | 0 |
+| 82 | Taller: undo | Mode(Taller) | ModeOption | toggle | on |
+
+A new setting takes the next free id and one row of `setting_defs()`; the pages, the storage and the clamping
+follow from the table. The variant settings (70, 73, 75, 77, 78) remember the variant last chosen on the mode's
+intro page; `Start.variant` is what a run uses, and `is_standard_for` ignores them. Previews and field height are
+Rule settings, so changing them moves a run to the custom board; ghost and every Look are not.
+
+**Default bindings** (`Bindings::defaults`; evdev codes; key 1, key 2, pad 1, pad 2):
+
+| action | key 1 | key 2 | pad 1 | pad 2 |
+|---|---|---|---|---|
+| Move left | Left 105 | | D-pad Left 546 | |
+| Move right | Right 106 | | D-pad Right 547 | |
+| Soft drop | Down 108 | | D-pad Down 545 | |
+| Hard drop | Space 57 | | D-pad Up 544 | |
+| Rotate right | Up 103 | X 45 | East 305 | North 307 |
+| Rotate left | Z 44 | Left Ctrl 29 (2.3) | South 304 | |
+| Rotate 180 | A 30 | | West 308 | |
+| Hold | C 46 | Left Shift 42 (2.3) | L1 310 | R1 311 |
+| Pause | F1 59 | P 25 | Start 315 | |
+| Restart | R 19 | | Select 314 | |
+| Undo (practice) | U 22 | | L2 312 | |
+
+(2.3): a lone modifier reaches no app under Grimoire 2.5; the slot is kept for the day it does.
+
+### 7.11 The save file (`state/runtime.bin`)
+
+```text
+magic    4 bytes  "GSAV"
+version  1 byte   1
+sections, each:   tag u8, length u32 LE, payload, check u32 LE (FNV-1a 32 of the payload)
+  1 SETTINGS  (id u8, value varint) pairs; unknown ids skipped, missing ids take their default
+  2 BINDINGS  (action u8, slot u8, code u16 LE) triples; a missing triple takes its default; code 0 = empty
+  3 RECORDS   (mode u8, variant u8, standard u8, count u8, then per record: length u8 and its fields in
+              Record's order, varints; a longer entry from a newer version is read for the fields known)
+  4 REPLAYS   (id u16, pinned u8, length u32, the replay's bytes)
+  5 SUSPEND   (engine u16, Session::encode bytes)
+  6 LIFETIME  varints in Lifetime's order
+```
+
+A section whose check fails, or that does not parse, takes its defaults; a tag this version does not know is
+kept as it was and written back. The file is at most 256 KiB; replays give way first (`SaveFile::encode`).
+
+### 7.12 Tests the lane writes
+
+Every mode's rules (ends, goals, levels, timing switches, rubble top-up, rising rubble, falls, grades with decay
+and the title); points and attack tables; records order and ties, standard and custom; replay round trip and
+`verify` over 200 random sessions per mode; `GameClock` across the u32 wrap, pauses and a gap; the save file
+round trip, a damaged section, an unknown section kept, the size cap; settings clamping; every `SettingId` has
+one def and the ids are unique; every `TextId` has English and Spanish with no em dash; the gravity table against
+the formula.
+
+---
+
+## 8. `game-app`: the Grimoire app
+
+Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/app`. Depends on `game-core`,
+`game-handling`, `game-play`. No other dependency.
+
+### 8.1 Shape of the crate
+
+- `abi.rs`: the imports of 2.2 behind `#[cfg(target_arch = "wasm32")]` with
+  `#[link(wasm_import_module = "grimoire")]` and `"grimoire_kit"`, and a `trait Host` with every call the app
+  makes. `WasmHost` calls the imports; `RecHost` (tests, native) records commands, answers metrics as KIT.md's
+  table does, measures text as `bytes * px * 55 / 100`, and charges fuel by APPS.md's table, so screens,
+  budgets and the pacer are tested natively.
+- `lib.rs`: the exports (2.1) and the one global `App` (a `static` behind a single-threaded cell).
+- `brand.rs`: `NAME = "Muertris"`, `ID = "muertris"`, `VERSION` (from Cargo), `AUTHOR = "ganten1998"`,
+  `REPOSITORY = "https://github.com/ganten1998/muertris"`. Nothing else names the game.
+- `keys.rs`: code names for display (keyboard and pad), fixed menu keys, routing.
+- `screens/`: one module per screen (8.3). `render/`: layout, board, skins, ornaments, digits, the pacer.
+- `text.rs`: the app's own strings, English and Spanish (`play` has its own).
+- `persist.rs`: `state_get` at start, `SaveFile`, when to write (8.7).
+
+### 8.2 Keys and routing
+
+`kit_event(KEY, code, mods, down, 0)`: the app reads `clock_ms()`, then routes by screen.
+
+- **Play.** `Bindings::lookup(code)`: a game action goes to `session.press/release(t, action)`; Pause, Restart
+  and Undo act on their press (Restart held 0.4 s unless "Restart by holding" is off; Undo only in Taller). The
+  call returns **0** (the picture follows on the asked-for passes, 8.5) except for Pause and a restart, which
+  return 1. Modifier bits are ignored.
+- **Menus** use fixed keys, not the bindings: Up / Down move the focus, Left / Right change the focused value
+  (Page Up / Page Down by the big step, or turn a page in a list), Enter, keypad Enter and Space act, Backspace
+  goes back; on a pad the D-pad, South acts, East goes back, Start acts. A key in a menu returns 1.
+- **Esc** never reaches the app (Grimoire's back closes it; 2.3).
+- Releases of actions that are not held (a key pressed in a menu and let go in play) are ignored by handling.
+- Touch: `TAP` on a hit region acts like Enter on it; in play the only region is the pause mark (top corner).
+  No `app_pointer`, no on-screen pad in this phase.
+
+### 8.3 Screens
+
+| screen | shows | keys and touch | goes to |
+|---|---|---|---|
+| Title | the calavera, the name (DISPLAY role), a papel picado rule; rows: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
+| Mode select | eight rows: name and the short description, the board's best under each; paged with `list_page` and `pager` | menu keys; tap | Mode intro |
+| Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start | menu keys; Enter on Start | Play (countdown) |
+| Play | 8.4 | bindings; tap the pause mark | Pause, Results |
+| Pause | a card over the board: Resume, Restart, Quit to menu, the controls in one line | menu keys, Pause again resumes | Play, Mode intro |
+| Results | the end in words, the big number (time, score, grade), statistics, "New best" and its rank, rows: Again (also R and Enter), Watch replay, Records, Menu | menu keys | Play, Replay, Records, Mode select |
+| Records | mode chips, variant chips, Standard / Custom, five records with date; a row opens its replay | menu keys | Replay |
+| Replay | the play screen driven by `ReplayPlayer`, "Replay" in the header, pause and quit | Pause, Backspace | Records or Results |
+| Settings | rows: Handling, Rules, Looks, Screen, Controls, General, About | menu keys | each page |
+| Settings page | rows from `setting_defs()` for the page: a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); "Reset this page" at the foot | menu keys | back |
+| Controls | one row per PlayAction with four chips: key 1, key 2, pad 1, pad 2 (key names; empty shows "-"); Reset to defaults | Enter or tap a chip: capture | Capture |
+| Capture | "Press a key or button for Rotate right", Clear and Cancel buttons; the next key pressed is bound (any key, Backspace too); pressing the key already in the slot clears it; 6 s of nothing cancels | any key; tap | Controls, with a toast when a key moved from another action |
+| Help | how to leave (two-finger swipe up, or Esc), the default keys, "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller", "Shift and Ctrl alone do not reach apps yet: use C and Z", the modes in a sentence each, "No sound: the devices have no speaker for apps" | menu keys | back |
+| About | name, version, license, the repository, the Grimoire version (`kit.version`), the kit level | | back |
+
+### 8.4 The play screen
+
+**Layout** (from the body size each pass; recomputed when it changes, which also redraws everything):
+
+```text
++---------------------------------------------------------------+
+| (calavera) VIGILIA     papel picado rule            (II pause) |  header, static
+| HOLD          +--------------------------+  NEXT              |
+| [ piece ]     |                          |  [ piece ]         |
+|               |     the board, 10 x 22   |  [ piece ]         |
+| TIME   1:23   |                          |  [ piece ] ...     |
+| LINES  37/40  |                          |                    |
+| LEVEL  4      |                          |  clear words       |
+| PPS    1.92   |                          |                    |
+|               +--------------------------+                    |
+| . . . pulse marks                                              |
++---------------------------------------------------------------+
+```
+
+- Cell size `c = min((H - header - 2 * MARGIN) / visible_rows, (W - 2 * side_min) / 10) * board_size% `,
+  integer pixels; `side_min` is 4.5 preview cells plus MARGIN. Preview cells are `c * 3 / 5` for hold and the
+  first next piece and `c / 2` for the others. On the Scribe in portrait (1860 x 2480) that is a cell of about
+  96 px; in landscape (2480 x 1860) about 76 px; on the Manta (1920 x 2560) about 100 px; on the Nomad
+  (1404 x 1872) about 74 px. Layout tests cover these and a 1200 x 900 desktop body.
+- **Frame**: a thick-and-thin double rule (3 px and 1 px, 4 px apart) with small lozenge corners, all
+  axis-aligned rectangles.
+- **Blocks**: a block is the cell less a 1-pixel gap per 12 pixels of cell (at least 1). Skins, each at most 6
+  rectangles a block: **Solid** (one fill), **Hollow** (an outline `c / 8` thick), **Dotted** (an outline and a
+  2 x 2 grid of dots), **Calavera** (a hollow block with two eye squares and a tooth line). Garbage is drawn as
+  the skin with a diagonal of three small squares, so rubble reads as rubble in every skin.
+- **Ghost**: **Outline** (a 2 px outline inset 3 px), **Dots** (four dots a cell), **Corners** (four short
+  corner marks). Never a faint copy of the piece.
+- **Grid**: None, **Dots** (a 2 x 2 dot at each empty cell's centre), **Lines** (1 px rules between columns
+  and rows).
+- **Clearing rows** (with a line clear delay above 0) are drawn as a papel picado pattern for the delay.
+- **Numbers** that change during play (time, lines, level, score, pps, keys per piece, attack, the countdown)
+  use the app's own 1-bit pixel digits (5 x 7 design pixels plus `:` `.` `/` `-`, merged into runs of
+  rectangles), so their pixels are pure black or white under a fast refresh. Labels that never change in play
+  use kit text.
+- **Clear words** ("Twist double", "Quad", "Streak x3", "Combo 4", "Clean board"; Spanish "Giro doble",
+  "Cuádruple", "Racha x3", "Combo 4", "Tablero limpio") in the notice zone, kit text, CAPTION role, cleared
+  1.5 s after they appear.
+- **Light on dark** swaps ink and paper everywhere on the play screen (the app fills the body black first).
+- **Game over**: a papel picado curtain across the board's top and "Fin" (or the goal's word); never the board
+  filling row by row.
+- The calavera mark and the papel picado flags are pixel art drawn with rectangles: the calavera on a 12 x 12
+  design grid (about 12 rectangles), a flag 8 x 6 design pixels with two cut-outs (5 rectangles).
+
+**Budget.** Worst case (a full board in Calavera skin with a dotted grid, six previews, every statistic): under
+2,500 commands and under 6,000,000 instructions. `RecHost` tests hold the play screen to that.
+
+### 8.5 The refresh plan
+
+The host's rules (2.5) decide how play feels. Three app-side rules follow from them.
+
+1. **Play draws on asked-for passes only.** While a run is live (countdown or playing) the app calls
+   `request_redraw(100)` in every pass, and keys return 0. Each pass then comes about 100 ms after the last and
+   is refreshed `Fast`, never `Ui`, so no thirtieth-refresh flash during play.
+2. **Zones, one per pass, paced.** The play screen is cut into zones: **Board** (the field, the piece, the
+   ghost, clear rows, the countdown), **Notice**, **Next**, **Hold**, **Stats**, and the **pulse** marks. The
+   renderer keeps, for each zone, the content last drawn (`shown`) and when it last changed (`sent_at`). In each
+   pass it builds the target content from `session.view()` and draws:
+   - at most **one** zone from its target: the first that differs from `shown`, in the order Board, Notice,
+     Next, Hold, Stats, whose `sent_at` is at least **pace** ago (Screen pace, default 200 ms);
+   - every other zone from `shown`, so it does not change;
+   - if no zone was sent and the run is live, one **pulse** mark toggles (a 4 x 4 px square under the stats
+     column; `max(2, pace / 100 + 1)` marks taken in turn, so each mark too waits a pace before it changes
+     again).
+   So every pass changes something (it stays chained and nothing is cleaned in play), one pass's changed
+   box lies inside one zone (no union of far-apart changes), and no part of the screen is changed again before
+   its last fast refresh has had `pace` to finish (nothing queues in the driver). The board shows at most every
+   `pace`; the other zones fill the passes between. The first pass of the play screen (entering, resuming,
+   after a size change) draws every zone from its target.
+3. **Cleaning happens at rests.** Pause, the end of a run and leaving the play screen stop the pulse and the
+   requests; the host then cleans everything the fast refreshes touched (one flash of that part). With "Clean the
+   board every N lines", the app takes a **cleaning rest** after the clear that passes a multiple of N: the game
+   clock pauses for 500 ms (not counted), the held actions are released, no zone changes and no pulse, so the
+   host's clean runs; then play resumes. "Keep the board fast" off turns the pulse off (the host will then clean
+   the board whenever it rests 150 ms).
+
+The pacer is a pure function of `(shown, target, sent_at, now, pace, live)` and is unit-tested natively: one
+zone a pass, the order, the pace per zone, the pulse rotation, the first full pass, rests. `tools/host-sim`
+checks the same against its model of the host (9).
+
+### 8.6 Lifecycle
+
+- `app_status_bar` returns 0: the game is full screen, and a status bar's minute would be a `Ui` pass in the
+  middle of play.
+- First `app_draw`: `state_get` into a 256 KiB buffer, `SaveFile::decode`, the language, the Title.
+- `app_stop`: a live or paused run is suspended (`Session::encode` into `suspended`), then the save is written.
+- A body size change (Grimoire rotated) re-lays the screen out and draws everything.
+- Seeds: splitmix64 of `now()` (epoch seconds), `clock_ms()` and a counter.
+
+### 8.7 When the save is written
+
+Never while a run is live (the host writes the file after every call that sets it). Written at: the results of
+a run (records, replay, lifetime), pause (the run suspended, so a battery that dies keeps it), leaving a settings
+page or the Controls page, and `app_stop`. A run resumed from `suspended` starts on the pause screen with a fresh
+`GameClock`.
+
+### 8.8 Menus with the kit
+
+Kit elements in the theme in use (Gothic or Classic): titles in the DISPLAY role, rows (`row`, 118 px, with
+icon and switch), `select`, `chip`, `button`, `card`, `divider`, `pager` under paged lists (`list_page`), the
+theme's MARGIN, GAP and PAD. Icons from Grimoire's names (`gamepad`, `gear`, `clock`, `hourglass`, `eye`,
+`library`, `language`). The focused row is drawn with style 1 (selected). Menus are refreshed as Grimoire's own
+screens are (`Ui`, with its flash every thirtieth).
+
+### 8.9 Packaging (`tools/pack`)
+
+`pack` (after `cargo build -p game-app --release --target wasm32-unknown-unknown`) writes `dist/<ID>/`:
+`app.wasm`, `icon.ico` (the calavera as 32 x 32 and 64 x 64 32-bit BMP entries, drawn from the same pixel art)
+and `package.yaml`:
+
+```yaml
+name: Muertris
+id: muertris
+version: 0.1.0
+type: app
+author: ganten1998
+description: A falling-block puzzle game for e-ink, with a Día de Muertos look.
+license: GPL-3.0-or-later
+min_grimoire_version: 2.3.0
+platforms: [all]
+repository: https://github.com/ganten1998/muertris
+artifact:
+  path: app.wasm
+  sha256: <computed>
+  size: <computed>
+capabilities: [storage:app-local]
+spec:
+  runtime: wasm
+  entry: _start
+  icon: icon.ico
+  icon_sha256: <computed>
+  icon_size: <computed>
+  status_bar: false
+```
+
+Name, id, version, author and repository come from `brand.rs`. `pack` refuses an `app.wasm` over 512 KiB or one
+that imports anything outside 2.2's list. Installing is the owner's: copy `dist/muertris/` into the device's
+`grimoire/packages/import/` with Developer mode on (2.8). No session installs anything.
+
+`docs/DEVICE-TEST.md` (L4) is the owner's checklist: install by the import folder; keys and a pad with Shortcuts
+on and off; Esc and the swipe suspend and resume; pace 150 / 200 / 250 on the Scribe and the Manta (moves
+arriving in bursts mean the pace is too low); no flash in play; the clean at pause; ghosting after 40 lines with
+cleaning off; every skin legible; landscape.
+
+---
+
+## 9. `tools/host-sim`: the app run outside Grimoire
+
+A native binary (and its tests) that loads `app.wasm` with **wasmi =2.0.2** (`default-features = false`,
+features `std`, `validate`, `auto-dispatch`, as Grimoire's `rust/Cargo.toml`) and `Config::default()` with
+`consume_fuel(true)`, links fake `grimoire` and `grimoire_kit` imports, and runs scripts.
+
+- **Imports**: every call of 2.2 (and the rest of level 1, so any module Grimoire would open opens here) with
+  their exact signatures. Drawing goes into an 8-bit gray canvas (fills and outlines exact; text as a built-in
+  8 x 8 bitmap font scaled to the height; kit elements as their frames and labels). Metrics as KIT.md's table
+  (Gothic values). `clock_ms` is the script's clock. `state_get`/`state_set` use a file. `request_redraw`
+  follows the host's rule (one standing, the soonest, 100 ms at least).
+- **Budget**: fuel 30,000,000 per call, with the charges of APPS.md and KIT.md taken per import (text charges
+  from the bitmap font's widths); the command, hit and text limits enforced. Every call reports fuel used and
+  commands; a script fails when a call passes **50%** of the budget or 2,500 commands.
+- **The host's refresh model**: 2.5 implemented as Grimoire's `apphost_tick` does it (input-owed passes `Ui`,
+  asked-for passes `Fast` or `Ui` by the chained rule, the clean of worn parts after 150 ms, every 30th
+  `Ui` a `Full`), with a panel model: a refresh rectangle is busy for 188 ms (`Fast`), 271 ms (`Ui`), 341 ms
+  (`Clean`, `Full`); a refresh overlapping a busy one queues behind it. The log lists every refresh with its
+  mode, rectangle, start and how long it waited.
+- **Scripts**: lines of `clock +N`, `key CODE down|up`, `tap ID`, `draw`, `run MS` (asked-for passes as the
+  host would draw them), `png PATH`, `expect ...` (no `Ui`/`Clean`/`Full` refresh while live, no queued
+  refresh, fuel under a share, a status line). Scripts live in `tools/host-sim/scripts/`.
+- **The word check** (section 15) is this crate's test `words.rs`.
+
+Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/host-sim/scripts/race.txt
+--out build/sim/`.
+
+---
+
+## 10. Gates
+
+`make check` (L4 writes the Makefile; it runs with the rustup toolchain of section 3):
+
+1. `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` (native).
+2. `cargo test --workspace` (native: core, handling, play, app with `RecHost`, host-sim, the word check).
+3. `cargo build -p game-app --release --target wasm32-unknown-unknown`; size under 512 KiB.
+4. `host-sim` over every script in `tools/host-sim/scripts/`: a 40-line race, a level climb to level 5, a
+   dig race, a Catrina run past line 100, the menus end to end, a suspend and resume, settings changes, both
+   field heights, every skin, light on dark, each body size of 8.4.
+5. `pack` builds `dist/muertris/` and its manifest matches the files.
+
+---
+
+## 11. Room to grow
+
+- **A mode** is one `ModeId`, one `ModeInfo` row, one `ModeRun` variant with `on_start`, `on_lock`,
+  `on_deadline`, `next_deadline`, `hud` and `outcome`, its strings, and its options as settings rows. Records,
+  replays, the intro page and the mode list follow from the table.
+- **A setting** is one id and one `SettingDef`; the page, storage and clamping follow.
+- **A skin** is one const table of rectangles on a 12 x 12 design grid; ghost styles and grids likewise.
+- **Storage** is versioned TLV with checked sections and kept unknown sections, so a newer version and an older
+  one can share a save.
+- **Replays** carry the engine version; a rules change bumps it and old replays say so instead of misplaying.
+- **Front-ends**: `core`, `handling` and `play` know nothing of Grimoire. The native Kindle front-end (13), a
+  desktop build, or a later two-player link are new crates over the same three.
+- **The host**: section 12's changes each slot in without changing the game: event times feed the same
+  `press(t, ..)`, lone modifiers become bindable codes that already sit in the defaults, a host pacing or A2
+  hint makes `pace` lower.
+
+---
+
+## 12. Notes for Grimoire's host (proposals for the owner)
+
+None of these is needed to ship; each would make play better on every device. They are Grimoire changes, for its
+own issue and branch.
+
+1. **Lone modifiers for apps.** While an app is open, pass Shift, Ctrl, Alt and Meta presses and releases to it
+   as KEY events (codes 42, 54, 29, 97, 56, 100, 125, 126), leaving Grimoire's shortcut decoder as it is
+   (`hidkeys_event` returns nothing for them today). Then Shift for hold and Ctrl for rotate left work, as in
+   every competitive layout.
+2. **The event's time.** Put the input's own time (CLOCK_MONOTONIC ms, low 32 bits, the base `clock_ms` uses) in
+   KEY's `c`, now always 0 (a kit level 2 meaning). The game would place each input at its real moment
+   whatever the host was doing.
+3. **Pace asked-for fast passes by the panel**, as input passes are (`display_fast_busy`): draw a due request
+   when the last fast refresh has ended, so passes never queue behind each other. The app's pace setting could
+   then go to 100 ms.
+4. **A2 for binary apps.** A manifest hint (`spec.panel: binary`) or a kit call asking for A2 on fast passes of
+   an app whose play screen is pure black and white: about 94 ms a refresh instead of DU's 188.
+5. **Hold the clean.** A kit call `clean_hold(on)` that keeps the clean of fast refreshes back while on (the
+   pulse does this now by changing a few pixels every pass).
+6. **Releases on detach.** When a keyboard or controller goes away, send the app a release for every key or
+   button still held on it (and a kit event saying a device left, so a game can pause).
+7. **Esc for apps that ask.** A manifest flag letting an app receive Esc, the two-finger swipe still leaving.
+8. **Audio.** A host call for short sounds, for devices that have a speaker (none of the e-ink ones do).
+
+---
+
+## 13. Later: the native Kindle front-end
+
+BRIEF.md's plan (its own A2 scheduler with waveform feedback, evdev with kernel event times, controllers through
+the Bluetooth helper) becomes a new crate, `crates/kindle`, over the same `core`, `handling` and `play`, with
+Grimoire's display and input modules vendored as BRIEF.md describes. Nothing in the three pure crates assumes the
+app host: time is passed in, input arrives as `press(t, action)`, the screen reads a `View`. The renderer's zones
+map onto that scheduler's zones. Not built in this phase.
+
+---
+
+## 14. Lane contracts
+
+Four lanes work in parallel, each in its own git worktree, each on its own branch from `origin/dev`:
+
+```sh
+cd ~/Library/Caches/muertris
+git fetch origin
+git worktree add ~/Library/Caches/muertris-<lane> -b <branch> origin/dev
+```
+
+Rules for every lane:
+
+- Read this document whole, and LEGAL.md's "Terms to avoid".
+- Own only the files listed for the lane. Create the two shared root files of section 4 with the `awk`
+  commands, byte for byte; touch no other lane's files. A crate the lane needs and does not own (another lane's
+  crate) is either **merged in** from that lane's pushed branch (`git merge origin/<branch>`: the lanes own
+  disjoint files, so this is clean) or, until it exists, **stubbed locally** from the signatures in this
+  document and never added to git.
+- Never commit `Cargo.lock`, `target/`, `dist/` or `build/`. Add files by name; never `git add -A` or
+  `git add .`.
+- Commit with the repository's configured author (never `-c user.*`). Messages say what and why, and end with
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Small commits.
+- Push the branch to `origin` as work lands. Do not merge into `dev`; the integrator merges L1, L2, L3, L4 in that
+  order and commits `Cargo.lock`.
+- Build with the rustup toolchain on `PATH` (section 3). At most one cargo build at a time. Never touch a
+  Grimoire worktree except reading `~/Library/Caches/grimoire-grimacs-ro`. Never run a GUI binary,
+  never install anything on a device.
+- Section 15's words, in code, comments, docs, strings, commit messages and branch names.
+- A change to a public signature in this document needs the integrator's word; write it in the lane's report
+  instead of making it.
+- Finish with: tests green (`cargo test` of the lane's crates), `cargo clippy -D warnings` clean on them, the
+  lane's report (what was built, what deviates from this document and why, what is left).
+
+### L1: core rules
+
+- **Branch** `lane/l1-core`, worktree `muertris-l1`.
+- **Owns** `crates/core/**`.
+- **Builds** `game-core` exactly as section 5: shapes, kicks, PCG32, the three randomizers, the queue, the board,
+  the game state machine, events, snapshots, digests.
+- **Tests** section 5.3, including the determinism property and the PCG32 vectors. `#![no_std]` holds (a test
+  build for `wasm32-unknown-unknown` of the crate: `cargo build -p game-core --target wasm32-unknown-unknown`).
+- **Depends on** nothing. Nobody waits on L1 to start, but L3 merges `origin/lane/l1-core` as soon as it has
+  `Game` working, so push early (types first, then behaviour).
+
+### L2: handling and the host simulator
+
+- **Branch** `lane/l2-handling`, worktree `muertris-l2`.
+- **Owns** `crates/handling/**` and `tools/host-sim/**`.
+- **Builds** `game-handling` exactly as section 6, then `tools/host-sim` as section 9: wasmi `=2.0.2` with
+  Grimoire's features and config; every import of section 2.2 and the rest of kit level 1 with their exact
+  signatures; the budget model; the host refresh model and panel model; the script runner; PNG output (`png`
+  0.17); the word check test (section 15). Its own tests use small modules written in the WebAssembly text
+  format (`wat` as a dev-dependency) or byte by byte; it must not depend on `game-app`.
+- **Tests** section 6.2's timelines and the determinism property; for host-sim: each charge against a hand sum,
+  the redraw rule, chained and rested passes, the clean after 150 ms, the 30th `Ui`, a queued overlap, a
+  call stopped at the budget, the word check over the repository.
+- **Depends on** nothing.
+
+### L3: play (modes, scoring, records, replays, settings, the save file)
+
+- **Branch** `lane/l3-play`, worktree `muertris-l3`.
+- **Owns** `crates/play/**`.
+- **Builds** `game-play` exactly as section 7: `GameClock`, the session loop of 7.2, the eight modes of 7.4 with
+  the curves of 7.5, points, attack and grades (7.6), stats, records, replays, the settings model and its table
+  (7.10) with the default bindings, the save file (7.11), and the crate's strings in English and Spanish.
+- **Tests** section 7.12.
+- **Depends on** L1 and L2: merge `origin/lane/l1-core` and `origin/lane/l2-handling` when they have what you need;
+  before that, write the data parts (settings, bindings, save file, records, replay codec, strings, curves,
+  points, grades) against local stubs.
+
+### L4: the app
+
+- **Branch** `lane/l4-app`, worktree `muertris-l4`.
+- **Owns** `crates/app/**`, `tools/pack/**`, `Makefile`, `docs/DEVICE-TEST.md`, and `README.md` (a short
+  update: what the game is, how to build, how to install by the import folder).
+- **Builds** section 8: the ABI and `Host` trait with `WasmHost` and `RecHost`; the exports; routing; every
+  screen of 8.3; the play screen of 8.4 with layout, frame, skins, ghost styles, grids, pixel digits, the calavera
+  and papel picado; the pacer and pulse of 8.5; lifecycle and saving (8.6, 8.7); menus with the kit (8.8); the
+  app's strings in English and Spanish; `pack` (8.9); the Makefile targets of section 10.
+- **Tests** natively with `RecHost`: navigation through every screen by keys and taps; key routing (bindings,
+  menu keys, ignored releases, restart hold); the pacer's rules; command and fuel budgets of the worst play pass
+  and of each menu; layout at each body size of 8.4; persistence moments (no `state_set` while live); `pack`
+  output (sizes, digests, manifest fields). Once L2 is merged: `host-sim` scripts of section 10.
+- **Depends on** L3 (and through it L1 and L2): merge `origin/lane/l3-play` when it has `Session` and `Settings`;
+  before that, build the ABI, the menus, the renderer and the pacer against local stubs of `View`, `Settings`
+  and `setting_defs`.
+
+### Integration (after the lanes)
+
+Merge `lane/l1-core`, `lane/l2-handling`, `lane/l3-play`, `lane/l4-app` into `dev` in that order, commit `Cargo.lock`, run `make
+check`, then an adversarial review of the whole against this document, then fixes. The owner installs.
+
+---
+
+## 15. Words
+
+From LEGAL.md, for everything in this repository except LEGAL.md itself (which names them on purpose):
+
+- Never the original game's name or any word built on it; never its trademark word for the pieces, nor the
+  generic maths word that shares its prefix; never the name or
+  the abbreviation of the standard rotation system (say **standard kicks**, **rotate right**, **rotate left**);
+  never the spin term named after the T piece (say **twist**, **mini twist**; `spin` is fine in code); never the
+  folk tune; never another game's name, including any game this one learned from.
+- Use **piece** for the falling shapes (the letters I O T S Z J L are fine), **quad** for four lines,
+  **streak** for consecutive difficult clears, **clean board** for an empty board after a clear.
+- Mode names are the eight of 7.4. Describe modes in plain words ("line race", "level climb", "score attack",
+  "calm", "dig race", "expert trial", "survival", "practice").
+- No em dashes anywhere.
+
+- Avoid the other genre words LEGAL.md lists (the mode names other games use, the rule book's name, the words
+  for a streak bonus and an emptied board); the words of the bullet above are ours.
+
+The word check (`tools/host-sim/tests/words.rs`) walks the files git tracks, skips `docs/LEGAL.md`, and fails on
+any listed word, case-insensitively (the three-letter abbreviation as a whole word only). The list is LEGAL.md's
+"Terms to avoid" plus the name of any game this one learned from; it is stored ROT13-encoded so the words never
+appear in the repository in plain text; add to it the same way. The check also fails on an em dash in any
+tracked text file but LEGAL.md.
