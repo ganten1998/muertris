@@ -483,6 +483,12 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     if let Some(left) = v.hud.rubble_left {
         line.push_str(&format!(" rubble={left}"));
     }
+    if let Some(falls) = v.hud.falls {
+        line.push_str(&format!(" falls={falls}"));
+    }
+    if let Some(grade) = v.hud.grade {
+        line.push_str(&format!(" grade={}", grade.0));
+    }
     host.status(&line);
 }
 

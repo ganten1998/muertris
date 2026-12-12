@@ -23,7 +23,7 @@ WASM_MAX := 524288
 SCRIPTS := $(sort $(wildcard tools/host-sim/scripts/*.txt))
 # The body sizes of DESIGN.md 8.4 besides host-sim's own (1860 x 2480), and the scripts run at each.
 SIM_SIZES := 2480x1860 1920x2560 1404x1872 1200x900
-SIZE_SCRIPTS := menus looks race
+SIZE_SCRIPTS := menus looks race gallery
 
 .PHONY: check fmt fmt-check clippy test wasm sim pack scripts clean-sim toolchain
 

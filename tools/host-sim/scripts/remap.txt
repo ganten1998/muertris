@@ -1,0 +1,86 @@
+# Keys: Hard drop moved from Space to J on the Controls page, played, kept across a relaunch, reset.
+# Written by `make scripts` (crates/app/src/bot.rs): a plain player's inputs, replayed on app.wasm.
+draw
+press 108
+press 108
+press 28
+run 400
+press 108
+press 108
+press 108
+press 108
+press 28
+run 400
+press 108
+press 108
+press 108
+press 28
+run 400
+expect status~ screen=capture
+press 36
+run 400
+png controls-moved.png
+press 14
+press 14
+run 400
+press 28
+run 400
+press 108
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+press 57
+run 200
+expect status~ pieces=0
+press 36
+run 200
+expect status~ pieces=1
+press 36
+run 200
+expect status~ pieces=2
+expect fast-only
+expect no-queue
+press 59
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status~ screen=mode-intro
+press 14
+run 400
+press 14
+run 400
+relaunch
+press 108
+press 108
+press 28
+run 400
+press 108
+press 108
+press 108
+press 108
+press 28
+run 400
+expect text~ J
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 28
+run 400
+png controls-reset.png
+press 14
+run 400

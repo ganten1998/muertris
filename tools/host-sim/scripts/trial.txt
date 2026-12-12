@@ -1,4 +1,4 @@
-# The expert trial (Catrina) past line 100, then quit from the pause screen.
+# The expert trial (Catrina) past line 100 and on to its end, then its results.
 # Written by `make scripts` (crates/app/src/bot.rs): a plain player's inputs, replayed on app.wasm.
 draw
 press 28
@@ -3067,10 +3067,69 @@ run 100
 expect fast-only
 expect no-queue
 png trial.png
-press 59
-run 400
-press 108
-press 108
-press 28
-run 400
-expect status~ screen=mode-intro
+mark
+run 30
+run 30
+run 30
+run 30
+run 30
+run 30
+run 30
+run 30
+run 30
+press 103
+press 106
+press 57
+run 100
+run 30
+run 30
+press 103
+press 106
+press 57
+run 100
+run 30
+run 30
+press 105
+press 105
+press 105
+press 57
+run 100
+run 30
+run 30
+press 103
+press 106
+press 57
+run 100
+run 30
+run 30
+press 103
+press 106
+press 57
+run 100
+run 30
+run 30
+press 44
+press 105
+press 57
+run 100
+run 30
+run 30
+press 103
+press 105
+press 105
+press 57
+run 100
+run 30
+run 30
+press 30
+press 106
+press 106
+press 57
+run 100
+run 30
+run 30
+run 300
+expect status~ phase=ended
+run 3000
+expect status~ screen=results
+png trial-results.png

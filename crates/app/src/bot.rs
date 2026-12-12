@@ -9,6 +9,7 @@
 use game_core::{Active, Board, Cell, Rot, COLS};
 use game_play::modes::ModeId;
 use game_play::session::Status;
+use game_play::settings::{PlayAction, SettingId};
 
 use crate::abi::RecHost;
 use crate::keys;
@@ -77,6 +78,72 @@ impl Bot {
         }
     }
 
+    /// A key pressed and held (`key CODE down`); a pass when it owed one.
+    pub fn down(&mut self, code: u16) {
+        self.key(code, true);
+    }
+
+    /// A key let go (`key CODE up`); a pass when it owed one.
+    pub fn up(&mut self, code: u16) {
+        self.key(code, false);
+    }
+
+    fn key(&mut self, code: u16, down: bool) {
+        self.line(&format!("key {code} {}", if down { "down" } else { "up" }));
+        self.sync();
+        self.h.begin_call();
+        let owed = self.app.event(&mut self.h, crate::abi::event::KEY, code as i32, 0, down as i32, 0);
+        if owed != 0 {
+            self.draw();
+        }
+    }
+
+    /// `png NAME`: the screen as it is, under the script's output folder.
+    pub fn png(&mut self, name: &str) {
+        self.line(&format!("png {name}"));
+    }
+
+    /// The app left and opened again from its saved state (`relaunch`): `app_stop`, a fresh module, its first
+    /// pass.
+    pub fn relaunch(&mut self) {
+        self.line("relaunch");
+        self.sync();
+        self.h.begin_call();
+        self.app.stop(&mut self.h);
+        self.app = App::new();
+        self.draw();
+    }
+
+    /// Up or Down until the focus is on item `i` of the screen open (the Title's rows too).
+    pub fn focus(&mut self, i: usize) {
+        for _ in 0..40 {
+            match self.app.focus().cmp(&i) {
+                core::cmp::Ordering::Less => self.press(keys::DOWN),
+                core::cmp::Ordering::Greater => self.press(keys::UP),
+                core::cmp::Ordering::Equal => return,
+            }
+        }
+        assert_eq!(self.app.focus(), i, "the focus never reached item {i} on {:?}", self.screen());
+    }
+
+    /// Menu keys until the focus is on the screen's last item (an intro's Start).
+    pub fn focus_last(&mut self) {
+        let n = crate::screens::items(&self.app, &mut self.h).len();
+        for _ in 0..n {
+            if self.app.focus() + 1 >= n {
+                return;
+            }
+            self.press(keys::DOWN);
+        }
+        assert_eq!(self.app.focus() + 1, n, "the focus never reached the last item");
+    }
+
+    /// The `status` line the last pass wrote, checked by the script as it is now.
+    pub fn expect_status(&mut self) {
+        let s = self.h.status_line.clone();
+        self.expect(&format!("status {s}"));
+    }
+
     /// `run MS`: the clock moves on, with a pass every 100 ms as a live run asks.
     pub fn run(&mut self, ms: u64) {
         self.line(&format!("run {ms}"));
@@ -97,6 +164,12 @@ impl Bot {
 
     /// From the Title to a run of the `k`th mode, its intro's default variant, past the countdown.
     pub fn start(&mut self, k: usize) {
+        self.intro(k);
+        self.begin();
+    }
+
+    /// From the Title to the `k`th mode's intro.
+    pub fn intro(&mut self, k: usize) {
         assert_eq!(self.screen(), Screen::Title);
         self.press(keys::ENTER);
         self.run(400);
@@ -106,6 +179,11 @@ impl Bot {
         self.run(400);
         self.press(keys::ENTER);
         self.run(400);
+        assert_eq!(self.screen(), Screen::ModeIntro);
+    }
+
+    /// Start on the intro (the focus on it), past the countdown.
+    pub fn begin(&mut self) {
         assert_eq!(self.screen(), Screen::ModeIntro);
         self.press(keys::ENTER);
         self.expect("status~ screen=play");
@@ -142,15 +220,61 @@ impl Bot {
         self.session().and_then(|s| s.view().hud.level).unwrap_or(0)
     }
 
-    /// One piece: waits for it, turns it, moves it and drops it. False when the run is over.
-    pub fn piece(&mut self) -> bool {
+    pub fn falls(&self) -> u32 {
+        self.session().and_then(|s| s.view().hud.falls).unwrap_or(0)
+    }
+
+    pub fn pieces(&self) -> u32 {
+        self.session().map_or(0, |s| s.stats().pieces)
+    }
+
+    /// Game time, in whole seconds.
+    pub fn seconds(&self) -> u64 {
+        self.session().map_or(0, |s| s.view().hud.time / 1_000_000)
+    }
+
+    /// Waits for a piece; false when the run is over first.
+    fn wait_piece(&mut self) -> bool {
         let mut waited = 0;
         while self.playing() && self.active().is_none() {
             waited += 1;
             assert!(waited < 200, "no piece came");
             self.run(30);
         }
+        self.playing()
+    }
+
+    /// One piece dropped where it enters, as a player who has given up: the board fills.
+    pub fn drop_here(&mut self) -> bool {
+        if !self.wait_piece() {
+            return false;
+        }
+        self.press(keys::SPACE);
         if !self.playing() {
+            self.live_checks();
+        }
+        self.run(100);
+        true
+    }
+
+    /// After a run that ended by itself, its results. (A run that ends at a spawn or at its time ends in a pass,
+    /// and the simulator's passes fall on its own ticks: a moment for one to come before the line is read.)
+    pub fn await_results(&mut self) {
+        self.run(300);
+        self.expect("status~ phase=ended");
+        self.run(3_000);
+        assert_eq!(self.screen(), Screen::Results);
+        self.expect("status~ screen=results");
+    }
+
+    /// One piece: waits for it, turns it, moves it and drops it. False when the run is over.
+    pub fn piece(&mut self) -> bool {
+        self.piece_then(100)
+    }
+
+    /// One piece, then a wait of `ms` before the next (a slower player).
+    pub fn piece_then(&mut self, ms: u64) -> bool {
+        if !self.wait_piece() {
             return false;
         }
         let Some(a) = self.active() else { return false };
@@ -181,7 +305,7 @@ impl Bot {
             // (the drop ended the run: live play is over, and the checks of it come before the ended board)
             self.live_checks();
         }
-        self.run(100);
+        self.run(ms);
         true
     }
 
@@ -255,8 +379,11 @@ fn best(board: &Board, a: Active) -> Place {
     best.1
 }
 
-/// The four play scripts of DESIGN.md 10: a 40-line race, a level climb to level 5, a dig race, and the expert
-/// trial past line 100.
+/// The play scripts of DESIGN.md 10 and the integration's: every mode from its start to its end (a 40-line race,
+/// a level climb past level 5 to its goal, a score attack to its time, the calm mode's fall and its quit, a dig
+/// race, the expert trial to its end, survival to its top out, practice with its undo and restart), a key moved on
+/// the Controls page and played, Restart held and Again, a replay watched from the results and from the records,
+/// and the gallery of every menu screen in both languages.
 pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     let mut out = Vec::new();
 
@@ -271,7 +398,7 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     b.line("png results.png");
     out.push(("race.txt", b.script));
 
-    let mut b = Bot::new("A level climb (Vigilia) to level 5, then quit from the pause screen.");
+    let mut b = Bot::new("A level climb (Vigilia) past level 5 to its goal of 150 lines, then its results.");
     b.start(ModeId::Vigilia as usize);
     while b.level() < 5 {
         assert!(b.piece(), "the climb ended at level {}", b.level());
@@ -279,7 +406,12 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     b.live_checks();
     b.expect("status~ level=5");
     b.line("png climb.png");
-    b.quit();
+    b.line("mark");
+    while b.piece() {}
+    let lines = b.lines();
+    b.await_results();
+    b.png("climb-results.png");
+    assert!(lines >= 150, "the climb ended at {lines} lines");
     out.push(("climb.txt", b.script));
 
     let mut b = Bot::new("A dig race (Cripta, 10 rows of rubble), dug out, then its results.");
@@ -289,19 +421,488 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     b.run(3_000);
     assert_eq!(b.screen(), Screen::Results);
     b.expect("status~ screen=results");
+    b.png("dig-results.png");
     out.push(("dig.txt", b.script));
 
-    let mut b = Bot::new("The expert trial (Catrina) past line 100, then quit from the pause screen.");
+    let mut b = Bot::new("The expert trial (Catrina) past line 100 and on to its end, then its results.");
     b.start(ModeId::Catrina as usize);
     while b.lines() <= 100 {
         assert!(b.piece(), "the trial ended at line {}", b.lines());
     }
     b.live_checks();
     b.line("png trial.png");
-    b.quit();
+    b.line("mark");
+    while b.piece() {}
+    b.await_results();
+    b.png("trial-results.png");
     out.push(("trial.txt", b.script));
 
+    let mut b = Bot::new(
+        "A score attack (Vela, 2 minutes) at a piece a second, played until the candle is out, then its results.",
+    );
+    b.intro(ModeId::Vela as usize);
+    // (the variant chips: 2 minutes, then down to Start)
+    b.press(keys::UP);
+    b.press(keys::LEFT);
+    assert_eq!(play_variant(&b, ModeId::Vela), 0);
+    b.focus_last();
+    b.begin();
+    // (a piece a second keeps the level, and so the gravity, where this player can still steer)
+    let (mut shot, mut late) = (false, false);
+    while b.piece_then(1_000) {
+        if !shot && b.seconds() >= 60 {
+            b.live_checks();
+            b.png("vela.png");
+            b.line("mark");
+            shot = true;
+        }
+        if !late && b.seconds() >= 115 {
+            b.live_checks();
+            late = true;
+        }
+    }
+    let end = b.session().and_then(|s| s.outcome()).map(|o| o.end);
+    assert_eq!(end, Some(game_play::session::End::TimeUp), "the candle run ended {end:?}");
+    b.await_results();
+    b.png("vela-results.png");
+    out.push(("vela.txt", b.script));
+
+    let mut b =
+        Bot::new("The calm mode (Ofrenda): played, then let fill until the board falls and starts again, then quit.");
+    b.start(ModeId::Ofrenda as usize);
+    for _ in 0..30 {
+        assert!(b.piece());
+    }
+    b.live_checks();
+    b.png("ofrenda.png");
+    b.line("mark");
+    let mut n = 0;
+    while b.falls() == 0 {
+        assert!(b.drop_here());
+        n += 1;
+        assert!(n < 80, "the board never fell");
+    }
+    b.expect("status~ falls=1");
+    b.run(300);
+    b.png("ofrenda-fall.png");
+    for _ in 0..10 {
+        assert!(b.piece());
+    }
+    b.live_checks();
+    b.expect("status~ falls=1");
+    b.quit();
+    b.png("ofrenda-quit.png");
+    out.push(("ofrenda.txt", b.script));
+
+    let mut b =
+        Bot::new("Survival (Tierra, fierce): rubble rises for a minute, then the player gives up and tops out.");
+    b.intro(ModeId::Tierra as usize);
+    b.press(keys::UP);
+    b.press(keys::RIGHT);
+    assert_eq!(play_variant(&b, ModeId::Tierra), 2);
+    b.focus_last();
+    b.begin();
+    while b.seconds() < 60 {
+        assert!(b.piece(), "survival ended at {} s", b.seconds());
+    }
+    b.live_checks();
+    b.png("tierra.png");
+    b.line("mark");
+    while b.drop_here() {}
+    b.await_results();
+    b.png("tierra-results.png");
+    out.push(("tierra.txt", b.script));
+
+    let mut b = Bot::new("Practice (Taller): 6 rows of rubble, pieces undone, a fall, Restart held, then quit.");
+    b.intro(ModeId::Taller as usize);
+    // (from Start: Up to Undo, Up to Rubble, six steps on)
+    b.press(keys::UP);
+    b.press(keys::UP);
+    for _ in 0..6 {
+        b.press(keys::RIGHT);
+    }
+    assert_eq!(b.app.save.settings.get(SettingId::TallerRubble), 6);
+    b.focus_last();
+    b.begin();
+    for _ in 0..8 {
+        assert!(b.piece());
+    }
+    let before = b.pieces();
+    b.press(22);
+    b.run(200);
+    b.press(22);
+    b.run(200);
+    assert!(b.pieces() < before, "undo left {} pieces of {before}", b.pieces());
+    b.expect(&format!("status~ pieces={}", b.pieces()));
+    b.png("taller-undo.png");
+    for _ in 0..4 {
+        assert!(b.piece());
+    }
+    b.live_checks();
+    let mut n = 0;
+    while b.falls() == 0 {
+        assert!(b.drop_here());
+        n += 1;
+        assert!(n < 80, "the practice board never fell");
+    }
+    b.live_checks();
+    b.expect("status~ falls=1");
+    b.run(300);
+    b.png("taller-fall.png");
+    // (Restart held 0.4 s: a new board, rubble and all. The new run's seed comes from the pass that restarts it,
+    // which falls at another moment in the simulator than here, so nothing after it depends on the pieces.)
+    b.down(19);
+    b.run(600);
+    b.up(19);
+    assert_eq!(b.pieces(), 0);
+    b.expect("status~ pieces=0");
+    b.expect("status~ falls=0");
+    b.quit();
+    out.push(("taller.txt", b.script));
+
+    let mut b =
+        Bot::new("Keys: Hard drop moved from Space to J on the Controls page, played, kept across a relaunch, reset.");
+    // (Title > Settings > Controls)
+    b.press(keys::DOWN);
+    b.press(keys::DOWN);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Settings);
+    for _ in 0..4 {
+        b.press(keys::DOWN);
+    }
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Controls);
+    for _ in 0..3 {
+        b.press(keys::DOWN);
+    }
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Capture);
+    b.expect("status~ screen=capture");
+    b.press(36);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Controls);
+    assert_eq!(b.app.save.settings.bindings.lookup(36), Some(PlayAction::HardDrop));
+    assert_eq!(b.app.save.settings.bindings.lookup(keys::SPACE), None);
+    b.png("controls-moved.png");
+    b.press(keys::BACKSPACE);
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Title);
+    // (a race: Space does nothing now, J drops)
+    b.start(ModeId::Carrera as usize);
+    b.press(keys::SPACE);
+    b.run(200);
+    assert_eq!(b.pieces(), 0);
+    b.expect("status~ pieces=0");
+    b.press(36);
+    b.run(200);
+    assert_eq!(b.pieces(), 1);
+    b.expect("status~ pieces=1");
+    b.press(36);
+    b.run(200);
+    b.expect("status~ pieces=2");
+    b.live_checks();
+    b.quit();
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Title);
+    // (the binding is in the save: a relaunch keeps it)
+    b.relaunch();
+    assert_eq!(b.app.save.settings.bindings.lookup(36), Some(PlayAction::HardDrop));
+    b.press(keys::DOWN);
+    b.press(keys::DOWN);
+    b.press(keys::ENTER);
+    b.run(400);
+    for _ in 0..4 {
+        b.press(keys::DOWN);
+    }
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Controls);
+    b.expect("text~ J");
+    // (Reset to defaults, the page's last item)
+    b.focus_last();
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.app.save.settings.bindings.lookup(keys::SPACE), Some(PlayAction::HardDrop));
+    assert_eq!(b.app.save.settings.bindings.lookup(36), None);
+    b.png("controls-reset.png");
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    out.push(("remap.txt", b.script));
+
+    let mut b = Bot::new("Restart and replays: Restart held in a 20-line race, Again from the results, the replay watched, the records and a record's replay.");
+    b.intro(ModeId::Carrera as usize);
+    // (from Start: Up past the gravity option to the variant chips, 20 lines)
+    b.press(keys::UP);
+    b.press(keys::UP);
+    b.press(keys::LEFT);
+    assert_eq!(play_variant(&b, ModeId::Carrera), 0);
+    assert!(b.app.save.settings.is_standard_for(ModeId::Carrera));
+    b.focus_last();
+    b.begin();
+    for _ in 0..5 {
+        assert!(b.piece());
+    }
+    // (a tap of R does not restart: it is held 0.4 s)
+    b.press(19);
+    b.run(600);
+    assert!(b.pieces() >= 5);
+    b.expect(&format!("status~ pieces={}", b.pieces()));
+    b.down(19);
+    b.run(600);
+    b.up(19);
+    assert_eq!(b.pieces(), 0);
+    b.expect("status~ pieces=0");
+    // (the restarted run's seed is the restarting pass's: Pause, Quit, and a fresh start from the intro)
+    b.quit();
+    b.focus_last();
+    b.begin();
+    while b.piece() {}
+    assert!(b.lines() >= 20);
+    b.await_results();
+    // (R on the results: Again, a new race at once)
+    b.press(19);
+    assert_eq!(b.screen(), Screen::Play);
+    b.expect("status~ screen=play");
+    b.run(1_200);
+    b.line("mark");
+    while b.piece() {}
+    b.await_results();
+    b.png("results-again.png");
+    // (Watch replay: the race again, on the replay screen, then back to the results)
+    b.press(keys::DOWN);
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Replay);
+    b.expect("status~ screen=replay");
+    b.run(3_000);
+    b.png("replay.png");
+    let mut n = 0;
+    while b.screen() == Screen::Replay {
+        b.run(500);
+        n += 1;
+        assert!(n < 120, "the replay never ended");
+    }
+    assert_eq!(b.screen(), Screen::Results);
+    b.expect("status~ screen=results");
+    // (Records: this race's board, two records; the first opens its replay)
+    b.press(keys::DOWN);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Records);
+    b.expect("status~ screen=records");
+    b.png("records.png");
+    b.focus_last();
+    b.press(keys::UP);
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Replay);
+    b.run(2_000);
+    b.png("replay-record.png");
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Records);
+    b.expect("status~ screen=records");
+    out.push(("replays.txt", b.script));
+
+    out.push(("gallery.txt", gallery()));
     out
+}
+
+/// The variant chosen on a mode's intro.
+fn play_variant(b: &Bot, m: ModeId) -> u8 {
+    crate::screens::play::variant_of(&b.app.save.settings, m)
+}
+
+/// Every menu screen drawn, in English and in Spanish, for the pictures: the Title, Mode select, each mode's intro,
+/// the records with none yet, Settings and each of its pages, Controls and a capture, Help, About, the countdown,
+/// play and the pause card; then Leave.
+fn gallery() -> Vec<String> {
+    let mut b = Bot::new("Every menu screen, in English and in Spanish, for the pictures; then Leave.");
+    b.expect_status();
+    b.png("title.png");
+    b.press(keys::ENTER);
+    b.run(400);
+    b.expect_status();
+    b.png("mode-select.png");
+    for (k, m) in ModeId::ALL.iter().enumerate() {
+        if k > 0 {
+            b.press(keys::DOWN);
+        }
+        b.press(keys::ENTER);
+        b.run(400);
+        assert_eq!(b.screen(), Screen::ModeIntro);
+        b.expect_status();
+        b.png(&format!("intro-{}.png", crate::screens::play::mode_name(game_play::i18n::Lang::En, *m).to_lowercase()));
+        b.press(keys::BACKSPACE);
+        b.run(400);
+        assert_eq!(b.screen(), Screen::ModeSelect);
+    }
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    // (Records, none yet)
+    b.focus(1);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Records);
+    b.png("records-empty.png");
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    // (Settings and its pages)
+    b.focus(2);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Settings);
+    b.expect_status();
+    b.png("settings.png");
+    let pages = ["handling", "rules", "looks", "screen", "controls", "general", "about"];
+    for (k, name) in pages.iter().enumerate() {
+        if k > 0 {
+            b.press(keys::DOWN);
+        }
+        b.press(keys::ENTER);
+        b.run(400);
+        b.expect_status();
+        b.png(&format!("{name}.png"));
+        if *name == "rules" {
+            // (the page's second half: the focus down to its foot; Page Down would step a number by its big step)
+            b.focus_last();
+            b.run(400);
+            b.png("rules-2.png");
+        }
+        if *name == "looks" {
+            // (the page's second half: the focus down to its foot; Page Down would step a number by its big step)
+            b.focus_last();
+            b.run(400);
+            b.png("looks-2.png");
+        }
+        if *name == "controls" {
+            b.press(keys::ENTER);
+            b.run(400);
+            assert_eq!(b.screen(), Screen::Capture);
+            b.expect_status();
+            b.png("capture.png");
+            // (six seconds of nothing cancel a capture)
+            b.run(6_500);
+            assert_eq!(b.screen(), Screen::Controls);
+            b.expect("status~ screen=controls");
+        }
+        b.press(keys::BACKSPACE);
+        b.run(400);
+        assert_eq!(b.screen(), Screen::Settings);
+    }
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    // (Help)
+    b.focus(3);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Help);
+    b.expect_status();
+    b.png("help.png");
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    // (the countdown, play and the pause card)
+    b.press(keys::ENTER);
+    b.run(400);
+    b.focus(2 * ModeId::Carrera as usize);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.press(keys::ENTER);
+    b.run(300);
+    b.expect("status~ phase=countdown");
+    b.png("countdown.png");
+    b.run(1_200);
+    b.press(keys::F1);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Pause);
+    b.expect_status();
+    b.png("pause.png");
+    b.press(keys::DOWN);
+    b.press(keys::DOWN);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Title);
+    // (Spanish: Settings > General > Language)
+    b.focus(2);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.focus(5);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.press(keys::RIGHT);
+    b.run(400);
+    assert_eq!(b.app.lang, game_play::i18n::Lang::Es);
+    b.png("general-es.png");
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    b.png("settings-es.png");
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    b.png("title-es.png");
+    b.press(keys::ENTER);
+    b.run(400);
+    b.png("mode-select-es.png");
+    b.focus(2 * ModeId::Carrera as usize);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.png("intro-carrera-es.png");
+    b.press(keys::ENTER);
+    b.run(1_500);
+    for _ in 0..3 {
+        assert!(b.piece());
+    }
+    b.png("play-es.png");
+    b.press(keys::F1);
+    b.run(400);
+    b.png("pause-es.png");
+    b.press(keys::DOWN);
+    b.press(keys::DOWN);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Title);
+    b.focus(3);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Help);
+    b.png("help-es.png");
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    // (back to English, then Leave)
+    b.focus(2);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.focus(5);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.press(keys::LEFT);
+    b.run(400);
+    assert_eq!(b.app.lang, game_play::i18n::Lang::En);
+    // (looking changed nothing: every rule is still standard)
+    for m in ModeId::ALL {
+        assert!(b.app.save.settings.is_standard_for(m), "{m:?}");
+    }
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Title);
+    b.focus(4);
+    b.press(keys::ENTER);
+    b.expect("closed");
+    b.script
 }
 
 #[cfg(test)]
@@ -316,7 +917,7 @@ mod tests {
         }
     }
 
-    /// Writes `tools/host-sim/scripts/{race,climb,dig,trial}.txt` (`make scripts`).
+    /// Writes the play scripts into `tools/host-sim/scripts/` (`make scripts`).
     #[test]
     #[ignore]
     fn write_play_scripts() {

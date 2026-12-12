@@ -417,3 +417,4 @@ run 100
 expect status~ phase=ended
 run 3000
 expect status~ screen=results
+png dig-results.png

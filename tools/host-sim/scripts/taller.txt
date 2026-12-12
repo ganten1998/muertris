@@ -1,0 +1,129 @@
+# Practice (Taller): 6 rows of rubble, pieces undone, a fall, Restart held, then quit.
+# Written by `make scripts` (crates/app/src/bot.rs): a plain player's inputs, replayed on app.wasm.
+draw
+press 28
+run 400
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+run 400
+press 28
+run 400
+press 103
+press 103
+press 106
+press 106
+press 106
+press 106
+press 106
+press 106
+press 108
+press 108
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+press 103
+press 105
+press 105
+press 105
+press 105
+press 57
+run 100
+press 103
+press 106
+press 106
+press 57
+run 100
+press 105
+press 57
+run 100
+press 103
+press 57
+run 100
+press 106
+press 106
+press 106
+press 106
+press 57
+run 100
+press 106
+press 106
+press 57
+run 100
+press 30
+press 105
+press 57
+run 100
+press 105
+press 105
+press 105
+press 105
+press 57
+run 100
+press 22
+run 200
+press 22
+run 200
+expect status~ pieces=6
+png taller-undo.png
+press 30
+press 105
+press 57
+run 100
+press 105
+press 105
+press 105
+press 105
+press 57
+run 100
+press 105
+press 105
+press 57
+run 100
+press 103
+press 105
+press 105
+press 105
+press 105
+press 105
+press 57
+run 100
+expect fast-only
+expect no-queue
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+expect fast-only
+expect no-queue
+expect status~ falls=1
+run 300
+png taller-fall.png
+key 19 down
+run 600
+key 19 up
+expect status~ pieces=0
+expect status~ falls=0
+press 59
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status~ screen=mode-intro
