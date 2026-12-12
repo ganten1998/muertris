@@ -26,6 +26,12 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
       moved), let the capture time out (6 s, nothing changes), Reset to defaults.
 - [ ] Shift and Ctrl alone do nothing (Grimoire does not pass a lone modifier yet: DESIGN.md 12.1). C holds and Z
       rotates left.
+- [ ] A Bluetooth keyboard or controller: note whether it pairs on this Grimoire. Some pair only with Grimoire 2.4
+      or later (Help says so); on 2.3 a USB or 2.4 GHz dongle keyboard is the fallback.
+- [ ] Two keys on one action: bind X and Up both to Rotate right, roll from one to the other (press X, press Up,
+      let X go): the piece turns twice, once a press.
+- [ ] A lost release: hold Left on a controller and switch the controller off (or pull a USB keyboard) while it is
+      held; switch it back on. The piece may slide on; one press of Left (or Pause and Resume) stops it.
 
 With Settings > Shortcuts **off**:
 
@@ -49,8 +55,15 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
 - [ ] Pace 200 (the default).
 - [ ] Pace 250.
 - [ ] No full-screen flash during play.
+- [ ] The pass gap: with Grimoire's app status readable (the `app.status` query, or its log), the play line shows
+      `gap=` (ms between the last two passes). Note the usual values during play: about 100 to 140 keeps every
+      refresh fast; above 150 the chain is lost and refreshes go Ui (gray flashes, a Full every 30th).
+- [ ] Clear words mid-run (Quad, a twist, Streak, Combo, Clean board): black capitals, no gray smear left after
+      they clear 1.5 s later; Spanish "CUÁDRUPLE" shows its accent.
 - [ ] Pausing cleans the screen (one clean of the parts that changed) within a second or so.
-- [ ] Ghosting: 40 lines with Clean every N lines off; then with it at 10. Note how the board looks after each.
+- [ ] Ghosting: 40 lines with Screen clean at pauses only; then with it every 10 lines. Note how the board looks
+      after each, and that each rest comes right at the clear that passes 10, 20, 30 (the key pressed just after
+      it is not played).
 - [ ] The pulse marks (small squares low in the left column) change while nothing else does, and the panel
       never cleans in the middle of play.
 

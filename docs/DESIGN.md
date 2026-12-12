@@ -124,8 +124,13 @@ signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `
 - **Kindle: Settings > Shortcuts must be on.** On a Kindle a paired keyboard or controller is read only while
   Settings > Shortcuts is on; with it off the app gets no keys. The help screen says so.
 - **No autorepeat** reaches the app (value-2 events are dropped). Handling makes its own repeats.
-- **A detached keyboard or pad sends no releases** to the app (`hid_changed` does not tell apps). A key held as
-  a pad switches off stays held for the game until pressed and let go again (12.6).
+- **Releases can be lost.** A detached keyboard or pad sends no releases to the app (`hid_changed` does not tell
+  apps), and Grimoire passes a KeyUp to an app only while the device is awake (`app.rs`). So the play screen
+  keeps the codes it saw go down for game actions: a down of a code already down is that key's lost release and
+  a new press (one press of the key mends it), an up of a code not seen down is nothing, and a pause, a rest or
+  the app leaving lets every code go (`Run::release_all`, which releases each action once per key holding it).
+  A key held as a pad switches off stays held for the game until that key is pressed again, or the run pauses
+  (12.6).
 - **No event time.** KEY carries the code, the modifiers and down/up; its `c` is 0. The app reads `clock_ms()`
   in the call and uses that as the input's time. The host reads at most 64 input events (or 8 ms of handling)
   before its tick, so the error is a few milliseconds plus however long the host was busy (12.2).
@@ -737,9 +742,11 @@ the const table:
 | J | 3 | (0,2) (0,1) (1,1) (2,1) |
 | L | 3 | (2,2) (0,1) (1,1) (2,1) |
 
-**Entry.** `spawn(v)` is (3, v - 3) for I, J, L, S, T, Z and (4, v - 2) for O: with 22 visible rows every
-piece enters in the top two visible rows (rows 20 and 21), centred, the I in row 21. A piece that does not fit
-there is a **block out**. If gravity is Instant the piece drops to the floor as it enters.
+**Entry.** `spawn(v)` is (3, v - 3) for J, L, S, T, Z, (3, v - 4) for I and (4, v - 2) for O: every box's top
+meets the top visible row. With 22 visible rows every piece enters in the top two visible rows (rows 20 and 21),
+centred, J, L and T flat side down, and the I in row 20, the row of the T's flat side (the standard convention:
+the I uses only the lower of the two entry rows). A piece that does not fit there is a **block out**. If gravity
+is Instant the piece drops to the floor as it enters.
 
 **Standard kicks** (quarter turns), offsets (dx, dy) with y up, tried in order until one fits. J, L, S, T, Z:
 
@@ -817,7 +824,12 @@ that follows another. `clean_board`: the board is empty after the clear.
 
 **Garbage.** `add_garbage` pushes rows in at the bottom (each full but for its hole). A piece in play rides up
 with the stack; if that would take it, or any block, past row 39, the game ends with `PushedOut`. A garbage row
-added while rows are waiting to collapse is added after the collapse.
+added while rows are waiting to collapse is added after the collapse. Garbage that comes at the very moment the
+piece in play entered, while that piece is still where it settled, goes in under it instead: the piece enters
+again at its entry place over the new rows (no second `Spawned`; a block out if the place is taken now), as if
+the rows had come before it. That is what a mode's answer to a lock meets with no entry or clear delay: the
+dig race tops its rubble up after the clear that let the next piece in, and that piece must not be lifted out
+of view.
 
 **Top outs.** Block out (entry), lock out (a lock wholly at rows >= visible_rows that cleared nothing), pushed
 out (garbage). Each ends with `ToppedOut` and `Phase::Over`. `restart_board` replaces the board, keeps hold and
@@ -939,7 +951,8 @@ impl Handler {
     pub fn new(cfg: HandlingConfig) -> Handler;
     pub fn config(&self) -> HandlingConfig;
     pub fn set_config(&mut self, cfg: HandlingConfig);
-    /// An input began holding `a` at `t`. Several inputs holding one action count once.
+    /// An input began holding `a` at `t`. A direction or soft drop already held by another input changes
+    /// nothing; a one-shot (a turn, hard drop, hold) acts on every input's press.
     pub fn press(&mut self, t: Micros, a: Action, out: &mut dyn Outputs);
     /// An input let `a` go at `t`; the action ends when its last input lets go. A release of an action
     /// that is not held is ignored.
@@ -956,15 +969,19 @@ impl Handler {
     pub fn direction(&self) -> Option<Side>;
     /// Whether that direction has been held past DAS.
     pub fn charged(&self) -> bool;
-    /// Presses counted so far (0 to 1 transitions of any action), for keys per piece.
+    /// Presses counted so far (a direction's or soft drop's 0 to 1 transitions, every press of a one-shot), for
+    /// keys per piece.
     pub fn presses(&self) -> u32;
 }
 ```
 
 ### 6.2 Semantics
 
-- **One-shot actions.** HardDrop, RotateCw, RotateCcw, Rotate180 and Hold output once on their press, at the
-  press's time. SoftDrop outputs `SoftOn(config.soft)` on its press and `SoftOff` on its release.
+- **One-shot actions.** HardDrop, RotateCw, RotateCcw, Rotate180 and Hold output on every input's press, at the
+  press's time: a second key bound to the same turn, pressed while the first is still down, turns again (a roll
+  of X then Up is two right turns). The action stays held (for initial rotation and hold) until its last input
+  lets go. SoftDrop outputs `SoftOn(config.soft)` on its press and `SoftOff` on its release; a direction or soft
+  drop held by two inputs is held once, and a second input's press changes nothing.
 - **A direction.** Pressing Left or Right outputs `Shift` at once, makes it *the* direction, and starts its DAS:
   the charge moment is `t + das`. At the charge moment the direction is **charged**: with `arr` 0 it outputs
   `ShiftToWall`; otherwise `Shift`, then one `Shift` every `arr`.
@@ -988,8 +1005,9 @@ determinism property (random presses and notices with random extra `advance` cal
 ## 7. `game-play`: sessions, modes, records, replays, settings, the save file
 
 Package `game-play`, lib `game_play`, `crates/play`. `#![no_std]` with `extern crate alloc`. Depends on
-`game-core` and `game-handling`. Owns its own strings (mode names and descriptions, setting labels, clear words,
-grade names) in English and Spanish.
+`game-core` and `game-handling`. Owns its own strings (mode names and descriptions, variants, setting pages,
+labels and help, choices, units, action names) in English and Spanish; the clear words, statistics and grades are
+the app's (`text.rs`), so each word is in one table.
 
 ### 7.1 Public API used by the app (exact)
 
@@ -1487,7 +1505,8 @@ points, rubble refill) by calling `set_timing`, `add_garbage`, `stop` or `restar
 ### 7.3 Clock and pause
 
 The app keeps one `GameClock` per run and reads it in every call: `t = clock.read(clock_ms())`. Pause freezes
-it (`pause`, `resume`); the session is told `release_all(t)` as the pause begins, which the replay log records.
+it (`pause`, `resume`); the session is told `release_all(t)` as the pause begins, which the replay log records
+(one release for each input holding an action, so two keys on soft drop are two releases).
 A gap over 2 s while running pauses the run (the app shows the pause screen). The countdown is game time 0 to
 1 s; play time is measured from the first piece.
 
@@ -1644,7 +1663,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 41 | Show level and score | Looks | Look | toggle | on |
 | 42 | Show clear words | Looks | Look | toggle | on |
 | 50 | Screen pace | Screen | Screen | 100..400 ms, step 50 | 200 |
-| 51 | Clean the board | Screen | Screen | At pauses only, Every 10 lines, Every 20 lines, Every 40 lines | At pauses only |
+| 51 | Screen clean | Screen | Screen | At pauses only, Every 10 lines, Every 20 lines, Every 40 lines | At pauses only |
 | 52 | Keep the board fast | Screen | Screen | toggle (the pulse, 8.5) | on |
 | 60 | Language | General | General | English, Español | English |
 | 61 | Countdown | General | General | toggle | on |
@@ -1739,7 +1758,8 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 
 `kit_event(KEY, code, mods, down, 0)`: the app reads `clock_ms()`, then routes by screen.
 
-- **Play.** `Bindings::lookup(code)`: a game action goes to `session.press/release(t, action)`; Pause, Restart
+- **Play.** `Bindings::lookup(code)`: a game action goes to `session.press/release(t, action)` once per key's
+  press and release, through the codes the screen saw go down (2.3: a lost release is mended); Pause, Restart
   and Undo act on their press (Restart held 0.4 s unless "Restart by holding" is off; Undo only in Taller). The
   call returns **0** (the picture follows on the asked-for passes, 8.5) except for Pause and a restart, which
   return 1. Modifier bits are ignored.
@@ -1767,7 +1787,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 | Settings page | rows from `setting_defs()` for the page: a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); "Reset this page" at the foot | menu keys | back |
 | Controls | one row per PlayAction with four chips: key 1, key 2, pad 1, pad 2 (key names; empty shows "-"); Reset to defaults | Enter or tap a chip: capture | Capture |
 | Capture | "Press a key or button for Rotate right", Clear and Cancel buttons; the next key pressed is bound (any key, Backspace too); pressing the key already in the slot clears it; 6 s of nothing cancels | any key; tap | Controls, with a toast when a key moved from another action |
-| Help | how to leave (two-finger swipe up, or Esc), the default keys, "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller", "Shift and Ctrl alone do not reach apps yet: use C and Z", the modes in a sentence each, "No sound: the devices have no speaker for apps" | menu keys | back |
+| Help | how to leave (two-finger swipe up, or Esc), the default keys, "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller", "Some Bluetooth keyboards and controllers pair only with Grimoire 2.4 or later", "Shift and Ctrl alone do not reach apps yet: use C and Z", the modes in a sentence each, "No sound: the devices have no speaker for apps" | menu keys | back |
 | About | name, version, license, the repository, the Grimoire version (`kit.version`), the kit level | | back |
 
 ### 8.4 The play screen
@@ -1806,12 +1826,14 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
   and rows).
 - **Clearing rows** (with a line clear delay above 0) are drawn as a papel picado pattern for the delay.
 - **Numbers** that change during play (time, lines, level, score, pps, keys per piece, attack, the countdown)
-  use the app's own 1-bit pixel digits (5 x 7 design pixels plus `:` `.` `/` `-`, merged into runs of
+  use the app's own 1-bit pixel digits (5 x 7 design pixels plus `:` `.` `/` `-` `x`, merged into runs of
   rectangles), so their pixels are pure black or white under a fast refresh. Labels that never change in play
   use kit text.
 - **Clear words** ("Twist double", "Quad", "Streak x3", "Combo 4", "Clean board"; Spanish "Giro doble",
-  "Cuádruple", "Racha x3", "Combo 4", "Tablero limpio") in the notice zone, kit text, CAPTION role, cleared
-  1.5 s after they appear.
+  "Cuádruple", "Racha x3", "Combo 4", "Tablero limpio") in the notice zone, in the same pixel font's capitals
+  (A to Z, with the acute, tilde and diaeresis drawn above in three design rows kept over each line), since
+  they change during play under fast refreshes; at the digits' size, smaller for a line too wide for the
+  column and broken between words below 3 screen pixels a design pixel; cleared 1.5 s after they appear.
 - **Light on dark** swaps ink and paper everywhere on the play screen (the app fills the body black first).
 - **Game over**: a papel picado curtain across the board's top and "Fin" (or the goal's word); never the board
   filling row by row.
@@ -1827,7 +1849,19 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
 
 1. **Play draws on asked-for passes only.** While a run is live (countdown or playing) the app calls
    `request_redraw(100)` in every pass, and keys return 0. Each pass then comes about 100 ms after the last and
-   is refreshed `Fast`, never `Ui`, so no thirtieth-refresh flash during play.
+   is refreshed `Fast`, never `Ui`, so no thirtieth-refresh flash during play. The margin is set by the host:
+   it counts a pass as chained only when its tick starts within 150 ms of the start of the tick of the pass
+   before, the request's 100 ms run from the moment the call is made, and with no input the loop wakes 30 ms
+   after an iteration ends. So the pass **asks first**: once it has run the session and checked the rest, the
+   end and the layout, and before it builds a target or paints anything (`next_pass`), so the request falls due
+   about 100 ms plus the host's own work before `app_draw` (its copy of the screen and white fill) after the
+   tick, and the pass that answers it comes within one more poll. Passes then stay chained while that
+   work stays under about 20 ms and a whole pass under about 120 ms. (Asked at the end of the pass, the whole
+   pass came out of the 50 ms of slack: a pass of about 25 ms or more lost the chain, every refresh went `Ui`
+   and every thirtieth a whole-screen `Full`.) The play status line shows `gap=` (ms between the last two
+   passes; above 150 means the chain is lost), `host-sim` models a device's speed (9) and `make sim` plays
+   `device.txt` and `pause.txt` on two slow devices. A pass the host brings sooner than a frame after the last
+   that drew (12.10) changes nothing, and after a whole pass the app asks for what is left of the settle.
 2. **Zones, one per pass, paced.** The play screen is cut into zones: **Board** (the field, the piece, the
    ghost, clear rows, the countdown), **Notice**, **Next**, **Hold**, **Stats**, and the **pulse** marks. The
    renderer keeps, for each zone, the content last drawn (`shown`) and when it last changed (`sent_at`). In each
@@ -1846,10 +1880,11 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    `pace`; the other zones fill the passes between. The first pass of the play screen (entering, resuming,
    after a size change) draws every zone from its target.
 3. **Cleaning happens at rests.** Pause, the end of a run and leaving the play screen stop the pulse and the
-   requests; the host then cleans everything the fast refreshes touched (one flash of that part). With "Clean the
-   board every N lines", the app takes a **cleaning rest** after the clear that passes a multiple of N: the game
+   requests; the host then cleans everything the fast refreshes touched (one flash of that part). With "Screen
+   clean" every N lines, the app takes a **cleaning rest** after the clear that passes a multiple of N: the game
    clock pauses for 500 ms (not counted), the held actions are released, no zone changes and no pulse, so the
-   host's clean runs; then play resumes. "Keep the board fast" off turns the pulse off (the host will then clean
+   host's clean runs; then play resumes. The rest starts with the first event after that clear, a key or a pass,
+   whichever comes first (a key is looked at before it is played, and is then not played), not a pass later. "Keep the board fast" off turns the pulse off (the host will then clean
    the board whenever it rests 150 ms).
 
 The pacer is a pure function of `(shown, target, sent_at, now, pace, live)` and is unit-tested natively: one
@@ -1948,6 +1983,19 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
 - **Scripts**: lines of `clock +N`, `key CODE down|up`, `tap ID`, `draw`, `run MS` (asked-for passes as the
   host would draw them), `png PATH`, `expect ...` (no `Ui`/`Clean`/`Full` refresh while live, no queued
   refresh, fuel under a share, a status line). Scripts live in `tools/host-sim/scripts/`.
+- **Time in a pass**: by default a call takes no time, as on a very fast host. `--host-ms N` gives the host's
+  own work in a drawing pass before `app_draw` (Grimoire's `kit_keep` copy and the white fill of
+  `apphost_draw`) and `--fuel-per-ms N` the device's speed: a call takes its fuel / N ms, the app's clock
+  (`clock_ms`, `now_ms`) moves through the call with the fuel used so far, `request_redraw` is stamped when it
+  is called, and the loop's next wake is a poll after the iteration ended. The tick keeps its own start as
+  `now` for the chain rule and for a request's due time, as `apphost_tick` does. `make sim` runs the
+  hand-played scripts `device.txt` and `pause.txt` at `--host-ms 5 --fuel-per-ms 40000` and `--host-ms 8
+  --fuel-per-ms 25000` (a play pass of about 0.8M fuel in 25 and 40 ms).
+- **Copied from Grimoire**: a few host functions are mirrored line for line so the numbers match: `line_in_reach`,
+  `read_mem` and `write_mem` (`rust/src/wasmhost.rs`), `line_charge` and the kit's metric ids and text roles
+  (`rust/src/kithost.rs`), and the engine setup and import tables (`rust/src/apphost.rs`, `kithost.rs`
+  `KIT_CALLS`), all from Grimoire at `cd1f52b0` (GPL-3.0-or-later, as this repository). Each copy says so where
+  it stands, so a later Grimoire can be compared with it by hand.
 - **The word check** (section 15) is this crate's test `words.rs`.
 
 Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/host-sim/scripts/race.txt
@@ -1959,7 +2007,10 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
 
 `make check` (L4 writes the Makefile; it runs with the rustup toolchain of section 3):
 
-1. `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` (native).
+1. `make fmt-check` and `make clippy` (`cargo clippy --workspace --all-targets -- -D warnings`, native), with the
+   pinned toolchain: the Makefile puts it first on the PATH, so a newer cargo found first on the PATH (a
+   Homebrew one) does not decide the gate. The tree is also kept clean under the newer clippy that was at hand
+   (1.99): its lints are taken when they are seen, not waited for until the pin moves.
 2. `cargo test --workspace` (native: core, handling, play, app with `RecHost`, host-sim, the word check).
 3. `cargo build -p game-app --release --target wasm32-unknown-unknown`; size under 512 KiB.
 4. `host-sim` over every script in `tools/host-sim/scripts/`: a 40-line race, a level climb to level 5, a
@@ -2010,6 +2061,20 @@ own issue and branch.
    button still held on it (and a kit event saying a device left, so a game can pause).
 7. **Esc for apps that ask.** A manifest flag letting an app receive Esc, the two-finger swipe still leaving.
 8. **Audio.** A host call for short sounds, for devices that have a speaker (none of the e-ink ones do).
+9. **The chain counted from the request.** `apphost_tick` counts a requested pass as chained when its tick starts
+   within the pause (150 ms) of the tick of the last requested pass, but the request's time runs from the
+   moment the app calls `request_redraw`, after the host's copy, its white fill and the app's own work in that
+   pass. An app that asks every pass for 100 ms keeps its fast refreshes only while all of that stays under
+   about 20 ms (8.5 rule 1). Counting from the moment the request fell due (or giving an app that asks every
+   pass a pause of its asked time plus the poll and a margin) would make the rule independent of the device's
+   speed.
+10. **A request made in an input pass is due at once.** `Redraw::due` compares `now.wrapping_sub(asked)` with
+   `after`, and the tick passes its own start as `now`; a request made during the pass input owed in that same
+   tick is stamped later than `now`, the subtraction wraps, and the request is taken as due in the same tick:
+   a second pass at once, whatever the app asked for (a 300 ms settle after a whole-screen pass becomes 0).
+   Comparing as a signed difference (`(now.wrapping_sub(asked) as i32) >= after as i32`), or taking the request
+   with `now_ms()` instead of the tick's start, fixes it. The game guards against it (8.5 rule 1); host-sim
+   reproduces it (`a_request_made_in_an_input_pass_is_due_in_the_same_tick`).
 
 ---
 
@@ -2133,7 +2198,7 @@ From LEGAL.md, for everything in this repository except LEGAL.md itself (which n
   generic maths word that shares its prefix; never the name or
   the abbreviation of the standard rotation system (say **standard kicks**, **rotate right**, **rotate left**);
   never the spin term named after the T piece (say **twist**, **mini twist**; `spin` is fine in code); never the
-  folk tune; never another game's name, including any game this one learned from.
+  folk tune; never another game's name.
 - Use **piece** for the falling shapes (the letters I O T S Z J L are fine), **quad** for four lines,
   **streak** for consecutive difficult clears, **clean board** for an empty board after a clear.
 - Mode names are the eight of 7.4. Describe modes in plain words ("line race", "level climb", "score attack",
@@ -2145,6 +2210,8 @@ From LEGAL.md, for everything in this repository except LEGAL.md itself (which n
 
 The word check (`tools/host-sim/tests/words.rs`) walks the files git tracks, skips `docs/LEGAL.md`, and fails on
 any listed word, case-insensitively (the three-letter abbreviation as a whole word only). The list is LEGAL.md's
-"Terms to avoid" plus the name of any game this one learned from; it is stored ROT13-encoded so the words never
-appear in the repository in plain text; add to it the same way. The check also fails on an em dash in any
-tracked text file but LEGAL.md.
+"Terms to avoid", stored ROT13-encoded so the words never appear in the repository in plain text; add to it the
+same way. Other games' names are kept out of the repository altogether: the check also reads a private list, one
+word per line, from the file `MUERTRIS_EXTRA_WORDS` names or else `~/.config/muertris/words`, and checks those
+words in every tracked file, LEGAL.md included; with neither file it says so and checks the rest. The check also
+fails on an em dash in any tracked text file but LEGAL.md.
