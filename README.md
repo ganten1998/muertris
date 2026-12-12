@@ -20,7 +20,9 @@ make check    # every gate: fmt, clippy, tests, the wasm size, host-sim scripts,
 ```
 
 `tools/host-sim` runs `app.wasm` outside Grimoire with the same interpreter and budgets, from scripts in
-`tools/host-sim/scripts/`.
+`tools/host-sim/scripts/` (`make sim` runs each one, and the menus, looks and race scripts again at each body
+size). The play scripts (race, climb, dig, trial) are a plain player's inputs: `make scripts` writes them again
+after a change to the rules.
 
 ## Install
 

@@ -296,7 +296,7 @@ fn end_a_run(r: &mut Rig) {
     let stats = *s.stats();
     let replay = s.replay().clone();
     run.ended = Some((r.h.clock as u32, EndWord::Over));
-    r.app.result = Some(screens::results::Finished { outcome, stats, rank: Some(0), replay });
+    r.app.result = Some(screens::results::Finished { outcome, stats, rank: Some(0), replay: Some(replay) });
     r.app.go(Screen::Results);
     r.pass();
 }
@@ -528,7 +528,7 @@ fn play_asks_for_passes_and_sends_one_zone_at_its_pace() {
         r.app.save.settings.set(SettingId::Pace, pace);
         from_title_to_play(&mut r);
         assert_eq!(r.status_field("sent"), "all", "the first pass draws everything");
-        assert_eq!(r.h.redraw, Some(play::FRAME_MS));
+        assert_eq!(r.h.redraw, Some(play::SETTLE_MS), "after a whole pass, the next waits for its refresh");
         let mut last: std::collections::BTreeMap<String, i64> = Default::default();
         let mut sends = 0;
         for k in 0..200 {
@@ -538,8 +538,9 @@ fn play_asks_for_passes_and_sends_one_zone_at_its_pace() {
                 r.up(keys::LEFT);
             }
             r.pass();
-            assert_eq!(r.h.redraw, Some(play::FRAME_MS), "a live run asks for its next pass");
             let sent = r.status_field("sent");
+            let want = if sent == "all" { play::SETTLE_MS } else { play::FRAME_MS };
+            assert_eq!(r.h.redraw, Some(want), "a live run asks for its next pass");
             assert!(["all", "board", "notice", "next", "hold", "stats", "pulse", "still"].contains(&sent.as_str()));
             if !["pulse", "still", "all"].contains(&sent.as_str()) {
                 sends += 1;
@@ -834,27 +835,121 @@ fn the_seed_differs_between_runs_started_together() {
     assert_ne!(a, b);
 }
 
+/// A level climb played to its top out: the ended board, the results with a new best, the record on its board
+/// with its replay, and the replay watched to its end.
 #[test]
-fn records_keep_the_replays_they_name() {
+fn a_run_ends_into_results_records_and_its_replay() {
+    let mut r = Rig::new(1860, 2480);
+    r.menu(MenuKey::Act);
+    r.focus_on(0);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.app.mode, ModeId::Vigilia);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "play");
+    let sets = r.h.state_sets;
+    // Hard drops in the middle until the stack reaches the top.
+    let mut steps = 0;
+    while r.app.run.as_ref().is_some_and(|run| run.ended.is_none()) {
+        steps += 1;
+        assert!(steps < 2_000, "the run never ended");
+        r.advance(100);
+        r.down(keys::SPACE);
+        r.up(keys::SPACE);
+        r.pass();
+        if r.app.run.as_ref().is_some_and(|run| run.ended.is_none()) {
+            assert_eq!(r.h.state_sets, sets, "no save while live");
+        }
+    }
+    assert_eq!(r.screen(), "play");
+    assert_eq!(r.status_field("phase"), "ended");
+    assert_eq!(r.h.state_sets, sets + 1, "the end writes the save once");
+    // Keys still hammered at the end (hard drop is Space) do not skip the ended board.
+    assert_eq!(r.down(keys::SPACE), 0);
+    r.up(keys::SPACE);
+    r.pass();
+    assert_eq!(r.screen(), "play");
+    // The ended board waits, then the results.
+    r.advance(play::ENDED_MS as i64);
+    r.pass();
+    assert_eq!(r.screen(), "results");
+    let f = r.app.result.as_ref().expect("results");
+    assert_eq!(f.rank, Some(0), "the first run is the best");
+    assert!(f.replay.is_some());
+    let key = game_play::records::BoardKey { mode: ModeId::Vigilia, variant: f.outcome.variant, standard: true };
+    let board = r.app.save.records.board(key);
+    assert_eq!(board.len(), 1);
+    let id = board[0].replay.expect("the best keeps its replay");
+    assert!(r.app.save.replays.get(id).is_some());
+    assert_eq!(r.app.save.lifetime.games[ModeId::Vigilia as usize], 1);
+    // The save reads back with the record.
+    let back = game_play::save::SaveFile::decode(&r.h.state);
+    assert_eq!(back.records.board(key).len(), 1);
+    // Watch replay: the replay screen plays the run to its end and goes back to the results.
+    let watch = r.item(crate::text::text(r.app.lang, crate::text::Str::WatchReplay));
+    r.focus_on(watch);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "replay");
+    let mut steps = 0;
+    while r.screen() == "replay" {
+        steps += 1;
+        assert!(steps < 3_000, "the replay never ended");
+        r.advance(100);
+        r.pass();
+    }
+    assert_eq!(r.screen(), "results");
+    // Records lists it, and opens it.
+    let records = r.item(crate::text::text(r.app.lang, crate::text::Str::Records));
+    r.focus_on(records);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "records");
+    while r.menu(MenuKey::Down) == 1 {}
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "replay");
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "records");
+    // Again from the results plays the mode again.
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "results");
+    assert_eq!(r.press(19), 1);
+    assert_eq!(r.screen(), "play");
+}
+
+#[test]
+fn a_suspended_run_comes_back_on_the_pause_screen() {
     let mut r = Rig::new(1860, 2480);
     from_title_to_play(&mut r);
-    r.advance(1_500);
-    r.pass();
-    let run = r.app.run.as_mut().unwrap();
-    let Driver::Live(s) = &mut run.driver else { unreachable!() };
-    s.quit(1_500_000);
-    let mut o = s.outcome().cloned().unwrap();
-    o.ranked = true;
-    o.end = game_play::session::End::Goal;
-    let stats = *s.stats();
-    let replay = s.replay().clone();
-    let mut app = App::new();
-    let rank = crate::screens::records::enter(&mut app, &o, &stats, 1, &replay);
-    // (the skeleton's records enter nothing yet; with lane L3's they rank the run, and its replay is kept)
-    if rank.is_some() {
-        let key = game_play::records::BoardKey { mode: o.mode, variant: o.variant, standard: o.standard };
-        let id = app.save.records.board(key)[0].replay;
-        assert!(id.is_none() || app.save.replays.get(id.unwrap()).is_some());
+    // (a few drops, far from the top)
+    for _ in 0..16 {
+        r.advance(100);
+        r.down(keys::SPACE);
+        r.up(keys::SPACE);
+        r.pass();
     }
-    let _ = (r.app.lang, MenuKey::Act);
+    let (pieces, now) = {
+        let s = r.app.run.as_ref().unwrap().session();
+        (s.stats().pieces, s.now())
+    };
+    assert!(pieces > 0, "{} {:?}", r.h.status_line, r.app.run.as_ref().unwrap().session().stats());
+    r.h.begin_call();
+    r.app.stop(&mut r.h);
+    // A new app over the same save: Continue is the Title's first row and opens the pause screen.
+    let mut h = RecHost::new(1860, 2480);
+    h.state = r.h.state.clone();
+    h.clock = 500;
+    let mut r2 = Rig { app: App::new(), h, w: 1860, ht: 2480 };
+    r2.pass();
+    assert_eq!(r2.screen(), "title");
+    assert!(r2.app.save.suspended.is_some());
+    r2.menu(MenuKey::Act);
+    assert_eq!(r2.screen(), "pause");
+    let s = r2.app.run.as_ref().unwrap().session();
+    assert_eq!(s.stats().pieces, pieces);
+    assert_eq!(s.now(), now);
+    // Resume: play goes on from where it was, on the new app's clock.
+    r2.menu(MenuKey::Act);
+    assert_eq!(r2.screen(), "play");
+    r2.advance(500);
+    r2.pass();
+    let s = r2.app.run.as_ref().unwrap().session();
+    assert!(s.now() >= now + 400_000 && s.now() <= now + 600_000, "{} from {now}", s.now());
 }

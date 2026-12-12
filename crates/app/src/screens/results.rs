@@ -22,7 +22,8 @@ pub struct Finished {
     pub stats: Stats,
     /// Its place on its board (0 the best), when it made it.
     pub rank: Option<usize>,
-    pub replay: Replay,
+    /// The run's replay, when it plays the run back (not after a practice undo).
+    pub replay: Option<Replay>,
 }
 
 /// The four buttons, counted from the first of them (the items end with them).
@@ -98,7 +99,7 @@ pub fn items(app: &App) -> Vec<Item> {
     // (the four buttons last: Again, Watch replay, Records, Menu)
     v.push(Item::button(text(l, Str::Again), true));
     let watch = Item::button(text(l, Str::WatchReplay), false);
-    v.push(if f.replay.events.is_empty() { watch.disabled() } else { watch });
+    v.push(if f.replay.is_some() { watch } else { watch.disabled() });
     v.push(Item::button(text(l, Str::Records), false));
     v.push(Item::button(text(l, Str::Menu), false));
     v
@@ -130,7 +131,7 @@ pub fn on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
             1
         }
         Ev::Act(WATCH) => {
-            let r = f.replay.clone();
+            let Some(r) = f.replay.clone() else { return 0 };
             records::open(app, host, &r, Screen::Results)
         }
         Ev::Act(RECORDS) => {

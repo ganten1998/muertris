@@ -68,6 +68,9 @@ pub struct Pacer {
     pub marks: u32,
     /// The mark the next pulse toggles.
     pub next_mark: usize,
+    /// The last pass drew everything. The host refreshes the next asked-for pass `Ui` (a chain starts: 271 ms,
+    /// not `Fast`'s 188), so it sends no zone, only a pulse mark: a zone sent then could not go again at its pace.
+    pub settling: bool,
 }
 
 /// How many pulse marks take turns at a pace: enough that each waits a pace before it changes again, with passes
@@ -89,6 +92,9 @@ pub fn plan(p: &Pacer, i: &Input) -> Plan {
     if !i.live {
         return Plan::Still;
     }
+    if p.settling {
+        return if i.pulse { Plan::Pulse(p.next_mark % pulse_marks(i.pace)) } else { Plan::Still };
+    }
     for z in Zone::ALL {
         let k = z as usize;
         let due = match p.sent_at[k] {
@@ -109,6 +115,10 @@ pub fn plan(p: &Pacer, i: &Input) -> Plan {
 impl Pacer {
     /// Remembers what a pass did.
     pub fn apply(&mut self, plan: Plan, now: u32, pace: u32) {
+        // (a pass that changed nothing leaves the settling as it was)
+        if plan != Plan::Still {
+            self.settling = plan == Plan::All;
+        }
         match plan {
             Plan::All => self.sent_at = [Some(now); ZONES],
             Plan::Send(z) => self.sent_at[z as usize] = Some(now),
@@ -153,6 +163,7 @@ mod tests {
         p.apply(Plan::All, 0, 200);
         // (100 ms on, everything differs but nothing is due: a pulse)
         assert_eq!(plan(&p, &input(ALL, 100)), Plan::Pulse(0));
+        p.apply(Plan::Pulse(0), 100, 200);
         // (at the pace, the first in order)
         let mut now = 200;
         let mut sent = Vec::new();
@@ -168,6 +179,7 @@ mod tests {
         // (zones that do not differ are never sent)
         let mut p = Pacer::default();
         p.apply(Plan::All, 0, 200);
+        p.apply(Plan::Pulse(0), 100, 200);
         assert_eq!(plan(&p, &input([false, false, false, true, true], 300)), Plan::Send(Zone::Hold));
     }
 
@@ -183,7 +195,22 @@ mod tests {
         let mut p = Pacer::default();
         p.apply(Plan::All, u32::MAX - 50, 200);
         assert_eq!(plan(&p, &input(ALL, 100)), Plan::Pulse(0));
+        p.apply(Plan::Pulse(0), 100, 200);
         assert_eq!(plan(&p, &input(ALL, 150)), Plan::Send(Zone::Board));
+    }
+
+    #[test]
+    fn the_pass_after_a_whole_one_only_pulses() {
+        let mut p = Pacer::default();
+        p.apply(Plan::All, 0, 200);
+        // (even with every zone due long after: the host refreshes this pass Ui, as a chain starts)
+        assert_eq!(plan(&p, &input(ALL, 1_000)), Plan::Pulse(0));
+        assert_eq!(plan(&p, &Input { pulse: false, ..input(ALL, 1_000) }), Plan::Still);
+        // (a rest in between keeps it so)
+        p.apply(Plan::Still, 500, 200);
+        assert!(p.settling);
+        p.apply(Plan::Pulse(0), 1_000, 200);
+        assert_eq!(plan(&p, &input(ALL, 1_100)), Plan::Send(Zone::Board));
     }
 
     #[test]

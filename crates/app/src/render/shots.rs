@@ -9,7 +9,7 @@ use game_play::i18n::Lang;
 use game_play::session::{Status, View};
 use game_play::settings::Looks;
 
-use crate::abi::{flags, role, Host};
+use crate::abi::{flags, metric, role, Host};
 use crate::render::board::{self, Block, BoardLooks, BoardShot, EndWord, Paint, GHOST};
 use crate::render::digits::{self, Num};
 use crate::render::layout::Layout;
@@ -276,8 +276,9 @@ pub fn draw_static(host: &mut dyn Host, s: &Scene, title: &str) {
     let mark = 12 * px;
     ornaments::calavera(host, m.max(0), (hd.h - mark) / 2, px, p.ink);
     let tx = m.max(0) + mark + px * 3;
-    let tw = host.kit_text(tx, 0, l.pause.x - tx, hd.h, title, role::TITLE, s.tone(flags::LEFT));
-    let _ = tw;
+    // (the title's line in the kit's TITLE role, centred on the calavera)
+    let line = host.metric(metric::LINE_TITLE).clamp(1, hd.h.max(1));
+    host.kit_text(tx, ((hd.h - line) / 2).max(0), l.pause.x - tx, line, title, role::TITLE, s.tone(flags::LEFT));
     // (a papel picado rule under the header, as wide as the well: across the whole body it would cost a few
     // hundred commands a pass in landscape)
     let fpx = px.min(4);

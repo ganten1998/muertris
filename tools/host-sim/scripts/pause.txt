@@ -4,7 +4,7 @@ press 28
 press 108
 press 28
 press 28
-draw
+run 400
 expect status~ screen=play
 run 1200
 press 105
@@ -13,7 +13,7 @@ run 800
 expect redraw
 # The pause mark (hit id 0) pauses; nothing is asked for while paused.
 tap 0
-draw
+run 400
 expect status screen=pause focus=0
 run 300
 expect no-redraw
@@ -21,16 +21,31 @@ run 3000
 expect status screen=pause focus=0
 # Resume, then Restart from the card.
 tap 0
-draw
+run 400
 expect status~ screen=play
 run 500
 press 59
-draw
 press 108
 press 28
-draw
+run 400
 expect status~ screen=play
 expect status~ pieces=0
 run 1500
-# Leaving in play: the run is suspended and the save written.
+# Leaving in play and opening again: the Title offers Continue, which opens the run on the pause screen.
+press 57
+run 300
+relaunch
+draw
+expect status screen=title focus=0
+press 28
+run 400
+expect status screen=pause focus=0
+press 28
+run 400
+expect status~ screen=play
+mark
+run 2000
+expect status~ phase=playing
+expect fast-only
+expect no-queue
 stop

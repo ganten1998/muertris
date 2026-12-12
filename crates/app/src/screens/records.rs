@@ -3,10 +3,8 @@
 //! replays the save keeps (7.9): the last run of each mode, and the best of each board.
 
 use game_play::modes::{mode, modes, Metric, ModeId};
-use game_play::records::{BoardKey, Record, Records};
+use game_play::records::{BoardKey, Record};
 use game_play::replay::Replay;
-use game_play::session::Outcome;
-use game_play::stats::Stats;
 
 use crate::abi::Host;
 use crate::render::digits::Num;
@@ -16,9 +14,6 @@ use crate::screens::Screen;
 use crate::text::{text, Str};
 use crate::ui::{Ev, Item};
 use crate::App;
-
-/// A replay larger than this is not kept (DESIGN.md 7.9).
-pub const REPLAY_MAX: usize = 32 * 1024;
 
 /// A record's number, as its board orders them.
 pub fn record_value(app: &App, metric: Metric, r: &Record) -> String {
@@ -173,61 +168,17 @@ pub fn open(app: &mut App, host: &mut dyn Host, r: &Replay, from: Screen) -> i32
     }
 }
 
-/// The replay ids a board's records hold.
-fn replay_ids(records: &Records, key: BoardKey) -> Vec<u16> {
-    records.board(key).iter().filter_map(|r| r.replay).collect()
-}
-
-/// Every board key there is (each mode's variants, standard and custom).
-fn all_boards() -> impl Iterator<Item = BoardKey> {
-    modes().iter().flat_map(|m| {
-        (0..m.variants.len() as u8)
-            .flat_map(move |v| [true, false].map(|s| BoardKey { mode: m.id, variant: v, standard: s }))
-    })
-}
-
-/// Whether any record holds this replay.
-fn referenced(records: &Records, id: u16) -> bool {
-    all_boards().any(|k| records.board(k).iter().any(|r| r.replay == Some(id)))
-}
-
-/// Enters a finished, ranked run: its replay kept (pinned when it is the board's best), its record placed, and
-/// the replays no longer wanted let go. Returns its rank on the board.
-pub fn enter(app: &mut App, outcome: &Outcome, stats: &Stats, date: u32, replay: &Replay) -> Option<usize> {
-    let key = BoardKey { mode: outcome.mode, variant: outcome.variant, standard: outcome.standard };
-    let before = replay_ids(&app.save.records, key);
-    // (the rank first, on a copy, so the replay can be kept pinned or not before the record names it)
-    let rank = app.save.records.clone().insert(outcome, stats, date, None);
-    let mut bytes = Vec::new();
-    replay.encode(&mut bytes);
-    let id = if !bytes.is_empty() && bytes.len() <= REPLAY_MAX {
-        Some(app.save.replays.put(bytes, rank == Some(0)))
-    } else {
-        None
-    };
-    let rank = app.save.records.insert(outcome, stats, date, id);
-    // A record that fell off the board takes its replay with it.
-    for old in before {
-        if !referenced(&app.save.records, old) {
-            app.save.replays.remove(old);
-        }
-    }
-    // The mode's last run: this one; the one before goes unless a record holds it.
-    let m = outcome.mode as usize;
-    if let Some(prev) = app.last_replay.get(m).copied().flatten() {
-        if Some(prev) != id && !referenced(&app.save.records, prev) {
-            app.save.replays.remove(prev);
-        }
-    }
-    if m < app.last_replay.len() {
-        app.last_replay[m] = id;
-    }
-    rank
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every board key there is (each mode's variants, standard and custom).
+    fn all_boards() -> impl Iterator<Item = BoardKey> {
+        modes().iter().flat_map(|m| {
+            (0..m.variants.len() as u8)
+                .flat_map(move |v| [true, false].map(|s| BoardKey { mode: m.id, variant: v, standard: s }))
+        })
+    }
 
     #[test]
     fn dates_read_as_the_calendar() {

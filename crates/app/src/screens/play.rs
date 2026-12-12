@@ -9,7 +9,7 @@
 //!   cleans what the fast refreshes left.
 //! - The save is never written while a run is live: at its end, at a pause, and when the app leaves.
 
-use game_core::{Micros, MS};
+use game_core::Micros;
 use game_play::clock::GameClock;
 use game_play::modes::ModeId;
 use game_play::replay::ReplayPlayer;
@@ -34,6 +34,9 @@ pub const REST_MS: u32 = 500;
 pub const ENDED_MS: u32 = 2_500;
 /// The pass a live run asks for.
 pub const FRAME_MS: i32 = 100;
+/// The pass after one that drew everything: a whole-screen refresh (Ui, 271 ms on the panel) must end first, or
+/// the next passes' small refreshes queue behind it.
+pub const SETTLE_MS: i32 = 300;
 
 /// What drives a run's picture: the player's session, or a replay.
 pub enum Driver {
@@ -175,10 +178,11 @@ pub fn continue_run(app: &mut App, host: &mut dyn Host) {
     match decoded {
         Some(s) => {
             let now = host.clock_ms() as u32;
-            let base = s.now();
+            // (the clock goes on from where the run left off, paused until Resume)
+            let clock = GameClock::continuing(now, s.now());
             app.mode = s.start().mode;
-            let mut run = Run::new(Driver::Live(Box::new(s)), now, base);
-            run.clock.pause(now);
+            let mut run = Run::new(Driver::Live(Box::new(s)), now, 0);
+            run.clock = clock;
             app.run = Some(run);
             app.result = None;
             app.go(Screen::Pause);
@@ -214,13 +218,14 @@ pub fn restart(app: &mut App, host: &mut dyn Host) {
     let mut start = run.session().start().clone();
     start.seed = seed(host, &mut app.seeds);
     // (a restart counts the run it ends as a game played, as a quit does)
+    let date = host.now().clamp(0, u32::MAX as i64) as u32;
     if let Some(run) = &mut app.run {
         let now = host.clock_ms() as u32;
         let t = run.time(now);
         if let Driver::Live(s) = &mut run.driver {
             if s.outcome().is_none() {
                 s.quit(t);
-                count_lifetime(app);
+                count_quit(app, date);
             }
         }
     }
@@ -230,19 +235,12 @@ pub fn restart(app: &mut App, host: &mut dyn Host) {
     app.go(Screen::Play);
 }
 
-/// Adds the run just ended to the lifetime counts.
-fn count_lifetime(app: &mut App) {
+/// A run ended by a quit (or a restart): its lifetime counts and its replay, as `game-play` keeps them; no record.
+fn count_quit(app: &mut App, date: u32) {
     let Some(run) = &app.run else { return };
-    let s = run.session();
-    let st = s.stats();
-    let life = &mut app.save.lifetime;
-    let m = s.start().mode as usize;
-    if m < life.games.len() {
-        life.games[m] = life.games[m].saturating_add(1);
+    if let Driver::Live(s) = &run.driver {
+        app.save.finish_run(s, date);
     }
-    life.pieces += st.pieces as u64;
-    life.lines += st.lines as u64;
-    life.play_ms += st.time / MS;
 }
 
 /// Pauses the run in play: the held actions let go, the clock stopped, the run suspended into the save (so a
@@ -289,12 +287,13 @@ pub fn resume(app: &mut App, host: &mut dyn Host) {
 /// Ends the run from the pause screen: a quit, no record, back to the mode's page.
 pub fn quit(app: &mut App, host: &mut dyn Host) {
     let now = host.clock_ms() as u32;
+    let date = host.now().clamp(0, u32::MAX as i64) as u32;
     if let Some(run) = &mut app.run {
         let t = run.time(now);
         if let Driver::Live(s) = &mut run.driver {
             if s.outcome().is_none() {
                 s.quit(t);
-                count_lifetime(app);
+                count_quit(app, date);
             }
         }
     }
@@ -306,17 +305,17 @@ pub fn quit(app: &mut App, host: &mut dyn Host) {
 
 /// A run that ended by itself: its records, its replay, the lifetime counts, the save (no longer live).
 fn finish(app: &mut App, host: &mut dyn Host) {
+    let date = host.now().clamp(0, u32::MAX as i64) as u32;
     let Some(run) = &app.run else { return };
     let Driver::Live(s) = &run.driver else { return };
     let Some(outcome) = s.outcome().cloned() else { return };
     let stats = *s.stats();
-    let replay = s.replay().clone();
-    count_lifetime(app);
-    let date = host.now().clamp(0, u32::MAX as i64) as u32;
-    let rank = if outcome.ranked { crate::screens::records::enter(app, &outcome, &stats, date, &replay) } else { None };
+    let replay = s.replay_valid().then(|| s.replay().clone());
+    // (the lifetime counts, the replay kept, the records and the replays they hold: game-play's, in one call)
+    let saved = app.save.finish_run(s, date);
     app.save.suspended = None;
     crate::persist::write(host, &mut app.save);
-    app.result = Some(crate::screens::results::Finished { outcome, stats, rank, replay });
+    app.result = Some(crate::screens::results::Finished { outcome, stats, rank: saved.rank, replay });
 }
 
 /// The words for the end of a run that the curtain shows, for a replay watched or a live run.
@@ -453,7 +452,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     } else if let Some((at, _)) = run.ended {
         host.request_redraw((ENDED_MS - now.wrapping_sub(at).min(ENDED_MS)) as i32);
     } else if run.live() {
-        host.request_redraw(FRAME_MS);
+        host.request_redraw(if plan == Plan::All { SETTLE_MS } else { FRAME_MS });
     }
     let v = run.session().view();
     let phase = match v.status {
@@ -472,12 +471,19 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         Plan::Pulse(_) => "pulse",
         Plan::Still => "still",
     };
-    host.status(&format!(
+    let mut line = format!(
         "screen={} focus=0 phase={phase} sent={sent} lines={} pieces={}",
         app.screen.name(),
         v.hud.lines,
         v.hud.pieces
-    ));
+    );
+    if let Some(level) = v.hud.level {
+        line.push_str(&format!(" level={level}"));
+    }
+    if let Some(left) = v.hud.rubble_left {
+        line.push_str(&format!(" rubble={left}"));
+    }
+    host.status(&line);
 }
 
 /// For a screen that shows the run without playing it (the pause card): the layout for this body and, when it is
@@ -584,7 +590,8 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
             restart(app, host);
             return 1;
         }
-        if keys::menu_key(code) == Some(MenuKey::Act) {
+        // (a game key still hammered at the top out, Space for one, does not skip the ended board)
+        if bound.is_none() && keys::menu_key(code) == Some(MenuKey::Act) {
             app.go(Screen::Results);
             return 1;
         }

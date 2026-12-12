@@ -54,8 +54,6 @@ pub struct App {
     pub result: Option<Finished>,
     /// A key being captured for the Controls page.
     pub capture: Option<Capture>,
-    /// The replay of each mode's last run, while it is not a record's (this session's: see contract-notes-L4.md).
-    pub last_replay: [Option<u16>; 8],
     /// The seeds' counter.
     pub seeds: u64,
     /// Settings or bindings changed since the save was last written.
@@ -89,7 +87,6 @@ impl App {
             board: BoardKey { mode: ModeId::Carrera, variant: 1, standard: true },
             result: None,
             capture: None,
-            last_replay: [None; 8],
             seeds: 0,
             dirty: false,
             about_from: Screen::Settings,
@@ -219,5 +216,7 @@ mod exports {
     }
 }
 
+#[cfg(test)]
+mod bot;
 #[cfg(test)]
 mod tests;

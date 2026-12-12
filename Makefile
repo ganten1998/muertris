@@ -5,6 +5,7 @@
 #   make wasm    app.wasm in release, held under 512 KiB
 #   make sim     host-sim over every script in tools/host-sim/scripts/ (logs and pictures in build/sim/)
 #   make pack    dist/muertris/: app.wasm, icon.ico, package.yaml
+#   make scripts write the play scripts again (race, climb, dig, trial) after a change to the rules
 #   make check   all of it, in DESIGN.md's order: fmt, clippy, test, wasm, sim, pack
 #
 # Installing is the owner's: copy dist/muertris/ into the device's grimoire/packages/import/ with Developer mode
@@ -20,8 +21,11 @@ CARGO ?= cargo
 WASM := target/wasm32-unknown-unknown/release/game_app.wasm
 WASM_MAX := 524288
 SCRIPTS := $(sort $(wildcard tools/host-sim/scripts/*.txt))
+# The body sizes of DESIGN.md 8.4 besides host-sim's own (1860 x 2480), and the scripts run at each.
+SIM_SIZES := 2480x1860 1920x2560 1404x1872 1200x900
+SIZE_SCRIPTS := menus looks race
 
-.PHONY: check fmt fmt-check clippy test wasm sim pack clean-sim toolchain
+.PHONY: check fmt fmt-check clippy test wasm sim pack scripts clean-sim toolchain
 
 check: toolchain fmt-check clippy test wasm sim pack
 	@echo "check: all gates passed"
@@ -57,11 +61,20 @@ sim: wasm
 		$(CARGO) run -q -p host-sim --release -- run $(WASM) $$s --out build/sim/$$name/ > build/sim/$$name.log 2>&1 \
 			|| { tail -20 build/sim/$$name.log >&2; echo "sim: $$s failed (build/sim/$$name.log)" >&2; exit 1; }; \
 	done
-	@echo "sim: $(words $(SCRIPTS)) scripts passed"
+	@for size in $(SIM_SIZES); do for name in $(SIZE_SCRIPTS); do \
+		s=tools/host-sim/scripts/$$name.txt; out=build/sim/$$name-$$size; mkdir -p $$out; \
+		echo "sim: $$s at $$size"; \
+		$(CARGO) run -q -p host-sim --release -- run $(WASM) $$s --size $$size --out $$out/ > $$out.log 2>&1 \
+			|| { tail -20 $$out.log >&2; echo "sim: $$s at $$size failed ($$out.log)" >&2; exit 1; }; \
+	done; done
+	@echo "sim: $(words $(SCRIPTS)) scripts passed, and $(words $(SIZE_SCRIPTS)) at each of $(words $(SIM_SIZES)) more body sizes"
 
 pack: wasm
 	$(CARGO) run -q -p pack --release -- --wasm $(WASM) --out dist
 	@ls -l dist/muertris/
+
+scripts:
+	$(CARGO) test -p game-app --lib -- --ignored --exact bot::tests::write_play_scripts
 
 clean-sim:
 	rm -rf build/sim
