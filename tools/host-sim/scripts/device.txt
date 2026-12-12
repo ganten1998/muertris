@@ -1,6 +1,6 @@
 # The play screen on a slow device (DESIGN.md 8.5 rule 1, 9 "Time in a pass"). `make sim` runs this script as
 # every script, and again at slow device models (host-sim --host-ms N --fuel-per-ms N): a pass that takes time
-# must still ask for the next early enough to come back to back, so every refresh in play stays Fast (no Ui, no
+# must still ask for the next early enough for the next to stay chained, so every refresh in play stays Fast (no Ui, no
 # thirtieth-refresh Full) and nothing queues. A Carrera run played by hand, a pause, play again.
 draw
 press 28
