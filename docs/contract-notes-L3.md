@@ -8,7 +8,6 @@ reading of the design that other lanes depend on.
 | Module | Item | For |
 |---|---|---|
 | clock | `GameClock::continuing(app_ms, from) -> GameClock` | resuming a suspended run (see below) |
-| session | `End::label() -> TextId` | the results screen's heading |
 | session | `Session::replay_valid() -> bool` | whether the log still plays the run back (false after an undo, in practice, after a resume with keys held) |
 | save | `SaveFile::finish_run(&Session, date) -> RunSaved { rank, replay }` | one call at the results: lifetime, the replay, records, replay upkeep |
 | save | `ReplayStore::{ids, len, is_empty, last_of(mode)}` | the records and replay pages |
@@ -18,8 +17,11 @@ reading of the design that other lanes depend on.
 | modes | `STANDARD_CURVE`, `Curve::{Standard, Gentle, Steep}` (`from_index`, `row_time`, `gravity`), `SLOW`, `LEVEL_MAX` | the gravity of 7.5 as data |
 | settings | `SettingDef::{clamp, stepped(v, forward, big)}` | menus: one press steps a value, a long press steps further |
 | settings | `Settings::{variant, set_variant, reset_page(page)}`, `page_label(page)`, `unit_label(unit)` | the settings pages |
-| i18n | `clear_word(lines, spin)`, `notice_words(lang, &ClearNotice)`, `grade_label(lang, grade)` | the clear notice and the grade on screen |
 | score | the points and attack tables, `points`, `attack`, `is_difficult`, the trial's grade tables, `GradeMeter`, `SECTIONS`, `section_of`, `section_timing` | 7.1 names the module only ("points, attack, grades"); its contents are public so the help page can show them |
+
+The i18n helpers for the clear notice and the grade (`clear_word`, `notice_words`, `grade_label`) and
+`End::label` were removed with their strings: the app draws those words from its own table (`text.rs`), so each
+word lives in one table.
 
 ## Time
 

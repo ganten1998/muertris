@@ -1,16 +1,9 @@
-//! This crate's strings, in English and Spanish: mode names and descriptions, setting labels and help, choices,
-//! action names, clear words, statistic names, grade names. The app keeps its own (`game-app`'s `text.rs`).
+//! This crate's strings, in English and Spanish: mode names and descriptions, variants, setting pages, labels and
+//! help, choices, units and action names. The app keeps its own (`game-app`'s `text.rs`): the screens' words, the
+//! clear words, the statistics and the grades, so each word is in one table only.
 //!
 //! Each string is one line of the `strings!` table below, both languages side by side, so a string cannot have one
 //! language without the other; a test also checks that none is empty and none holds an em dash.
-
-use alloc::format;
-use alloc::string::String;
-use alloc::vec::Vec;
-
-use game_core::Spin;
-
-use crate::session::{ClearNotice, Grade};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
@@ -93,7 +86,7 @@ strings! {
     V_18_ROWS: "18 rows", "18 filas";
     V_100_ROWS: "100 rows", "100 filas";
     V_200_LINES: "200 lines", "200 líneas";
-    V_GENTLE_PACE: "Calm", "Tranquilo";
+    V_GENTLE_PACE: "Gentle", "Suave";
     V_STANDARD_PACE: "Standard", "Estándar";
     V_FIERCE_PACE: "Fierce", "Feroz";
     V_FREE: "Free play", "Juego libre";
@@ -180,7 +173,7 @@ strings! {
     S_PACE: "Screen pace", "Ritmo de pantalla";
     H_PACE: "How often a part of the screen may change. Raise it if moves arrive in bursts.",
         "Cada cuánto puede cambiar una parte de la pantalla. Súbelo si los movimientos llegan a saltos.";
-    S_CLEAN_EVERY: "Clean the board", "Limpiar el tablero";
+    S_CLEAN_EVERY: "Screen clean", "Limpieza de pantalla";
     H_CLEAN_EVERY: "A short rest during play that clears the marks fast drawing leaves on e-ink.",
         "Un breve descanso al jugar que borra las marcas que deja el dibujo rápido en la tinta electrónica.";
     S_PULSE: "Keep the board fast", "Mantener el tablero rápido";
@@ -197,7 +190,7 @@ strings! {
     H_VIGILIA_GOAL: "Stop at 150 lines, or play on without end.", "Termina en 150 líneas, o sigue sin fin.";
     S_START_LEVEL: "Start level", "Nivel inicial";
     H_START_LEVEL: "Begin higher. Above 1 the run counts on the custom board.",
-        "Empieza más alto. Por encima de 1 la partida cuenta en la tabla personalizada.";
+        "Empieza más alto. Por encima de 1 la partida cuenta en la tabla propia.";
     S_CURVE: "Gravity curve", "Curva de gravedad";
     H_CURVE: "How quickly the speed climbs with the levels.", "Lo rápido que sube la velocidad con los niveles.";
     S_RACE_LINES: "Lines", "Líneas";
@@ -253,7 +246,6 @@ strings! {
     C_CLIMB: "Climb", "Creciente";
     C_INSTANT: "Instant", "Instantánea";
     C_LEVEL: "Level", "Nivel";
-    ON: "On", "Sí";
     OFF: "Off", "No";
     INSTANT: "Instant", "Instantáneo";
     NO_LIMIT: "No limit", "Sin límite";
@@ -277,65 +269,6 @@ strings! {
     A_PAUSE: "Pause", "Pausa";
     A_RESTART: "Restart", "Reiniciar";
     A_UNDO: "Undo (practice)", "Deshacer (práctica)";
-
-    // Clear words (the notice beside the board).
-    W_QUAD: "Quad", "Cuádruple";
-    W_TWIST: "Twist", "Giro";
-    W_TWIST_SINGLE: "Twist single", "Giro sencillo";
-    W_TWIST_DOUBLE: "Twist double", "Giro doble";
-    W_TWIST_TRIPLE: "Twist triple", "Giro triple";
-    W_TWIST_QUAD: "Twist quad", "Giro cuádruple";
-    W_MINI_TWIST: "Mini twist", "Mini giro";
-    W_MINI_TWIST_SINGLE: "Mini twist single", "Mini giro sencillo";
-    W_MINI_TWIST_DOUBLE: "Mini twist double", "Mini giro doble";
-    W_MINI_TWIST_TRIPLE: "Mini twist triple", "Mini giro triple";
-    W_MINI_TWIST_QUAD: "Mini twist quad", "Mini giro cuádruple";
-    W_STREAK: "Streak", "Racha";
-    W_COMBO: "Combo", "Combo";
-    W_CLEAN_BOARD: "Clean board", "Tablero limpio";
-
-    // Statistics.
-    ST_TIME: "Time", "Tiempo";
-    ST_TIME_LEFT: "Time left", "Tiempo restante";
-    ST_LINES: "Lines", "Líneas";
-    ST_LEVEL: "Level", "Nivel";
-    ST_SCORE: "Score", "Puntos";
-    ST_PIECES: "Pieces", "Piezas";
-    ST_PPS: "Pieces per second", "Piezas por segundo";
-    ST_KPP: "Keys per piece", "Teclas por pieza";
-    ST_APM: "Attack per minute", "Ataque por minuto";
-    ST_ATTACK: "Attack", "Ataque";
-    ST_RUBBLE_LEFT: "Rubble left", "Escombros restantes";
-    ST_FALLS: "Boards filled", "Tableros llenos";
-    ST_SURVIVED: "Survived", "Sobrevivido";
-    ST_SINGLES: "Singles", "Sencillos";
-    ST_DOUBLES: "Doubles", "Dobles";
-    ST_TRIPLES: "Triples", "Triples";
-    ST_QUADS: "Quads", "Cuádruples";
-    ST_TWISTS: "Twists", "Giros";
-    ST_MINI_TWISTS: "Mini twists", "Mini giros";
-    ST_BEST_COMBO: "Best combo", "Mejor combo";
-    ST_BEST_STREAK: "Best streak", "Mejor racha";
-    ST_CLEAN_BOARDS: "Clean boards", "Tableros limpios";
-
-    // Grades of the expert trial.
-    GRADE: "Grade", "Grado";
-    TITLE_CATRINA: "Catrina", "Catrina";
-
-    // How a run ended.
-    END_GOAL: "Goal", "Meta";
-    END_TIME_UP: "Time up", "Se acabó el tiempo";
-    END_TOPPED_OUT: "Fin", "Fin";
-    END_QUIT: "Left early", "Abandonada";
-
-    // Records boards and the mode intro.
-    BOARD_STANDARD: "Standard", "Estándar";
-    BOARD_CUSTOM: "Custom", "Personalizada";
-    RULES_STANDARD: "Standard rules", "Reglas estándar";
-    RULES_CUSTOM: "Custom rules: records go to the custom board",
-        "Reglas personalizadas: los récords van a la tabla personalizada";
-    SET_BY_MODE: "Set by this mode", "Lo fija este modo";
-    NO_RECORDS: "No records in this mode", "Este modo no guarda récords";
 }
 
 /// This crate's strings. Every TextId has both languages (a test checks it). An id from outside the table reads
@@ -347,55 +280,6 @@ pub fn text(lang: Lang, id: TextId) -> &'static str {
             Lang::Es => es,
         },
         None => "",
-    }
-}
-
-/// The words for a clear of `lines` with `spin`: "Quad", "Twist double", "Mini twist"; None for a clear that
-/// earns no words of its own (one to three lines without a twist, or nothing at all).
-pub fn clear_word(lines: u8, spin: Spin) -> Option<TextId> {
-    const TWIST: [TextId; 5] =
-        [TextId::W_TWIST, TextId::W_TWIST_SINGLE, TextId::W_TWIST_DOUBLE, TextId::W_TWIST_TRIPLE, TextId::W_TWIST_QUAD];
-    const MINI: [TextId; 5] = [
-        TextId::W_MINI_TWIST,
-        TextId::W_MINI_TWIST_SINGLE,
-        TextId::W_MINI_TWIST_DOUBLE,
-        TextId::W_MINI_TWIST_TRIPLE,
-        TextId::W_MINI_TWIST_QUAD,
-    ];
-    let i = lines.min(4) as usize;
-    match spin {
-        Spin::Full => Some(TWIST[i]),
-        Spin::Mini => Some(MINI[i]),
-        Spin::None if lines >= 4 => Some(TextId::W_QUAD),
-        Spin::None => None,
-    }
-}
-
-/// The lines a notice shows, in order: the clear ("Twist double"), the streak ("Streak x3"), the combo
-/// ("Combo 4"), the clean board. Empty when the lock earned no words.
-pub fn notice_words(lang: Lang, n: &ClearNotice) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(w) = clear_word(n.lines, n.spin) {
-        out.push(String::from(text(lang, w)));
-    }
-    if n.streak >= 2 {
-        out.push(format!("{} x{}", text(lang, TextId::W_STREAK), n.streak));
-    }
-    if n.combo >= 1 {
-        out.push(format!("{} {}", text(lang, TextId::W_COMBO), n.combo));
-    }
-    if n.clean_board {
-        out.push(String::from(text(lang, TextId::W_CLEAN_BOARD)));
-    }
-    out
-}
-
-/// A grade's name: "Grade 7" ("Grado 7"), and "Catrina" for the title.
-pub fn grade_label(lang: Lang, g: Grade) -> String {
-    if g >= crate::score::TITLE {
-        String::from(text(lang, TextId::TITLE_CATRINA))
-    } else {
-        format!("{} {}", text(lang, TextId::GRADE), g.0)
     }
 }
 
@@ -420,41 +304,5 @@ mod tests {
             }
         }
         assert_eq!(text(Lang::En, TextId(TextId::COUNT)), "");
-    }
-
-    #[test]
-    fn clear_words() {
-        assert_eq!(clear_word(4, Spin::None), Some(TextId::W_QUAD));
-        assert_eq!(clear_word(2, Spin::None), None);
-        assert_eq!(clear_word(2, Spin::Full), Some(TextId::W_TWIST_DOUBLE));
-        assert_eq!(clear_word(0, Spin::Mini), Some(TextId::W_MINI_TWIST));
-        assert_eq!(text(Lang::Es, TextId::W_QUAD), "Cuádruple");
-        assert_eq!(text(Lang::Es, TextId::W_TWIST_DOUBLE), "Giro doble");
-        assert_eq!(text(Lang::Es, TextId::W_CLEAN_BOARD), "Tablero limpio");
-    }
-
-    #[test]
-    fn notice_lines() {
-        let n = ClearNotice {
-            lines: 2,
-            spin: Spin::Full,
-            piece: game_core::Piece::T,
-            combo: 4,
-            streak: 3,
-            clean_board: true,
-            at: 0,
-            serial: 1,
-        };
-        assert_eq!(notice_words(Lang::En, &n), ["Twist double", "Streak x3", "Combo 4", "Clean board"]);
-        assert_eq!(notice_words(Lang::Es, &n), ["Giro doble", "Racha x3", "Combo 4", "Tablero limpio"]);
-        let plain = ClearNotice { spin: Spin::None, combo: 0, streak: 0, clean_board: false, ..n };
-        assert!(notice_words(Lang::En, &plain).is_empty());
-    }
-
-    #[test]
-    fn grade_labels() {
-        assert_eq!(grade_label(Lang::En, Grade(7)), "Grade 7");
-        assert_eq!(grade_label(Lang::Es, Grade(18)), "Grado 18");
-        assert_eq!(grade_label(Lang::Es, Grade(19)), "Catrina");
     }
 }
