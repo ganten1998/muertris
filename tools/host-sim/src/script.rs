@@ -3,7 +3,7 @@
 //! ```text
 //! # a comment (to the end of the line)
 //! clock +N             the clocks move on N ms; the host's loop is held (nothing is ticked or drawn)
-//! clock N              the clocks set to N ms (near 4294967296 to see the app's clock wrap)
+//! clock N              the clocks set forward to N ms (near 4294967296 to see the app's clock wrap)
 //! run MS               the host's loop runs MS ms: it ticks every 30 ms (poll MS to change), drawing the passes
 //!                      the app asked for (request_redraw) and owes, and cleaning what was refreshed fast
 //! poll MS              the loop's wait for input when there is none (30, as Grimoire's)
@@ -128,7 +128,7 @@ pub fn run(sim: &mut Sim, script: &str, out: &Path) -> Result<Vec<String>, Strin
                 let arg = words.get(1).ok_or_else(bad)?;
                 match arg.strip_prefix('+') {
                     Some(n) => sim.advance(n.parse().map_err(|_| bad())?),
-                    None => sim.set_clock(arg.parse().map_err(|_| bad())?),
+                    None => sim.set_clock(arg.parse().map_err(|_| bad())?).map_err(|e| format!("line {line}: {e}"))?,
                 }
             }
             "run" => sim.run(num(1)?.max(0) as u64),

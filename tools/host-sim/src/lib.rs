@@ -867,12 +867,17 @@ impl Sim {
         self.next_tick = self.next_tick.max(self.now);
     }
 
-    /// Sets the clocks (the app's is this as a u32: set it near 2^32 to see the wrap).
-    pub fn set_clock(&mut self, ms: u64) {
+    /// Sets the clocks forward to `ms` (the app's is this as a u32: set it near 2^32 to see the wrap); the host's
+    /// loop is held across the jump, and the next pass's `elapsed_ms` counts from here, not across it.
+    pub fn set_clock(&mut self, ms: u64) -> Result<(), String> {
+        if ms < self.now {
+            return Err(format!("the clock is at {} and only moves forward", self.now));
+        }
         self.end_batch();
         self.now = ms;
         self.next_tick = ms + self.poll_ms;
         self.last_draw = ms as u32;
+        Ok(())
     }
 
     /// The host's loop runs `ms`: with no input it wakes every `poll_ms` to tick and flush.

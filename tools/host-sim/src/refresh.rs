@@ -188,7 +188,7 @@ impl HostModel {
 
     /// The mode of a requested pass at `now`, and whether it is chained to the last (`apphost_tick`).
     pub fn requested_mode(&self, now: u64) -> (Mode, bool) {
-        let chained = self.quick_at.is_some_and(|at| now - at < self.pause());
+        let chained = self.quick_at.is_some_and(|at| now.saturating_sub(at) < self.pause());
         let rested = self.worn.is_none() && self.input_worn.is_empty() && !chained;
         (if rested { Mode::Ui } else { Mode::Fast }, chained)
     }
@@ -214,7 +214,7 @@ impl HostModel {
             self.worn = Some((was.union(std::mem::replace(&mut self.input_worn, Rect::EMPTY)), now));
         }
         let Some((worn, at)) = self.worn else { return };
-        if self.owed || now - at < self.pause() {
+        if self.owed || now.saturating_sub(at) < self.pause() {
             return;
         }
         self.worn = None;
