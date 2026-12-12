@@ -1,0 +1,17 @@
+# The Title: drawn, the focus moved by keys, a stub screen opened and left, Leave closes the app.
+draw
+expect status screen=title focus=0
+png title.png
+key 108 down
+key 108 up
+draw
+expect status screen=title focus=1
+key 28 down
+draw
+expect status screen=records focus=0
+key 14 down
+draw
+expect status screen=title focus=0
+tap 4
+expect closed
+expect no-redraw

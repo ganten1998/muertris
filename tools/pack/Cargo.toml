@@ -1,0 +1,15 @@
+[package]
+name = "pack"
+description = "Builds dist/<id>/: app.wasm, icon.ico and package.yaml with their sizes and SHA-256."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "pack"
+path = "src/main.rs"
+
+[dependencies]
+game-app = { path = "../../crates/app" }

@@ -1,0 +1,31 @@
+[package]
+name = "host-sim"
+description = "Runs app.wasm outside Grimoire: fake host imports, fuel per call, the host's refresh rules, PNG frames."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "host_sim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "host-sim"
+path = "src/main.rs"
+
+[dependencies]
+# Grimoire's interpreter, at the version its Cargo.lock builds (its rust/Cargo.toml asks for "2.0.2", which
+# resolves to 2.0.3; 2.0.2 itself is yanked) and with its features, so a module Grimoire would refuse
+# fails here first (DESIGN.md 3, "wasm features").
+wasmi = { version = "=2.0.3", default-features = false, features = ["std", "validate", "auto-dispatch"] }
+# wasmi's own crates at the same version, as Grimoire's lock has them: wasmi 2.0.3 asks for them by "^2.0.3", and
+# 2.0.6's do not build with it. Pinned here, so the pins hold without a lock file.
+wasmi_core = "=2.0.3"
+wasmi_ir = "=2.0.3"
+wasmi_collections = "=2.0.3"
+png = "0.17"
+
+[dev-dependencies]
+wat = "1"
