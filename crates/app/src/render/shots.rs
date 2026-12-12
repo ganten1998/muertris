@@ -1,0 +1,430 @@
+//! What each zone of the play screen shows (DESIGN.md 8.4, 8.5): a pass builds the target of every zone from the
+//! session's `View`, and draws each zone from its target or from what it last showed, as the pacer says.
+//!
+//! A shot holds exactly what its zone's pixels depend on (the time to the second, a statistic as its digits), so
+//! "differs" means "the pixels would change".
+
+use game_core::{Piece, Spin, PREVIEW_MAX};
+use game_play::i18n::Lang;
+use game_play::session::{Status, View};
+use game_play::settings::Looks;
+
+use crate::abi::{flags, metric, role, Host};
+use crate::render::board::{self, Block, BoardLooks, BoardShot, EndWord, Paint, GHOST};
+use crate::render::digits::{self, Num};
+use crate::render::layout::Layout;
+use crate::render::ornaments;
+use crate::render::pacer::{pulse_marks, Pacer, Zone, ZONES};
+use crate::text::{text, Str};
+
+/// How long the clear words stay, from the clear.
+pub const NOTICE_US: u64 = 1_500_000;
+
+/// The words a clear earned, as the Notice zone shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct NoticeShot {
+    pub lines: u8,
+    /// 0 none, 1 mini, 2 full.
+    pub spin: u8,
+    pub combo: u16,
+    pub streak: u16,
+    pub clean: bool,
+    /// Counts notices, so the same words again are drawn again.
+    pub serial: u32,
+    pub shown: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct NextShot {
+    pub pieces: [Option<Piece>; PREVIEW_MAX],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct HoldShot {
+    pub enabled: bool,
+    pub piece: Option<Piece>,
+    pub available: bool,
+}
+
+/// A statistic the column shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stat {
+    TimeLeft,
+    Rubble,
+    Grade,
+    Points,
+    Falls,
+    Time,
+    Lines,
+    Level,
+    Score,
+    Pps,
+    Kpp,
+    Apm,
+}
+
+impl Stat {
+    pub fn label(self) -> Str {
+        match self {
+            Stat::TimeLeft => Str::StatLeft,
+            Stat::Rubble => Str::StatRubble,
+            Stat::Grade => Str::StatGrade,
+            Stat::Points => Str::StatPoints,
+            Stat::Falls => Str::StatFalls,
+            Stat::Time => Str::StatTime,
+            Stat::Lines => Str::StatLines,
+            Stat::Level => Str::StatLevel,
+            Stat::Score => Str::StatScore,
+            Stat::Pps => Str::StatPps,
+            Stat::Kpp => Str::StatKpp,
+            Stat::Apm => Str::StatApm,
+        }
+    }
+}
+
+pub const STATS_MAX: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatsShot {
+    pub items: [(Stat, Num); STATS_MAX],
+    pub n: u8,
+}
+
+impl Default for StatsShot {
+    fn default() -> StatsShot {
+        StatsShot { items: [(Stat::Time, Num::default()); STATS_MAX], n: 0 }
+    }
+}
+
+impl StatsShot {
+    pub fn push(&mut self, s: Stat, v: Num, max: usize) {
+        if (self.n as usize) < STATS_MAX.min(max) {
+            self.items[self.n as usize] = (s, v);
+            self.n += 1;
+        }
+    }
+
+    pub fn get(&self, s: Stat) -> Option<&Num> {
+        self.items[..self.n as usize].iter().find(|(k, _)| *k == s).map(|(_, v)| v)
+    }
+}
+
+/// Every zone's content.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Shots {
+    pub board: BoardShot,
+    pub notice: NoticeShot,
+    pub next: NextShot,
+    pub hold: HoldShot,
+    pub stats: StatsShot,
+}
+
+impl Shots {
+    /// Which zones' content differs from `o`'s, in the pacer's order.
+    pub fn differs(&self, o: &Shots) -> [bool; ZONES] {
+        [
+            self.board != o.board,
+            self.notice != o.notice,
+            self.next != o.next,
+            self.hold != o.hold,
+            self.stats != o.stats,
+        ]
+    }
+
+    /// Takes zone `z` from `o`.
+    pub fn take(&mut self, z: Zone, o: &Shots) {
+        match z {
+            Zone::Board => self.board = o.board.clone(),
+            Zone::Notice => self.notice = o.notice,
+            Zone::Next => self.next = o.next,
+            Zone::Hold => self.hold = o.hold,
+            Zone::Stats => self.stats = o.stats,
+        }
+    }
+}
+
+/// The targets of a pass, from the session's view. `max_stats` is how many statistics the column holds; `end` is
+/// the curtain's word once the run has ended.
+pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>) -> Shots {
+    let rows = view.visible_rows.clamp(1, 24);
+    let mut board = BoardShot { rows, ..BoardShot::default() };
+    for (y, row) in board.cells.iter_mut().enumerate().take(rows as usize) {
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = view.board.get(x as i8, y as i8).raw();
+        }
+    }
+    let mut put = |cells: [(i8, i8); 4], v: u8, only_empty: bool| {
+        for (x, y) in cells {
+            if (0..10).contains(&x) && (0..rows as i8).contains(&y) {
+                let c = &mut board.cells[y as usize][x as usize];
+                if !only_empty || *c == 0 {
+                    *c = v;
+                }
+            }
+        }
+    };
+    if let (Some(g), Some(_)) = (view.ghost, looks.ghost) {
+        put(g.cells(), GHOST, true);
+    }
+    if let Some(a) = view.active {
+        put(a.cells(), a.piece.index() as u8 + 1, false);
+    }
+    board.clearing = (view.clearing & ((1u64 << rows) - 1)) as u32;
+    board.countdown = view.countdown_left.is_some() && view.status == Status::Countdown;
+    board.end = end;
+
+    let notice = match view.notice {
+        Some(n) if looks.show.notice && view.now < n.at.saturating_add(NOTICE_US) => NoticeShot {
+            lines: n.lines,
+            spin: match n.spin {
+                Spin::None => 0,
+                Spin::Mini => 1,
+                Spin::Full => 2,
+            },
+            combo: n.combo,
+            streak: n.streak,
+            clean: n.clean_board,
+            serial: n.serial,
+            shown: true,
+        },
+        _ => NoticeShot::default(),
+    };
+
+    let next = NextShot { pieces: view.next };
+    let hold = HoldShot { enabled: view.hold_enabled, piece: view.hold, available: view.hold_available };
+
+    let h = &view.hud;
+    let mut stats = StatsShot::default();
+    let max = max_stats;
+    if let Some(left) = h.time_left {
+        stats.push(Stat::TimeLeft, Num::clock_up(left), max);
+    }
+    if let Some(r) = h.rubble_left {
+        stats.push(Stat::Rubble, Num::of_u64(r as u64), max);
+    }
+    if let Some(g) = h.grade {
+        stats.push(Stat::Grade, Num::of_u64(g.0 as u64), max);
+    }
+    if let Some(p) = h.grade_points {
+        stats.push(Stat::Points, Num::of_u64(p as u64), max);
+    }
+    if let Some(f) = h.falls {
+        stats.push(Stat::Falls, Num::of_u64(f as u64), max);
+    }
+    let show = looks.show;
+    if show.time {
+        stats.push(Stat::Time, Num::clock(h.time), max);
+    }
+    if show.lines {
+        let mut n = Num::of_u64(h.lines as u64);
+        if let Some(goal) = h.lines_goal {
+            n.push(b'/');
+            n.push_u64(goal as u64, 1);
+        }
+        stats.push(Stat::Lines, n, max);
+    }
+    if show.level_score {
+        if let Some(l) = h.level {
+            stats.push(Stat::Level, Num::of_u64(l as u64), max);
+        }
+        if let Some(s) = h.score {
+            stats.push(Stat::Score, Num::of_u64(s), max);
+        }
+    }
+    if show.pps {
+        stats.push(Stat::Pps, Num::hundredths(h.pps_x100), max);
+    }
+    if show.kpp {
+        stats.push(Stat::Kpp, Num::hundredths(h.kpp_x100), max);
+    }
+    if show.attack {
+        stats.push(Stat::Apm, Num::tenths(h.apm_x10), max);
+    }
+    Shots { board, notice, next, hold, stats }
+}
+
+/// What every zone is drawn with besides its shot.
+#[derive(Clone, Copy, Debug)]
+pub struct Scene<'a> {
+    pub layout: &'a Layout,
+    pub paint: Paint,
+    pub looks: BoardLooks,
+    pub lang: Lang,
+}
+
+impl Scene<'_> {
+    /// Kit text flags in this scene's ink.
+    fn tone(&self, f: i32) -> i32 {
+        if self.paint.ink == 255 {
+            f | flags::TONE_PAPER
+        } else {
+            f
+        }
+    }
+}
+
+/// The parts of the play screen that never change in a run: the body's paper, the header and the board's frame.
+pub fn draw_static(host: &mut dyn Host, s: &Scene, title: &str) {
+    let l = s.layout;
+    let p = s.paint;
+    if p.paper != 255 {
+        host.fill_rect(0, 0, l.body.0, l.body.1, p.paper);
+    }
+    let hd = l.header;
+    let m = l.body.0 - l.pause.right();
+    let px = (hd.h / 2 / 12).max(2);
+    let mark = 12 * px;
+    ornaments::calavera(host, m.max(0), (hd.h - mark) / 2, px, p.ink);
+    let tx = m.max(0) + mark + px * 3;
+    // (the title's line in the kit's TITLE role, centred on the calavera)
+    let line = host.metric(metric::LINE_TITLE).clamp(1, hd.h.max(1));
+    host.kit_text(tx, ((hd.h - line) / 2).max(0), l.pause.x - tx, line, title, role::TITLE, s.tone(flags::LEFT));
+    // (a papel picado rule under the header, as wide as the well: across the whole body it would cost a few
+    // hundred commands a pass in landscape)
+    let fpx = px.min(4);
+    ornaments::papel_picado(host, l.well.x, hd.bottom() - 8 * fpx, l.well.w, fpx, p.ink);
+    // The pause mark: two bars in a square.
+    let r = l.pause;
+    host.outline_rect(r.x, r.y, r.w, r.h, 3, p.ink);
+    let bw = r.w / 6;
+    host.fill_rect(r.x + r.w * 3 / 10, r.y + r.h / 4, bw, r.h / 2, p.ink);
+    host.fill_rect(r.x + r.w * 7 / 10 - bw, r.y + r.h / 4, bw, r.h / 2, p.ink);
+    board::frame(host, l.well, p);
+}
+
+/// One zone from a shot.
+pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
+    let l = s.layout;
+    let p = s.paint;
+    match z {
+        Zone::Board => {
+            board::well(host, l, &shots.board, &s.looks, p);
+            if let Some(word) = shots.board.end {
+                let w = match word {
+                    EndWord::Goal => Str::EndGoal,
+                    EndWord::TimeUp => Str::EndTime,
+                    EndWord::Over => Str::EndOver,
+                };
+                let r = board::curtain_word(l);
+                host.kit_text(r.x, r.y, r.w, r.h, text(s.lang, w), role::TITLE, s.tone(flags::CENTER));
+            }
+        }
+        Zone::Notice => {
+            let n = &shots.notice;
+            if !n.shown {
+                return;
+            }
+            let mut y = l.notice.y;
+            let line = l.caption_line;
+            let mut say = |host: &mut dyn Host, t: &str| {
+                host.kit_text(l.notice.x, y, l.notice.w, line, t, role::CAPTION, s.tone(flags::LEFT));
+                y += line;
+            };
+            let main = clear_words(s.lang, n.lines, n.spin);
+            if !main.is_empty() {
+                say(host, &main);
+            }
+            if n.streak >= 2 {
+                say(host, &with_number(text(s.lang, Str::Streak), n.streak as u64));
+            }
+            if n.combo >= 1 {
+                say(host, &with_number(text(s.lang, Str::Combo), n.combo as u64));
+            }
+            if n.clean {
+                say(host, text(s.lang, Str::CleanBoard));
+            }
+        }
+        Zone::Next => {
+            let r = l.next;
+            let n = &shots.next;
+            if n.pieces.iter().all(Option::is_none) {
+                return;
+            }
+            host.kit_text(r.x, r.y, r.w, l.caption_line, text(s.lang, Str::Next), role::CAPTION, s.tone(flags::LEFT));
+            let mut y = r.y + l.caption_line;
+            for (i, pc) in n.pieces.iter().enumerate() {
+                let Some(pc) = *pc else { continue };
+                let cell = if i == 0 { l.small } else { l.tiny };
+                board::piece(host, pc, r.x, y, cell, s.looks.skin, Block::Piece, p);
+                y += 2 * cell + if i == 0 { l.small / 2 } else { l.tiny / 2 };
+            }
+        }
+        Zone::Hold => {
+            let r = l.hold;
+            let h = &shots.hold;
+            if !h.enabled {
+                return;
+            }
+            host.kit_text(r.x, r.y, r.w, l.caption_line, text(s.lang, Str::Hold), role::CAPTION, s.tone(flags::LEFT));
+            if let Some(pc) = h.piece {
+                let kind = if h.available { Block::Piece } else { Block::Spent };
+                board::piece(host, pc, r.x, r.y + l.caption_line, l.small, s.looks.skin, kind, p);
+            }
+        }
+        Zone::Stats => {
+            let r = l.stats;
+            for (i, (k, v)) in shots.stats.items[..shots.stats.n as usize].iter().enumerate() {
+                let y = r.y + i as i32 * l.stat_h;
+                host.kit_text(r.x, y, r.w, l.caption_line, text(s.lang, k.label()), role::CAPTION, s.tone(flags::LEFT));
+                digits::draw(host, v.as_bytes(), r.x, y + l.caption_line, l.dpx, p.ink);
+            }
+        }
+    }
+}
+
+/// The pulse marks as the pacer holds them.
+pub fn draw_pulse(host: &mut dyn Host, l: &Layout, pacer: &Pacer, pace: u32, p: Paint) {
+    for i in 0..pulse_marks(pace) {
+        if pacer.mark(i) {
+            let r = l.pulse_mark(i);
+            host.fill_rect(r.x, r.y, r.w, r.h, p.ink);
+        }
+    }
+}
+
+/// The words of a clear: "Quad", "Twist double", "Mini twist".
+pub fn clear_words(lang: Lang, lines: u8, spin: u8) -> String {
+    let count = match lines {
+        1 => Some(Str::Single),
+        2 => Some(Str::Double),
+        3 => Some(Str::Triple),
+        4 => Some(Str::Quad),
+        _ => None,
+    };
+    let twist = match spin {
+        2 => Some(Str::Twist),
+        1 => Some(Str::MiniTwist),
+        _ => None,
+    };
+    match (twist, count) {
+        // ("Twist double"; Spanish "Giro doble")
+        (Some(t), Some(c)) => format!("{} {}", text(lang, t), text(lang, c).to_lowercase()),
+        (Some(t), None) => text(lang, t).to_string(),
+        (None, Some(c)) => text(lang, c).to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+fn with_number(prefix: &str, n: u64) -> String {
+    let mut s = String::with_capacity(prefix.len() + 6);
+    s.push_str(prefix);
+    s.push_str(Num::of_u64(n).as_str());
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_words_read_well() {
+        assert_eq!(clear_words(Lang::En, 4, 0), "Quad");
+        assert_eq!(clear_words(Lang::En, 2, 2), "Twist double");
+        assert_eq!(clear_words(Lang::En, 1, 1), "Mini twist single");
+        assert_eq!(clear_words(Lang::En, 0, 2), "Twist");
+        assert_eq!(clear_words(Lang::Es, 2, 2), "Giro doble");
+        assert_eq!(clear_words(Lang::Es, 4, 0), "Cuádruple");
+        assert_eq!(clear_words(Lang::En, 0, 0), "");
+        assert_eq!(with_number("Streak x", 3), "Streak x3");
+    }
+}

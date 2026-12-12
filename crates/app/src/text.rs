@@ -1,11 +1,12 @@
-//! The app's own strings, in English and Spanish (`game-play` keeps the mode, setting and clear words).
-//! No em dashes in any of them.
+//! The app's own strings, in English and Spanish (`game-play` keeps the mode, setting and grade words).
+//! No em dashes in any of them (a test checks).
 
-use game_play::i18n::Lang;
+use game_play::i18n::{text as play_text, Lang, TextId};
 
 /// A string of the app's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Str {
+    // The Title.
     Continue,
     Play,
     Records,
@@ -14,8 +15,115 @@ pub enum Str {
     Leave,
     About,
     Back,
-    /// Placeholder (lane L4): what a screen that is not built yet says.
-    NotYet,
+    // Modes.
+    Modes,
+    Start,
+    StandardRules,
+    CustomRules,
+    Best,
+    NoRecord,
+    Options,
+    // Play.
+    Hold,
+    Next,
+    StatTime,
+    StatLeft,
+    StatLines,
+    StatLevel,
+    StatScore,
+    StatPps,
+    StatKpp,
+    StatApm,
+    StatRubble,
+    StatGrade,
+    StatPoints,
+    StatFalls,
+    Single,
+    Double,
+    Triple,
+    Quad,
+    Twist,
+    MiniTwist,
+    Streak,
+    Combo,
+    CleanBoard,
+    EndGoal,
+    EndTime,
+    EndOver,
+    ReplayHeader,
+    // Pause.
+    Paused,
+    Resume,
+    Restart,
+    QuitToMenu,
+    PauseKeys,
+    // Results.
+    Again,
+    WatchReplay,
+    Menu,
+    NewBest,
+    Rank,
+    EndedGoal,
+    EndedTime,
+    EndedOver,
+    EndedQuit,
+    Pieces,
+    Twists,
+    Quads,
+    MaxCombo,
+    MaxStreak,
+    CleanBoards,
+    Attack,
+    Grade,
+    CatrinaTitle,
+    // Records.
+    Standard,
+    Custom,
+    EmptyBoard,
+    // Settings.
+    Handling,
+    Rules,
+    Looks,
+    Screen,
+    Controls,
+    General,
+    ResetPage,
+    ResetDefaults,
+    SetByMode,
+    On,
+    Off,
+    Instant,
+    NoLimit,
+    // Controls and capture.
+    Key1,
+    Key2,
+    Pad1,
+    Pad2,
+    PressFor,
+    Clear,
+    Cancel,
+    MovedFrom,
+    CaptureHelp,
+    // Help.
+    HelpLeave,
+    HelpKeys,
+    HelpPad,
+    HelpKindle,
+    HelpModifiers,
+    HelpModes,
+    HelpSound,
+    // About.
+    Version,
+    Author,
+    License,
+    Repository,
+    Grimoire,
+    KitLevel,
+    AboutText,
+    // Toasts.
+    CannotResume,
+    CannotReplay,
+    Saved,
 }
 
 pub fn text(lang: Lang, s: Str) -> &'static str {
@@ -28,10 +136,291 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::Leave => ("Leave", "Salir"),
         Str::About => ("About", "Acerca de"),
         Str::Back => ("Back", "Volver"),
-        Str::NotYet => ("This screen is not built yet.", "Esta pantalla aún no está hecha."),
+        Str::Modes => ("Choose a mode", "Elige un modo"),
+        Str::Start => ("Start", "Empezar"),
+        Str::StandardRules => ("Standard rules", "Reglas estándar"),
+        Str::CustomRules => {
+            ("Custom rules: records go to the custom board", "Reglas propias: los récords van a la tabla propia")
+        }
+        Str::Best => ("Best", "Mejor"),
+        Str::NoRecord => ("No record yet", "Aún sin récord"),
+        Str::Options => ("Options", "Opciones"),
+        Str::Hold => ("HOLD", "RESERVA"),
+        Str::Next => ("NEXT", "SIGUE"),
+        Str::StatTime => ("TIME", "TIEMPO"),
+        Str::StatLeft => ("LEFT", "QUEDA"),
+        Str::StatLines => ("LINES", "LÍNEAS"),
+        Str::StatLevel => ("LEVEL", "NIVEL"),
+        Str::StatScore => ("SCORE", "PUNTOS"),
+        Str::StatPps => ("PIECES/S", "PIEZAS/S"),
+        Str::StatKpp => ("KEYS/PIECE", "TECLAS/PIEZA"),
+        Str::StatApm => ("ATTACK/MIN", "ATAQUE/MIN"),
+        Str::StatRubble => ("RUBBLE", "ESCOMBRO"),
+        Str::StatGrade => ("GRADE", "GRADO"),
+        Str::StatPoints => ("POINTS", "PUNTOS"),
+        Str::StatFalls => ("FALLS", "CAÍDAS"),
+        Str::Single => ("Single", "Simple"),
+        Str::Double => ("Double", "Doble"),
+        Str::Triple => ("Triple", "Triple"),
+        Str::Quad => ("Quad", "Cuádruple"),
+        Str::Twist => ("Twist", "Giro"),
+        Str::MiniTwist => ("Mini twist", "Minigiro"),
+        Str::Streak => ("Streak x", "Racha x"),
+        Str::Combo => ("Combo ", "Combo "),
+        Str::CleanBoard => ("Clean board", "Tablero limpio"),
+        Str::EndGoal => ("¡Meta!", "¡Meta!"),
+        Str::EndTime => ("¡Tiempo!", "¡Tiempo!"),
+        Str::EndOver => ("Fin", "Fin"),
+        Str::ReplayHeader => ("Replay", "Repetición"),
+        Str::Paused => ("Paused", "En pausa"),
+        Str::Resume => ("Resume", "Seguir"),
+        Str::Restart => ("Restart", "Reiniciar"),
+        Str::QuitToMenu => ("Quit to menu", "Salir al menú"),
+        Str::PauseKeys => {
+            ("Pause again to resume. Arrows and Enter choose.", "Pausa otra vez para seguir. Flechas y Enter eligen.")
+        }
+        Str::Again => ("Again", "Otra vez"),
+        Str::WatchReplay => ("Watch replay", "Ver repetición"),
+        Str::Menu => ("Menu", "Menú"),
+        Str::NewBest => ("New best!", "¡Nuevo récord!"),
+        Str::Rank => ("Place on this board: ", "Puesto en esta tabla: "),
+        Str::EndedGoal => ("Goal reached", "Meta alcanzada"),
+        Str::EndedTime => ("Time is up", "Se acabó el tiempo"),
+        Str::EndedOver => ("The stack reached the top", "La pila llegó arriba"),
+        Str::EndedQuit => ("Run left", "Partida dejada"),
+        Str::Pieces => ("Pieces", "Piezas"),
+        Str::Twists => ("Twists", "Giros"),
+        Str::Quads => ("Quads", "Cuádruples"),
+        Str::MaxCombo => ("Longest combo", "Combo más largo"),
+        Str::MaxStreak => ("Longest streak", "Racha más larga"),
+        Str::CleanBoards => ("Clean boards", "Tableros limpios"),
+        Str::Attack => ("Attack", "Ataque"),
+        Str::Grade => ("Grade", "Grado"),
+        Str::CatrinaTitle => ("The Catrina title", "El título de Catrina"),
+        Str::Standard => ("Standard", "Estándar"),
+        Str::Custom => ("Custom", "Propia"),
+        Str::EmptyBoard => ("No records on this board yet.", "Aún no hay récords en esta tabla."),
+        Str::Handling => ("Handling", "Control"),
+        Str::Rules => ("Rules", "Reglas"),
+        Str::Looks => ("Looks", "Aspecto"),
+        Str::Screen => ("Screen", "Pantalla"),
+        Str::Controls => ("Controls", "Teclas y mandos"),
+        Str::General => ("General", "General"),
+        Str::ResetPage => ("Reset this page", "Restablecer esta página"),
+        Str::ResetDefaults => ("Reset to defaults", "Restablecer todo"),
+        Str::SetByMode => ("set by this mode", "lo fija este modo"),
+        Str::On => ("On", "Sí"),
+        Str::Off => ("Off", "No"),
+        Str::Instant => ("Instant", "Al instante"),
+        Str::NoLimit => ("No limit", "Sin límite"),
+        Str::Key1 => ("Key 1", "Tecla 1"),
+        Str::Key2 => ("Key 2", "Tecla 2"),
+        Str::Pad1 => ("Pad 1", "Mando 1"),
+        Str::Pad2 => ("Pad 2", "Mando 2"),
+        Str::PressFor => ("Press a key or button for", "Pulsa una tecla o un botón para"),
+        Str::Clear => ("Clear", "Quitar"),
+        Str::Cancel => ("Cancel", "Cancelar"),
+        Str::MovedFrom => ("moved here from", "se movió aquí desde"),
+        Str::CaptureHelp => (
+            "The key this slot has clears it. Six seconds without a key, or Cancel, change nothing.",
+            "La tecla que ya tiene la quita. Seis segundos sin tecla, o Cancelar, no cambian nada.",
+        ),
+        Str::HelpLeave => (
+            "Esc or the two-finger swipe leaves the game. A run you leave is kept and offered back next time.",
+            "Esc o el gesto de dos dedos sale del juego. La partida que dejas se guarda y se ofrece la próxima vez.",
+        ),
+        Str::HelpKeys => (
+            "Keys: Left and Right move, Down drops softly, Space drops hard, Up or X rotates right, Z rotates left, \
+             A turns the piece half round, C holds, F1 or P pauses, hold R to restart. In menus the arrows move, \
+             Enter or Space chooses and Backspace goes back. Every key can be changed in Settings > Controls.",
+            "Teclas: Izquierda y Derecha mueven, Abajo baja suave, Espacio baja de golpe, Arriba o X giran a la \
+             derecha, Z gira a la izquierda, A da media vuelta, C reserva, F1 o P pausan, mantén R para reiniciar. \
+             En los menús las flechas mueven, Enter o Espacio eligen y Retroceso vuelve. Cada tecla se cambia en \
+             Ajustes > Teclas y mandos.",
+        ),
+        Str::HelpPad => (
+            "Controllers: the D-pad moves and drops, the face buttons rotate, the shoulder buttons hold, Start \
+             pauses and Select restarts. Buttons are numbered by each controller, so learn yours in Settings > \
+             Controls.",
+            "Mandos: la cruceta mueve y baja, los botones frontales giran, los gatillos reservan, Start pausa y \
+             Select reinicia. Cada mando numera sus botones: enséñale los tuyos en Ajustes > Teclas y mandos.",
+        ),
+        Str::HelpKindle => (
+            "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller.",
+            "En un Kindle, activa Ajustes > Atajos para que Grimoire lea tu teclado o tu mando.",
+        ),
+        Str::HelpModifiers => (
+            "Shift and Ctrl alone do not reach apps yet, so use C and Z: C holds, Z rotates left.",
+            "Mayúsculas y Ctrl solas aún no llegan a las apps, así que usa C y Z: C reserva, Z gira a la izquierda.",
+        ),
+        Str::HelpModes => ("The modes", "Los modos"),
+        Str::HelpSound => (
+            "No sound: the devices have no speaker for apps.",
+            "Sin sonido: los aparatos no tienen altavoz para las apps.",
+        ),
+        Str::Version => ("Version", "Versión"),
+        Str::Author => ("By", "Por"),
+        Str::License => ("License", "Licencia"),
+        Str::Repository => ("Source", "Código"),
+        Str::Grimoire => ("Grimoire", "Grimoire"),
+        Str::KitLevel => ("Kit level", "Nivel del kit"),
+        Str::AboutText => (
+            "A falling-block puzzle game for e-ink, with a Día de Muertos look.",
+            "Un juego de piezas que caen, para tinta electrónica, con aire de Día de Muertos.",
+        ),
+        Str::CannotResume => ("That run could not be resumed.", "No se pudo seguir esa partida."),
+        Str::CannotReplay => ("This replay cannot be played.", "Esta repetición no se puede ver."),
+        Str::Saved => ("Saved", "Guardado"),
     };
     match lang {
         Lang::En => en,
         Lang::Es => es,
+    }
+}
+
+/// A string of `game-play`'s, or `fallback` while its table has none for the id.
+pub fn play_or(lang: Lang, id: TextId, fallback: &str) -> &str {
+    let s = play_text(lang, id);
+    if s.is_empty() {
+        fallback
+    } else {
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every variant, so the test below sees each one.
+    const ALL: &[Str] = &[
+        Str::Continue,
+        Str::Play,
+        Str::Records,
+        Str::Settings,
+        Str::Help,
+        Str::Leave,
+        Str::About,
+        Str::Back,
+        Str::Modes,
+        Str::Start,
+        Str::StandardRules,
+        Str::CustomRules,
+        Str::Best,
+        Str::NoRecord,
+        Str::Options,
+        Str::Hold,
+        Str::Next,
+        Str::StatTime,
+        Str::StatLeft,
+        Str::StatLines,
+        Str::StatLevel,
+        Str::StatScore,
+        Str::StatPps,
+        Str::StatKpp,
+        Str::StatApm,
+        Str::StatRubble,
+        Str::StatGrade,
+        Str::StatPoints,
+        Str::StatFalls,
+        Str::Single,
+        Str::Double,
+        Str::Triple,
+        Str::Quad,
+        Str::Twist,
+        Str::MiniTwist,
+        Str::Streak,
+        Str::Combo,
+        Str::CleanBoard,
+        Str::EndGoal,
+        Str::EndTime,
+        Str::EndOver,
+        Str::ReplayHeader,
+        Str::Paused,
+        Str::Resume,
+        Str::Restart,
+        Str::QuitToMenu,
+        Str::PauseKeys,
+        Str::Again,
+        Str::WatchReplay,
+        Str::Menu,
+        Str::NewBest,
+        Str::Rank,
+        Str::EndedGoal,
+        Str::EndedTime,
+        Str::EndedOver,
+        Str::EndedQuit,
+        Str::Pieces,
+        Str::Twists,
+        Str::Quads,
+        Str::MaxCombo,
+        Str::MaxStreak,
+        Str::CleanBoards,
+        Str::Attack,
+        Str::Grade,
+        Str::CatrinaTitle,
+        Str::Standard,
+        Str::Custom,
+        Str::EmptyBoard,
+        Str::Handling,
+        Str::Rules,
+        Str::Looks,
+        Str::Screen,
+        Str::Controls,
+        Str::General,
+        Str::ResetPage,
+        Str::ResetDefaults,
+        Str::SetByMode,
+        Str::On,
+        Str::Off,
+        Str::Instant,
+        Str::NoLimit,
+        Str::Key1,
+        Str::Key2,
+        Str::Pad1,
+        Str::Pad2,
+        Str::PressFor,
+        Str::Clear,
+        Str::Cancel,
+        Str::MovedFrom,
+        Str::CaptureHelp,
+        Str::HelpLeave,
+        Str::HelpKeys,
+        Str::HelpPad,
+        Str::HelpKindle,
+        Str::HelpModifiers,
+        Str::HelpModes,
+        Str::HelpSound,
+        Str::Version,
+        Str::Author,
+        Str::License,
+        Str::Repository,
+        Str::Grimoire,
+        Str::KitLevel,
+        Str::AboutText,
+        Str::CannotResume,
+        Str::CannotReplay,
+        Str::Saved,
+    ];
+
+    #[test]
+    fn every_string_has_both_languages_and_no_em_dash() {
+        for &s in ALL {
+            for lang in [Lang::En, Lang::Es] {
+                let t = text(lang, s);
+                assert!(!t.trim().is_empty(), "{s:?} {lang:?}");
+                assert!(!t.contains('\u{2014}'), "{s:?} {lang:?} has an em dash");
+                assert!(t.len() <= 1_024, "{s:?} is longer than one text may be");
+            }
+        }
+    }
+
+    #[test]
+    fn the_help_says_what_the_design_asks() {
+        let all: String = ALL.iter().map(|&s| text(Lang::En, s)).collect::<Vec<_>>().join(" ");
+        assert!(all.contains("Settings > Shortcuts"));
+        assert!(all.contains("Shift and Ctrl alone do not reach apps yet"));
+        assert!(all.contains("Esc"));
+        assert!(all.contains("No sound"));
     }
 }

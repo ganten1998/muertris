@@ -498,10 +498,12 @@ pub enum Cmd {
 }
 
 /// A host for native tests: records every command, keeps the saved state in memory, runs its clock where the
-/// test sets it, and charges each call from a budget.
+/// test sets it, and charges each call from a budget with the app host's charges (APPS.md and KIT.md, "What a
+/// call's budget pays for"; `apphost.rs` and `kithost.rs` for the numbers), so a test can hold a pass to the
+/// budgets of DESIGN.md 2.6. It cannot count the module's own instructions: `tools/host-sim` does, on app.wasm.
 ///
-/// Skeleton: the charges are the fixed 500 a call plus 1 for every 32 pixels of a rectangle; lane L4 brings
-/// them to APPS.md's whole table.
+/// A call that passes one of the host's limits (commands, hit regions, texts, the budget) is not stopped here, as
+/// Grimoire would stop it; `stopped` says which limit it passed, and tests assert it stays `None`.
 #[derive(Clone, Debug, Default)]
 pub struct RecHost {
     /// The body the pass draws on (BODY_W, BODY_H).
@@ -511,21 +513,78 @@ pub struct RecHost {
     pub state: Vec<u8>,
     /// How many times `state_set` was called.
     pub state_sets: u32,
+    /// The app's clock (`clock_ms`), which a test moves.
     pub clock: i64,
+    /// The wall clock (`now`, epoch seconds).
     pub wall: i64,
-    /// The soonest redraw asked for, in ms after the call that asked.
+    /// The soonest redraw asked for in this call, in ms after it.
     pub redraw: Option<i32>,
     pub closed: bool,
     pub toasts: Vec<String>,
     pub status_line: String,
     /// What the calls since `begin_call` took from their budget.
     pub fuel: u64,
+    /// The bytes of every text this call read.
+    pub text_bytes: usize,
+    /// The first of the host's limits this call passed, if any.
+    pub stopped: Option<String>,
+    /// The theme `metric(THEME)` answers: 0 Gothic, 1 Classic.
+    pub theme: i32,
 }
 
 /// The budget of one call of the module (APPS.md, Limits).
 pub const CALL_FUEL: u64 = 30_000_000;
-/// The fixed charge of every import.
+/// Drawing commands in one call (APPS.md, Limits).
+pub const COMMANDS_MAX: usize = 4_096;
+/// Hit regions in one call.
+pub const HITS_MAX: usize = 512;
+/// Bytes of one text, and of all the texts of one call.
+pub const TEXT_MAX: usize = 1_024;
+pub const TEXTS_MAX: usize = 65_536;
+
+// The app host's charges (apphost.rs, `APP_CHARGE_*`).
 const CHARGE_CALL: u64 = 500;
+const CHARGE_FILL_PX: u64 = 32;
+const CHARGE_EDGE_PX: u64 = 2;
+const CHARGE_CORNER: i64 = 32;
+const CHARGE_TEXT: u64 = 32;
+const CHARGE_TALL_PX: u64 = 64;
+const CHARGE_BOLD: u64 = 128;
+const CHARGE_ICON_PX: u64 = 2;
+const CHARGE_SQUARE: u64 = 16;
+const CHARGE_SQUARE_BYTES: u64 = 256;
+const CHARGE_LABEL_PX: u64 = 48;
+const CHARGE_SMALL_ICON_PX: u64 = 64;
+const CHARGE_SWITCH: u64 = 30_000;
+const CHARGE_MEASURE: u64 = 32;
+const CHARGE_BYTE: u64 = 4;
+const CHARGE_COPY_BYTES: u64 = 4;
+const CHARGE_SYSTEM: u64 = 20_000;
+const CHARGE_WRAP: u64 = 384;
+const TEXT_PX_MAX: u64 = 768;
+
+/// A text's charge by its bytes and height (`wasmhost::TextCharge::of`), with `square_max` bytes in the square.
+fn text_charge(bytes: usize, px: u64, square_max: u64) -> u64 {
+    let (n, h) = (bytes as u64, px.clamp(1, TEXT_PX_MAX));
+    let m = n.min(square_max);
+    n * h * h.max(CHARGE_TALL_PX) * CHARGE_TEXT / CHARGE_TALL_PX + CHARGE_SQUARE * m * m
+}
+
+/// A drawn text's charge (`kithost::drawn_text_charge`): the bold, title and caps faces pay the cube more.
+fn drawn_text_charge(bytes: usize, px: u64, bold: bool) -> u64 {
+    let h = px.clamp(1, TEXT_PX_MAX);
+    text_charge(bytes, h, 0) + if bold { bytes as u64 * h * h * h / CHARGE_BOLD } else { 0 }
+}
+
+/// An element's label (`kithost::label_charge`).
+fn label_charge(bytes: usize, two_lines: bool) -> u64 {
+    text_charge(bytes, CHARGE_LABEL_PX, if two_lines { u64::MAX } else { CHARGE_SQUARE_BYTES })
+}
+
+fn icon_charge(side: i64) -> u64 {
+    let s = side.clamp(1, 1_024) as u64;
+    s * s * CHARGE_ICON_PX
+}
 
 impl RecHost {
     pub fn new(w: i32, h: i32) -> RecHost {
@@ -537,47 +596,98 @@ impl RecHost {
         self.commands.clear();
         self.hits.clear();
         self.fuel = 0;
+        self.text_bytes = 0;
         self.redraw = None;
+        self.stopped = None;
+    }
+
+    fn stop(&mut self, why: String) {
+        if self.stopped.is_none() {
+            self.stopped = Some(why);
+        }
     }
 
     fn charge(&mut self, n: u64) {
         self.fuel += n;
+        if self.fuel > CALL_FUEL {
+            self.stop(format!("all fuel consumed ({})", self.fuel));
+        }
     }
 
-    /// The part of a rectangle inside the body, in pixels.
-    fn area(&self, x: i32, y: i32, w: i32, h: i32) -> u64 {
-        let x0 = x.max(0) as i64;
-        let y0 = y.max(0) as i64;
+    /// A text of `n` bytes the call reads, against the limits of one text and of all of them.
+    fn read_text(&mut self, n: usize) {
+        self.text_bytes += n;
+        if n > TEXT_MAX {
+            self.stop(format!("a text of {n} bytes"));
+        }
+        if self.text_bytes > TEXTS_MAX {
+            self.stop(format!("{} bytes of text in one call", self.text_bytes));
+        }
+    }
+
+    /// Records a drawing command, against the call's limit.
+    fn draw(&mut self, cmd: Cmd) {
+        self.commands.push(cmd);
+        if self.commands.len() > COMMANDS_MAX {
+            self.stop(format!("{} drawing commands", self.commands.len()));
+        }
+    }
+
+    fn hit_region(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32) {
+        if id >= 0 {
+            self.hits.push((id, x, y, w, h));
+            if self.hits.len() > HITS_MAX {
+                self.stop(format!("{} hit regions", self.hits.len()));
+            }
+        }
+    }
+
+    /// The part of a rectangle inside the body, as (w, h).
+    fn inside(&self, x: i32, y: i32, w: i32, h: i32) -> (u64, u64) {
+        let x0 = (x as i64).max(0);
+        let y0 = (y as i64).max(0);
         let x1 = (x as i64 + w as i64).min(self.body.0 as i64);
         let y1 = (y as i64 + h as i64).min(self.body.1 as i64);
         if x1 > x0 && y1 > y0 {
-            ((x1 - x0) * (y1 - y0)) as u64
+            ((x1 - x0) as u64, (y1 - y0) as u64)
         } else {
-            0
+            (0, 0)
         }
     }
 
-    fn shape(&mut self, x: i32, y: i32, w: i32, h: i32) {
-        let n = CHARGE_CALL + self.area(x, y, w, h) / 32;
-        self.charge(n);
+    /// One frame of a shape (`kithost::shape_charge`): by its pixels, and by those within `edge` of its sides.
+    fn shape_charge(&self, x: i32, y: i32, w: i32, h: i32, edge: i64) -> u64 {
+        let (w, h) = self.inside(x, y, w, h);
+        w * h / CHARGE_FILL_PX + h * w.min(2 * edge.max(0) as u64) * CHARGE_EDGE_PX
     }
 
-    /// A text's height in pixels for a role (KIT.md, Text: Gothic's sizes).
-    fn role_px(role: i32) -> i32 {
+    /// How far an element with round ends is worked out by pixels (`kithost::round_end`).
+    fn round_end(&self, x: i32, y: i32, w: i32, h: i32) -> i64 {
+        let (w, h) = self.inside(x, y, w, h);
+        (w.min(h) / 2) as i64 + CHARGE_CORNER
+    }
+
+    /// A text's height in pixels for a role, and whether its face pays as a bold one (KIT.md, Text: Gothic).
+    pub fn role_px(role: i32) -> (i32, bool) {
         match role {
-            role::SMALL | role::CAPTION | role::MONO_SMALL => 34,
-            role::TITLE => 64,
-            role::DISPLAY => 112,
-            _ => 44,
+            role::SMALL | role::MONO_SMALL => (34, false),
+            role::LABEL => (44, true),
+            role::CAPTION => (34, true),
+            role::TITLE => (64, true),
+            role::DISPLAY => (112, true),
+            _ => (44, false),
         }
     }
 
-    fn element(&mut self, kind: &'static str, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str) {
-        self.shape(x, y, w, h);
-        if id >= 0 {
-            self.hits.push((id, x, y, w, h));
-        }
-        self.commands.push(Cmd::Element { kind, id, x, y, w, h, label: label.to_string() });
+    /// A text's width as this stand-in measures it: `bytes * px * 55 / 100`.
+    pub fn width_of(s: &str, px: i32) -> i32 {
+        (s.len() as i64 * px as i64 * 55 / 100) as i32
+    }
+
+    fn element(&mut self, kind: &'static str, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, charge: u64) {
+        self.charge(CHARGE_CALL + charge);
+        self.hit_region(id, x, y, w, h);
+        self.draw(Cmd::Element { kind, id, x, y, w, h, label: label.to_string() });
     }
 
     /// A width given 0 or less: the rest of the body from `x`.
@@ -588,40 +698,66 @@ impl RecHost {
             (self.body.0 - x).max(0)
         }
     }
+
+    /// The texts of the last call, in order (the kit's and Grimoire's, and every element's label).
+    pub fn texts(&self) -> Vec<&str> {
+        self.commands
+            .iter()
+            .filter_map(|c| match c {
+                Cmd::Text { text, .. } | Cmd::KitText { text, .. } | Cmd::Element { label: text, .. } => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The hit region with this id in the last pass, as (x, y, w, h).
+    pub fn hit(&self, id: i32) -> Option<(i32, i32, i32, i32)> {
+        self.hits.iter().find(|h| h.0 == id).map(|&(_, x, y, w, h)| (x, y, w, h))
+    }
 }
 
 impl Host for RecHost {
     fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, gray: i32) {
-        self.shape(x, y, w, h);
-        self.commands.push(Cmd::FillRect { x, y, w, h, gray });
+        let n = self.shape_charge(x, y, w, h, 0);
+        self.charge(CHARGE_CALL + n);
+        self.draw(Cmd::FillRect { x, y, w, h, gray });
     }
     fn outline_rect(&mut self, x: i32, y: i32, w: i32, h: i32, thickness: i32, gray: i32) {
-        self.shape(x, y, w, h);
-        self.commands.push(Cmd::OutlineRect { x, y, w, h, thickness, gray });
+        let n = self.shape_charge(x, y, w, h, 0);
+        self.charge(CHARGE_CALL + n);
+        self.draw(Cmd::OutlineRect { x, y, w, h, thickness, gray });
     }
-    fn text(&mut self, x: i32, y: i32, w: i32, h: i32, s: &str, px_milli: i32, _face: i32, _center: bool, _gray: i32) {
-        let px = (px_milli / 1000).clamp(1, 64) as u64;
-        self.charge(CHARGE_CALL + s.len() as u64 * 32 * px);
-        self.commands.push(Cmd::Text { x, y, w, h, text: s.to_string(), px_milli });
+    fn text(&mut self, x: i32, y: i32, w: i32, h: i32, s: &str, px_milli: i32, face: i32, _center: bool, _gray: i32) {
+        self.read_text(s.len());
+        let px = (px_milli.max(1) as u64).div_ceil(1000);
+        let mut n = drawn_text_charge(s.len(), px, matches!(face, 1..=3));
+        if RecHost::width_of(s, px as i32) > w {
+            n += CHARGE_SQUARE * (s.len() as u64).min(CHARGE_SQUARE_BYTES).pow(2);
+        }
+        self.charge(CHARGE_CALL + n);
+        self.draw(Cmd::Text { x, y, w, h, text: s.to_string(), px_milli });
     }
     fn text_width(&mut self, s: &str, px_milli: i32, _face: i32) -> i32 {
-        self.charge(CHARGE_CALL + 32 * s.len() as u64);
-        (s.len() as i64 * px_milli as i64 / 1000 * 55 / 100) as i32
+        self.read_text(s.len());
+        self.charge(CHARGE_CALL + CHARGE_MEASURE * s.len() as u64);
+        RecHost::width_of(s, px_milli / 1000)
     }
     fn text_height(&mut self, px_milli: i32, _face: i32) -> i32 {
         self.charge(CHARGE_CALL);
-        px_milli / 1000
+        px_milli / 1000 * 6 / 5
     }
     fn state_get(&mut self, buf: &mut [u8]) -> usize {
         let n = self.state.len().min(buf.len());
         buf[..n].copy_from_slice(&self.state[..n]);
-        self.charge(CHARGE_CALL + n as u64 / 4);
+        self.charge(CHARGE_CALL + n as u64 / CHARGE_COPY_BYTES);
         n
     }
     fn state_set(&mut self, bytes: &[u8]) {
         self.state = bytes[..bytes.len().min(256 * 1024)].to_vec();
         self.state_sets += 1;
-        self.charge(CHARGE_CALL + bytes.len() as u64 / 4);
+        self.charge(CHARGE_CALL + bytes.len() as u64 / CHARGE_COPY_BYTES);
     }
     fn request_redraw(&mut self, after_ms: i32) {
         self.charge(CHARGE_CALL);
@@ -633,7 +769,7 @@ impl Host for RecHost {
         self.closed = true;
     }
     fn toast(&mut self, s: &str, _ms: i32) {
-        self.charge(CHARGE_CALL + 4 * s.len() as u64);
+        self.charge(CHARGE_CALL + CHARGE_BYTE * s.len().min(256) as u64);
         self.toasts.push(s.to_string());
     }
     fn now(&mut self) -> i64 {
@@ -641,18 +777,21 @@ impl Host for RecHost {
         self.wall
     }
     fn time_text(&mut self, buf: &mut [u8]) -> usize {
-        self.charge(CHARGE_CALL + 20_000);
+        self.charge(CHARGE_CALL + CHARGE_SYSTEM);
         let t = b"12:00";
         let n = t.len().min(buf.len());
         buf[..n].copy_from_slice(&t[..n]);
         n
     }
     fn battery_percent(&mut self) -> i32 {
-        self.charge(CHARGE_CALL + 20_000);
+        self.charge(CHARGE_CALL + CHARGE_SYSTEM);
         -1
     }
     fn status(&mut self, s: &str) {
-        self.charge(CHARGE_CALL + 4 * s.len() as u64);
+        if s.len() > 256 {
+            self.stop(format!("a status line of {} bytes", s.len()));
+        }
+        self.charge(CHARGE_CALL + CHARGE_BYTE * s.len() as u64);
         self.status_line = s.to_string();
     }
 
@@ -664,7 +803,7 @@ impl Host for RecHost {
         let v = b"2.5.0";
         let n = v.len().min(buf.len());
         buf[..n].copy_from_slice(&v[..n]);
-        self.charge(CHARGE_CALL + 4 * n as u64);
+        self.charge(CHARGE_CALL + CHARGE_BYTE * n as u64);
         n
     }
     fn metric(&mut self, id: i32) -> i32 {
@@ -697,7 +836,7 @@ impl Host for RecHost {
             metric::LINE => 3,
             metric::SCALE_MILLI => 1000,
             metric::DPI => 300,
-            metric::THEME => 0,
+            metric::THEME => self.theme,
             metric::FONT => 5,
             metric::STATUS_BAR_H => 0,
             metric::KEYBOARD_TOP => -1,
@@ -716,27 +855,79 @@ impl Host for RecHost {
         self.clock
     }
     fn kit_text(&mut self, x: i32, y: i32, w: i32, h: i32, s: &str, role: i32, flags: i32) -> i32 {
-        let px = RecHost::role_px(role);
-        self.charge(CHARGE_CALL + s.len() as u64 * 32 * px.min(64) as u64);
+        self.read_text(s.len());
+        let (px, bold) = RecHost::role_px(role);
         let w = self.rest_w(x, w);
-        let h = if h > 0 { h } else { px * 6 / 5 };
-        self.commands.push(Cmd::KitText { x, y, w, h, text: s.to_string(), role, flags });
+        let wrap = flags & flags::WRAP != 0;
+        let fit = !wrap && flags & flags::FIT != 0;
+        let mut n = drawn_text_charge(s.len(), px as u64, bold);
+        let line = px * 6 / 5;
+        let taken = if wrap {
+            n += CHARGE_WRAP * s.len() as u64;
+            // (lines of whole words, as many as the width holds)
+            let mut lines = 0;
+            for para in s.split('\n') {
+                let mut cur = 0;
+                lines += 1;
+                for word in para.split(' ') {
+                    let ww = RecHost::width_of(word, px) + if cur > 0 { RecHost::width_of(" ", px) } else { 0 };
+                    if cur > 0 && cur + ww > w {
+                        lines += 1;
+                        cur = RecHost::width_of(word, px);
+                    } else {
+                        cur += ww;
+                    }
+                }
+            }
+            lines * line
+        } else if fit {
+            n += CHARGE_SQUARE * (s.len() as u64).pow(2);
+            if RecHost::width_of(s, px) > w {
+                2 * 40
+            } else {
+                line
+            }
+        } else {
+            if RecHost::width_of(s, px) > w {
+                n += CHARGE_SQUARE * (s.len() as u64).min(CHARGE_SQUARE_BYTES).pow(2);
+            }
+            line
+        };
+        self.charge(CHARGE_CALL + n);
+        let h = if h > 0 { h } else { taken };
+        self.draw(Cmd::KitText { x, y, w, h, text: s.to_string(), role, flags });
         h
     }
     fn measure_width(&mut self, s: &str, role: i32) -> i32 {
-        self.charge(CHARGE_CALL + 32 * s.len() as u64);
-        s.len() as i32 * RecHost::role_px(role) * 55 / 100
+        self.read_text(s.len());
+        self.charge(CHARGE_CALL + CHARGE_MEASURE * s.len() as u64);
+        RecHost::width_of(s, RecHost::role_px(role).0)
     }
-    fn button(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, _icon: &str, _style: i32) -> i32 {
+    fn button(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, icon: &str, _style: i32) -> i32 {
+        self.read_text(label.len());
         let h = if h > 0 { h } else { 96 };
-        let w = if w > 0 { w } else { (label.len() as i32 * 44 * 55 / 100 + 2 * 30).max(h) };
-        self.element("button", id, x, y, w, h, label);
+        let w = if w > 0 {
+            w
+        } else {
+            (RecHost::width_of(label, 44) + 2 * 30 + if icon.is_empty() { 0 } else { 96 }).max(h)
+        };
+        let mut n = label_charge(label.len(), true) + CHARGE_BYTE * icon.len() as u64;
+        n += 3 * self.shape_charge(x, y, w, h, CHARGE_CORNER);
+        if !icon.is_empty() {
+            let (iw, ih) = self.inside(x, y, w, h);
+            n += icon_charge(iw.min(ih) as i64);
+        }
+        self.element("button", id, x, y, w, h, label, n);
         w
     }
     fn icon_button(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, icon: &str, _style: i32) -> i32 {
         let h = if h > 0 { h } else { 96 };
         let w = if w > 0 { w } else { h };
-        self.element("icon_button", id, x, y, w, h, icon);
+        let (iw, ih) = self.inside(x, y, w, h);
+        let n = CHARGE_BYTE * icon.len() as u64
+            + 3 * self.shape_charge(x, y, w, h, CHARGE_CORNER)
+            + icon_charge(iw.min(ih) as i64);
+        self.element("icon_button", id, x, y, w, h, icon, n);
         w
     }
     fn row(
@@ -746,82 +937,98 @@ impl Host for RecHost {
         y: i32,
         w: i32,
         h: i32,
-        _icon: &str,
+        icon: &str,
         label: &str,
         _style: i32,
         switch: i32,
     ) -> i32 {
+        self.read_text(label.len());
         let h = if h > 0 { h } else { 118 };
         let w = self.rest_w(x, w);
-        self.element("row", id, x, y, w, h, label);
-        if switch >= 0 {
-            self.charge(30_000);
+        let mut n = CHARGE_BYTE * icon.len() as u64 + label_charge(label.len(), true);
+        n += self.shape_charge(x, y, w, h, CHARGE_CORNER);
+        if !icon.is_empty() {
+            n += icon_charge(CHARGE_SMALL_ICON_PX as i64);
         }
+        if switch >= 0 {
+            n += CHARGE_SWITCH;
+        }
+        self.element("row", id, x, y, w, h, label, n);
         h
     }
     fn chip(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, _selected: bool) -> i32 {
+        self.read_text(label.len());
         let h = if h > 0 { h } else { 88 };
-        let w = if w > 0 { w } else { (label.len() as i32 * 44 * 55 / 100 + 78).max(170) };
-        self.element("chip", id, x, y, w, h, label);
+        let w = if w > 0 { w } else { (RecHost::width_of(label, 44) + 78).max(170) };
+        let n = label_charge(label.len(), false) + 2 * self.shape_charge(x, y, w, h, self.round_end(x, y, w, h));
+        self.element("chip", id, x, y, w, h, label, n);
         w
     }
     fn select(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, caption: &str, value: &str) -> i32 {
+        self.read_text(caption.len());
+        self.read_text(value.len());
         let h = if h > 0 { h } else { 88 };
         let w = self.rest_w(x, w);
-        let label = format!("{caption}: {value}");
-        self.element("select", id, x, y, w, h, &label);
+        let n = label_charge(caption.len(), false)
+            + label_charge(value.len(), false)
+            + 2 * self.shape_charge(x, y, w, h, self.round_end(x, y, w, h))
+            + icon_charge(CHARGE_SMALL_ICON_PX as i64);
+        self.element("select", id, x, y, w, h, &format!("{caption}: {value}"), n);
         h
     }
     fn checkbox(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, _checked: bool) -> i32 {
+        self.read_text(label.len());
         let h = if h > 0 { h } else { 90 };
         let w = self.rest_w(x, w);
-        self.element("checkbox", id, x, y, w, h, label);
+        let n = label_charge(label.len(), true)
+            + self.shape_charge(x, y, w, h, 0)
+            + 2 * (64 * 64 / 32 + 64 * 64 * 2)
+            + icon_charge(64);
+        self.element("checkbox", id, x, y, w, h, label, n);
         h
     }
     fn card(&mut self, x: i32, y: i32, w: i32, h: i32, _style: i32) {
         let h = if h > 0 { h } else { 118 };
         let w = self.rest_w(x, w);
-        self.element("card", -1, x, y, w, h, "");
+        let n = self.shape_charge(x, y, w, h, CHARGE_CORNER);
+        self.element("card", -1, x, y, w, h, "", n);
     }
     fn divider(&mut self, x: i32, y: i32, w: i32) {
         let w = self.rest_w(x, w);
-        self.element("divider", -1, x, y, w, 10, "");
+        let n = self.shape_charge(x, y, w, 10, 0);
+        self.element("divider", -1, x, y, w, 10, "", n);
     }
     fn icon(&mut self, x: i32, y: i32, w: i32, h: i32, name: &str, _tone: i32) {
-        let side = w.min(h).clamp(0, 1024) as u64;
-        self.charge(CHARGE_CALL + 2 * side * side + 4 * name.len() as u64);
-        self.commands.push(Cmd::Element { kind: "icon", id: -1, x, y, w, h, label: name.to_string() });
+        let (w, h) = (if w > 0 { w } else { 60 }, if h > 0 { h } else { 60 });
+        let (iw, ih) = self.inside(x, y, w, h);
+        self.charge(CHARGE_CALL + CHARGE_BYTE * name.len() as u64 + icon_charge(iw.min(ih) as i64));
+        self.draw(Cmd::Element { kind: "icon", id: -1, x, y, w, h, label: name.to_string() });
     }
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, gray: i32) {
-        if h <= 0 {
-            self.charge(CHARGE_CALL);
-            return;
-        }
         let w = self.rest_w(x, w);
-        self.shape(x, y, w, h);
-        self.commands.push(Cmd::Fill { x, y, w, h, gray });
+        let n = self.shape_charge(x, y, w, h.max(0), 0);
+        self.charge(CHARGE_CALL + n);
+        self.draw(Cmd::Fill { x, y, w, h, gray });
     }
-    fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, _gray: i32, _filled: bool, _thickness: i32) {
-        if h <= 0 {
-            self.charge(CHARGE_CALL);
-            return;
-        }
+    fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, _gray: i32, filled: bool, thickness: i32) {
         let w = self.rest_w(x, w);
-        self.element("frame", -1, x, y, w, h, "");
+        let t = if thickness > 0 { thickness } else { 3 };
+        let (iw, ih) = self.inside(x, y, w, h.max(0));
+        let edge = 16i64.clamp(0, (iw.min(ih) / 2) as i64).max(if filled { 0 } else { t as i64 }) + 2;
+        let n = self.shape_charge(x, y, w, h.max(0), edge);
+        self.element("frame", -1, x, y, w, h, "", n);
     }
     fn clip(&mut self, x: i32, y: i32, w: i32, h: i32) {
         self.charge(CHARGE_CALL);
-        self.commands.push(Cmd::Clip { x, y, w, h });
+        self.draw(Cmd::Clip { x, y, w, h });
     }
     fn clip_clear(&mut self) {
         self.charge(CHARGE_CALL);
-        self.commands.push(Cmd::ClipClear);
+        self.draw(Cmd::ClipClear);
     }
     fn hit(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32) {
         self.charge(CHARGE_CALL);
-        if id >= 0 {
-            self.hits.push((id, x, y, w, h));
-        }
+        self.hit_region(id, x, y, w, h);
     }
     fn list_page(&mut self, n: i32, _page: i32, area_h: i32, pref_h: i32, min_h: i32) -> i64 {
         self.charge(CHARGE_CALL);
@@ -840,22 +1047,62 @@ impl Host for RecHost {
         rows | h << 16 | gap << 32 | pages << 48
     }
     fn pager(&mut self, prev_id: i32, next_id: i32, x: i32, y: i32, w: i32, page: i32, pages: i32) -> i32 {
+        self.charge(CHARGE_CALL);
         if pages <= 1 {
-            self.charge(CHARGE_CALL);
             return 0;
         }
         let w = self.rest_w(x, w);
+        let arrow = |s: &RecHost, ax: i32| 3 * s.shape_charge(ax, y, 130, 90, CHARGE_CORNER) + icon_charge(90);
+        let n = arrow(self, x) + arrow(self, x + w - 130) + drawn_text_charge(5, 34, false);
+        self.charge(n);
         if page > 0 {
-            self.element("pager", prev_id, x, y, 130, 90, "<");
+            self.hit_region(prev_id, x, y, 130, 90);
         }
         if page + 1 < pages {
-            self.element("pager", next_id, x + w - 130, y, 130, 90, ">");
+            self.hit_region(next_id, x + w - 130, y, 130, 90);
         }
+        self.draw(Cmd::Element { kind: "pager", id: -1, x, y, w, h: 90, label: format!("{}/{}", page + 1, pages) });
         90
     }
     fn key_char(&mut self, code: i32, mods: i32) -> i32 {
         self.charge(CHARGE_CALL);
         let _ = (code, mods);
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn charges_follow_the_host_tables() {
+        let mut h = RecHost::new(1860, 2402);
+        h.begin_call();
+        // (APPS.md: a rectangle over the whole body under the status bar, about 140,000)
+        h.fill_rect(0, 0, 1860, 2402, 255);
+        assert_eq!(h.fuel, 500 + 1860 * 2402 / 32);
+        // (a row 1,740 px wide and 120 high with an icon, a switch and a label of 20 bytes: about 97,700)
+        h.begin_call();
+        h.row(0, 60, 0, 1740, 120, "gear", "abcdefghijklmnopqrst", 0, 1);
+        assert!((90_000..105_000).contains(&h.fuel), "{}", h.fuel);
+        // (a line of 90 letters 34 px high, not cut short: 98,420)
+        h.begin_call();
+        h.text(0, 0, 4000, 40, &"a".repeat(90), 34_000, 0, false, 0);
+        assert_eq!(h.fuel, 98_420);
+    }
+
+    #[test]
+    fn limits_are_reported() {
+        let mut h = RecHost::new(100, 100);
+        h.begin_call();
+        for _ in 0..=COMMANDS_MAX {
+            h.fill_rect(0, 0, 1, 1, 0);
+        }
+        assert!(h.stopped.is_some());
+        h.begin_call();
+        assert!(h.stopped.is_none());
+        h.kit_text(0, 0, 10, 10, &"x".repeat(TEXT_MAX + 1), role::BODY, 0);
+        assert!(h.stopped.is_some());
     }
 }

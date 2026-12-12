@@ -62,64 +62,123 @@ pub fn menu_key(code: u16) -> Option<MenuKey> {
     })
 }
 
-/// A code's name for the Controls page. Placeholder (lane L4): the common keys only; others show as a number.
+/// A code's name for the Controls page: the keys of a keyboard and a controller's buttons; anything else is
+/// "Key" and its number (see `label`).
 pub fn name(code: u16) -> Option<&'static str> {
+    const ROW1: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="];
+    const ROW2: [&str; 12] = ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]"];
+    const ROW3: [&str; 12] = ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'", "`"];
+    const ROW4: [&str; 11] = ["\\", "Z", "X", "C", "V", "B", "N", "M", ",", ".", "/"];
+    const FKEYS: [&str; 10] = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10"];
+    const KEYPAD: [&str; 13] =
+        ["KP 7", "KP 8", "KP 9", "KP -", "KP 4", "KP 5", "KP 6", "KP +", "KP 1", "KP 2", "KP 3", "KP 0", "KP ."];
     Some(match code {
         0 => "-",
         ESC => "Esc",
+        2..=13 => ROW1[(code - 2) as usize],
         BACKSPACE => "Backspace",
         TAB => "Tab",
+        16..=27 => ROW2[(code - 16) as usize],
         ENTER => "Enter",
         LEFT_CTRL => "Ctrl",
+        30..=41 => ROW3[(code - 30) as usize],
         LEFT_SHIFT => "Shift",
+        43..=53 => ROW4[(code - 43) as usize],
+        54 => "Right Shift",
+        55 => "KP *",
+        56 => "Alt",
         SPACE => "Space",
-        F1 => "F1",
+        58 => "Caps Lock",
+        59..=68 => FKEYS[(code - 59) as usize],
+        69 => "Num Lock",
+        70 => "Scroll Lock",
+        71..=83 => KEYPAD[(code - 71) as usize],
+        87 => "F11",
+        88 => "F12",
+        KP_ENTER => "KP Enter",
+        97 => "Right Ctrl",
+        98 => "KP /",
+        100 => "Right Alt",
+        102 => "Home",
         UP => "Up",
+        PAGE_UP => "Page Up",
         LEFT => "Left",
         RIGHT => "Right",
+        107 => "End",
         DOWN => "Down",
-        16 => "Q",
-        17 => "W",
-        18 => "E",
-        19 => "R",
-        20 => "T",
-        21 => "Y",
-        22 => "U",
-        23 => "I",
-        24 => "O",
-        25 => "P",
-        30 => "A",
-        31 => "S",
-        32 => "D",
-        33 => "F",
-        34 => "G",
-        35 => "H",
-        36 => "J",
-        37 => "K",
-        38 => "L",
-        44 => "Z",
-        45 => "X",
-        46 => "C",
-        47 => "V",
-        48 => "B",
-        49 => "N",
-        50 => "M",
+        PAGE_DOWN => "Page Down",
+        110 => "Insert",
+        111 => "Delete",
+        119 => "Pause",
+        125 => "Meta",
+        126 => "Right Meta",
+        127 => "Menu",
         PAD_SOUTH => "South",
         PAD_EAST => "East",
+        306 => "C",
         PAD_NORTH => "North",
         PAD_WEST => "West",
+        309 => "Z",
         PAD_L1 => "L1",
         PAD_R1 => "R1",
         PAD_L2 => "L2",
         PAD_R2 => "R2",
         PAD_SELECT => "Select",
         PAD_START => "Start",
-        PAD_UP => "Pad Up",
-        PAD_DOWN => "Pad Down",
-        PAD_LEFT => "Pad Left",
-        PAD_RIGHT => "Pad Right",
+        316 => "Home",
+        317 => "L3",
+        318 => "R3",
+        PAD_UP => "D-pad Up",
+        PAD_DOWN => "D-pad Down",
+        PAD_LEFT => "D-pad Left",
+        PAD_RIGHT => "D-pad Right",
         PAD_LT => "LT",
         PAD_RT => "RT",
         _ => return None,
     })
+}
+
+/// A code's name, or "Key 123" for one without.
+pub fn label(code: u16) -> String {
+    match name(code) {
+        Some(n) => n.to_string(),
+        None => format!("Key {code}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_cover_the_keyboard_and_the_pad() {
+        assert_eq!(name(19), Some("R"));
+        assert_eq!(name(2), Some("1"));
+        assert_eq!(name(11), Some("0"));
+        assert_eq!(name(44), Some("Z"));
+        assert_eq!(name(53), Some("/"));
+        assert_eq!(name(68), Some("F10"));
+        assert_eq!(name(83), Some("KP ."));
+        assert_eq!(name(PAD_LEFT), Some("D-pad Left"));
+        assert_eq!(label(400), "Key 400");
+        // (every default binding has a name)
+        for slots in game_play::settings::Bindings::defaults().slots {
+            for c in slots {
+                assert!(name(c).is_some(), "{c}");
+            }
+        }
+    }
+
+    #[test]
+    fn menus_use_fixed_keys() {
+        assert_eq!(menu_key(ENTER), Some(MenuKey::Act));
+        assert_eq!(menu_key(KP_ENTER), Some(MenuKey::Act));
+        assert_eq!(menu_key(SPACE), Some(MenuKey::Act));
+        assert_eq!(menu_key(BACKSPACE), Some(MenuKey::Back));
+        assert_eq!(menu_key(PAD_EAST), Some(MenuKey::Back));
+        assert_eq!(menu_key(PAD_START), Some(MenuKey::Act));
+        assert_eq!(menu_key(PAGE_DOWN), Some(MenuKey::PageDown));
+        // (Esc never reaches the app: Grimoire takes it)
+        assert_eq!(menu_key(ESC), None);
+    }
 }
