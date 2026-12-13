@@ -42,7 +42,7 @@ These were made before this document and are not reopened here.
 - **Legal** (LEGAL.md). An original game in its genre. 10 columns, **22 visible rows** by default. Our own mode
   names (Spanish, Día de Muertos) with a plain English description each. Words: section 15.
 - **Looks.** Crisp 1-bit black and white during play (a fast e-ink refresh shows grays as black or white). A
-  restrained Día de Muertos touch: a small calavera mark, papel picado rules. Blocks are clean squares with a few
+  restrained Día de Muertos touch: a small calavera mark, plain double rules. Blocks are clean squares with a few
   skins. Menus are Grimoire's own elements through the package kit.
 - **Sound.** None. Grimoire's app host has no audio call, and the e-ink devices have no speaker for one. A host
   audio call would be a later Grimoire feature (section 12).
@@ -117,10 +117,11 @@ signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `
   125, 126, pressed or let go ("held, never an event of its own"). So Shift and Ctrl cannot be game keys under
   Grimoire 2.5. The defaults keep C (hold) and Z (rotate left), which work, and still list Shift and Ctrl in
   the second slots so they work the day the host passes them (12.1). The help screen says so.
-- **Esc leaves the app.** While an app is open every key is the app's except those bound to Grimoire's `back`
-  or `home` shortcuts (`app.rs` `APP_LEAVE_ACTIONS`); Esc is `back` in the keys Grimoire writes. Esc runs
-  `app_stop` and returns Home. So **Pause is F1 and P** (and Start on a pad), not Esc; a game left by Esc is
-  suspended and offered back on the next launch (8.7).
+- **Esc is the app's Back** on a Grimoire that honours the manifest's `spec.back_key: app` (Grimoire PR #521,
+  metric `BACK_KEY` 51 answers 1): Esc (and a button bound to Grimoire's `back`) arrives as an ordinary key. The
+  game makes it Back in the menus, the pause in play (Esc again resumes), the cancel of a key capture, and Leave on
+  the Title. The two-finger swipe still leaves. On an older Grimoire Esc still leaves the app, which runs
+  `app_stop` and suspends a run (8.7). Pause is also F1 and P (and Start on a pad).
 - **Kindle: Settings > Shortcuts must be on.** On a Kindle a paired keyboard or controller is read only while
   Settings > Shortcuts is on; with it off the app gets no keys. The help screen says so.
 - **No autorepeat** reaches the app (value-2 events are dropped). Handling makes its own repeats.
@@ -1399,7 +1400,7 @@ pub fn setting_defs() -> &'static [SettingDef];
 pub fn setting_def(id: SettingId) -> &'static SettingDef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum GhostStyle { Outline, Dots, Corners }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Skin { Solid, Hollow, Dotted, Calavera }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Skin { Tones, Solid, Hollow, Dotted, Calavera }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Grid { None, Dots, Lines }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1651,7 +1652,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 22 | Field height | Rules | Rule | 22 rows, 24 rows | 22 |
 | 30 | Ghost piece | Looks | Look | toggle | on |
 | 31 | Ghost style | Looks | Look | Outline, Dots, Corners | Outline |
-| 32 | Block skin | Looks | Look | Solid, Hollow, Dotted, Calavera | Solid |
+| 32 | Block skin | Looks | Look | Tones, Hollow, Dotted, Calavera, Solid | Tones |
 | 33 | Grid | Looks | Look | None, Dots, Lines | Dots |
 | 34 | Board size | Looks | Look | 60..100 %, step 5 | 100 |
 | 35 | Light on dark | Looks | Look | toggle | off |
@@ -1775,7 +1776,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 
 | screen | shows | keys and touch | goes to |
 |---|---|---|---|
-| Title | the calavera, the name (DISPLAY role), a papel picado rule; rows: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
+| Title | the calavera, the name (DISPLAY role), a double rule, the whole centred on the body; rows: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
 | Mode select | eight rows: name and the short description, the board's best under each; paged with `list_page` and `pager` | menu keys; tap | Mode intro |
 | Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start | menu keys; Enter on Start | Play (countdown) |
 | Play | 8.4 | bindings; tap the pause mark | Pause, Results |
@@ -1796,7 +1797,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 
 ```text
 +---------------------------------------------------------------+
-| (calavera) VIGILIA     papel picado rule            (II pause) |  header, static
+| (calavera) VIGILIA     double rule                  (II pause) |  header, static
 | HOLD          +--------------------------+  NEXT              |
 | [ piece ]     |                          |  [ piece ]         |
 |               |     the board, 10 x 22   |  [ piece ]         |
@@ -1817,7 +1818,10 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 - **Frame**: a thick-and-thin double rule (3 px and 1 px, 4 px apart) with small lozenge corners, all
   axis-aligned rectangles.
 - **Blocks**: a block is the cell less a 1-pixel gap per 12 pixels of cell (at least 1). Skins, each at most 6
-  rectangles a block: **Solid** (one fill), **Hollow** (an outline `c / 8` thick), **Dotted** (an outline and a
+  rectangles a block: **Tones** (the default: each piece its own 1-bit pattern, from an outline with four dots
+  to solid ink, none an outline alone, which is the ghost's look; `board::TONE_RGB` keeps a colour per piece for
+  a colour screen, our own palette whose lightness runs in the patterns' order, never the genre's usual scheme),
+  **Solid** (one fill), **Hollow** (an outline `c / 8` thick), **Dotted** (an outline and a
   2 x 2 grid of dots), **Calavera** (a hollow block with two eye squares and a tooth line). Garbage is drawn as
   the skin with a diagonal of three small squares, so rubble reads as rubble in every skin.
 - **Ghost**: **Outline** (a 2 px outline inset 3 px), **Dots** (four dots a cell), **Corners** (four short
@@ -1835,10 +1839,11 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
   they change during play under fast refreshes; at the digits' size, smaller for a line too wide for the
   column and broken between words below 3 screen pixels a design pixel; cleared 1.5 s after they appear.
 - **Light on dark** swaps ink and paper everywhere on the play screen (the app fills the body black first).
-- **Game over**: a papel picado curtain across the board's top and "Fin" (or the goal's word); never the board
-  filling row by row.
-- The calavera mark and the papel picado flags are pixel art drawn with rectangles: the calavera on a 12 x 12
-  design grid (about 12 rectangles), a flag 8 x 6 design pixels with two cut-outs (5 rectangles).
+- **Game over**: a curtain across the board's top (paper between two double rules, the calavera) and "Fin" (or
+  the goal's word); never the board filling row by row.
+- The calavera mark is pixel art drawn with rectangles, on a 12 x 12 design grid (about 12 rectangles).
+- **Menus**: a focused row with a switch is ringed, never drawn in the selected style (which fills the row
+  black over its switch).
 
 **Budget.** Worst case (a full board in Calavera skin with a dotted grid, six previews, every statistic): under
 2,500 commands and under 6,000,000 instructions. `RecHost` tests hold the play screen to that.
@@ -1847,6 +1852,13 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 
 The host's rules (2.5) decide how play feels. Three app-side rules follow from them.
 
+0. **A key draws the piece at once** on a Grimoire whose metric `KEYS_FAST` (50) answers 1 (Grimoire PR #520:
+   a key's pass is refreshed fast while the app animates, held while the panel's last fast refresh shows, and
+   never counted toward the thirtieth-refresh flash). A game key's press returns 1, and the pass it owes plans
+   `Plan::Piece`: the board's piece from its target with the ghost left as shown, so the refresh is the small box
+   around the piece (on the Manta, under an eighth of the panel: the pen's fast path, not the whole-frame path the
+   port holds 180 ms). The ghost and the other zones follow on the asked-for passes below. On an older Grimoire
+   keys return 0, as before.
 1. **Play draws on asked-for passes only.** While a run is live (countdown or playing) the app calls
    `request_redraw(100)` in every pass, and keys return 0. Each pass then comes about 100 ms after the last and
    is refreshed `Fast`, never `Ui`, so no thirtieth-refresh flash during play. The margin is set by the host:

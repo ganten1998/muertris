@@ -219,8 +219,8 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
             "La tecla que ya tiene la quita. Seis segundos sin tecla, o Cancelar, no cambian nada.",
         ),
         Str::HelpLeave => (
-            "Esc or the two-finger swipe leaves the game. A run you leave is kept and offered back next time.",
-            "Esc o el gesto de dos dedos sale del juego. La partida que dejas se guarda y se ofrece la próxima vez.",
+            "Esc goes back, and pauses a run. The two-finger swipe leaves the game. A run you leave is kept and offered back next time.",
+            "Esc vuelve atrás y pausa la partida. El gesto de dos dedos sale del juego. La partida que dejas se guarda y se ofrece la próxima vez.",
         ),
         Str::HelpKeys => (
             "Keys: Left and Right move, Down drops softly, Space drops hard, Up or X rotates right, Z rotates left, \

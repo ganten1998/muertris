@@ -75,7 +75,7 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "game-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "game-core",
  "game-handling",
@@ -84,15 +84,15 @@ dependencies = [
 
 [[package]]
 name = "game-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "game-handling"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "game-play"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "game-core",
  "game-handling",
@@ -115,7 +115,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "host-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "png",
  "wasmi",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "pack"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "game-app",
 ]
