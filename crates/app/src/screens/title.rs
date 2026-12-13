@@ -1,4 +1,5 @@
-//! The Title: the calavera, the name, a papel picado rule and the main rows (DESIGN.md 8.3).
+//! The Title: the calavera, the name, a double rule and the main rows, the whole centred on the body
+//! (DESIGN.md 8.3).
 
 use crate::abi::{flags, metric, role, style, Host};
 use crate::brand;
@@ -63,13 +64,24 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     pos.focus = pos.focus.min(rows.len() - 1);
     // (the mark about a twentieth of the body's width, in whole design pixels)
     let px = (w.min(h) / 20 / 12).max(2);
-    let mut y = m;
+    let t = (px / 2).clamp(1, 4);
+    let name_h = host.metric(metric::LINE_DISPLAY).max(1);
+    let full_row = host.metric(metric::ROW_H).max(1);
+    let head = 12 * px + gap + name_h + gap + 3 * t + 2 * gap;
+    let n = rows.len() as i32;
+    // (on a short body the rows are lower)
+    let row_h = if head + n * (full_row + row_gap) > h - 2 * m { 90 } else { 0 };
+    let each = if row_h > 0 { row_h } else { full_row };
+    let total = head + n * each + (n - 1).max(0) * row_gap;
+    // The whole block centred on the body, never above the margin.
+    let mut y = ((h - total) / 2).max(m);
     ornaments::calavera(host, (w - 12 * px) / 2, y, px, ink);
     y += 12 * px + gap;
-    y += host.kit_text(m, y, w - 2 * m, 0, brand::NAME, role::DISPLAY, flags::CENTER) + gap;
-    y += ornaments::papel_picado(host, m, y, w - 2 * m, px, ink) + 2 * gap;
-    // (on a short body the rows are lower)
-    let row_h = if y + rows.len() as i32 * (118 + row_gap) > h - m { 90 } else { 0 };
+    host.kit_text(m, y, w - 2 * m, name_h, brand::NAME, role::DISPLAY, flags::CENTER);
+    y += name_h + gap;
+    // (a rule half the body wide, under the name)
+    let rw = (w - 2 * m) / 2;
+    y += ornaments::rule(host, (w - rw) / 2, y, rw, t, ink) + 2 * gap;
     for (i, item) in rows.into_iter().enumerate() {
         let st = if i == pos.focus { style::SELECTED } else { style::PLAIN };
         y += host.row(i as i32, m, y, w - 2 * m, row_h, item.icon(), text(app.lang, item.label()), st, -1) + row_gap;
@@ -87,6 +99,8 @@ pub fn key(app: &mut App, host: &mut dyn Host, k: MenuKey) -> i32 {
             let Some(&item) = rows.get(pos.focus) else { return 0 };
             return act(app, host, item);
         }
+        // (Back on the Title is Leave: the app's first screen has nothing behind it but Grimoire)
+        MenuKey::Back => return act(app, host, Item::Leave),
         _ => return 0,
     }
     1

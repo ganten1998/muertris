@@ -147,7 +147,7 @@ strings! {
     S_GHOST_STYLE: "Ghost style", "Estilo de sombra";
     H_GHOST_STYLE: "How the landing place is drawn.", "Cómo se dibuja el lugar de caída.";
     S_SKIN: "Block skin", "Aspecto de los bloques";
-    H_SKIN: "How blocks are drawn.", "Cómo se dibujan los bloques.";
+    H_SKIN: "How blocks are drawn. Tones gives each piece its own shade.", "Cómo se dibujan los bloques. Tonos da a cada pieza su propio tono.";
     S_GRID: "Grid", "Cuadrícula";
     H_GRID: "Marks on the empty cells of the board.", "Marcas en las celdas vacías del tablero.";
     S_BOARD_SIZE: "Board size", "Tamaño del tablero";
@@ -227,6 +227,7 @@ strings! {
     C_OUTLINE: "Outline", "Contorno";
     C_DOTS: "Dots", "Puntos";
     C_CORNERS: "Corners", "Esquinas";
+    C_TONES: "Tones", "Tonos";
     C_SOLID: "Solid", "Sólido";
     C_HOLLOW: "Hollow", "Hueco";
     C_DOTTED: "Dotted", "Punteado";

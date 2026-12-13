@@ -124,6 +124,11 @@ pub fn capture_key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) ->
         return 0;
     }
     let Some(c) = app.capture else { return 0 };
+    // (Esc is Back everywhere: it cancels the capture, and is never bound)
+    if code == keys::ESC {
+        done(app);
+        return 1;
+    }
     let lang = app.lang;
     let b = &mut app.save.settings.bindings;
     if b.slots[c.action as usize][c.slot] == code {

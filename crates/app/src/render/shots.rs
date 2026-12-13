@@ -131,6 +131,31 @@ impl Shots {
         ]
     }
 
+    /// The board `o` would show with its piece taken and its ghost left as this one shows it (`Plan::Piece`): a
+    /// cell the ghost leaves stays a ghost, a cell it comes to stays empty, every other cell (the piece, the
+    /// stack, rubble) is `o`'s; the rest of the board (clearing rows, the countdown, the end) is `o`'s.
+    pub fn piece_board(&self, o: &Shots) -> BoardShot {
+        let mut b = o.board.clone();
+        for (row, shown) in b.cells.iter_mut().zip(self.board.cells.iter()) {
+            for (v, &s) in row.iter_mut().zip(shown.iter()) {
+                if (*v == GHOST && s == 0) || (s == GHOST && *v == 0) {
+                    *v = s;
+                }
+            }
+        }
+        b
+    }
+
+    /// Whether taking the piece from `o` would change the board.
+    pub fn piece_differs(&self, o: &Shots) -> bool {
+        self.piece_board(o) != self.board
+    }
+
+    /// Takes the board's piece from `o` (`piece_board`).
+    pub fn take_piece(&mut self, o: &Shots) {
+        self.board = self.piece_board(o);
+    }
+
     /// Takes zone `z` from `o`.
     pub fn take(&mut self, z: Zone, o: &Shots) {
         match z {
@@ -279,10 +304,9 @@ pub fn draw_static(host: &mut dyn Host, s: &Scene, title: &str) {
     // (the title's line in the kit's TITLE role, centred on the calavera)
     let line = host.metric(metric::LINE_TITLE).clamp(1, hd.h.max(1));
     host.kit_text(tx, ((hd.h - line) / 2).max(0), l.pause.x - tx, line, title, role::TITLE, s.tone(flags::LEFT));
-    // (a papel picado rule under the header, as wide as the well: across the whole body it would cost a few
-    // hundred commands a pass in landscape)
-    let fpx = px.min(4);
-    ornaments::papel_picado(host, l.well.x, hd.bottom() - 8 * fpx, l.well.w, fpx, p.ink);
+    // (a double rule under the header, as wide as the well)
+    let t = (px / 2).clamp(1, 3);
+    ornaments::rule(host, l.well.x, hd.bottom() - 6 * t, l.well.w, t, p.ink);
     // The pause mark: two bars in a square.
     let r = l.pause;
     host.outline_rect(r.x, r.y, r.w, r.h, 3, p.ink);
@@ -331,7 +355,7 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
             for (i, pc) in n.pieces.iter().enumerate() {
                 let Some(pc) = *pc else { continue };
                 let cell = if i == 0 { l.small } else { l.tiny };
-                board::piece(host, pc, r.x, y, cell, s.looks.skin, Block::Piece, p);
+                board::piece(host, pc, r.x, y, cell, s.looks.skin, Block::Piece(pc as u8), p);
                 y += 2 * cell + if i == 0 { l.small / 2 } else { l.tiny / 2 };
             }
         }
@@ -343,7 +367,7 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
             }
             host.kit_text(r.x, r.y, r.w, l.caption_line, text(s.lang, Str::Hold), role::CAPTION, s.tone(flags::LEFT));
             if let Some(pc) = h.piece {
-                let kind = if h.available { Block::Piece } else { Block::Spent };
+                let kind = if h.available { Block::Piece(pc as u8) } else { Block::Spent };
                 board::piece(host, pc, r.x, r.y + l.caption_line, l.small, s.looks.skin, kind, p);
             }
         }

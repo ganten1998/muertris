@@ -353,7 +353,8 @@ const RANDOMIZERS: Kind = choice(&[TextId::C_BAG7, TextId::C_BAG14, TextId::C_CL
 const TWISTS: Kind = choice(&[TextId::C_T_PIECE, TextId::C_ALL_PIECES, TextId::OFF]);
 const HEIGHTS: Kind = choice(&[TextId::C_22_ROWS, TextId::C_24_ROWS]);
 const GHOSTS: Kind = choice(&[TextId::C_OUTLINE, TextId::C_DOTS, TextId::C_CORNERS]);
-const SKINS: Kind = choice(&[TextId::C_SOLID, TextId::C_HOLLOW, TextId::C_DOTTED, TextId::C_CALAVERA]);
+// (0 was Solid, the old default: a save at the default takes the new one; Solid moved to the end)
+const SKINS: Kind = choice(&[TextId::C_TONES, TextId::C_HOLLOW, TextId::C_DOTTED, TextId::C_CALAVERA, TextId::C_SOLID]);
 const GRIDS: Kind = choice(&[TextId::C_NONE, TextId::C_DOTS, TextId::C_LINES]);
 const CLEANS: Kind = choice(&[TextId::C_PAUSES_ONLY, TextId::C_EVERY_10, TextId::C_EVERY_20, TextId::C_EVERY_40]);
 const LANGS: Kind = choice(&[TextId::C_ENGLISH, TextId::C_SPANISH]);
@@ -547,6 +548,8 @@ pub enum GhostStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skin {
+    /// Each piece its own tone: a 1-bit pattern from light to dark (the default).
+    Tones,
     Solid,
     Hollow,
     Dotted,
@@ -669,7 +672,8 @@ impl Settings {
                 1 => Skin::Hollow,
                 2 => Skin::Dotted,
                 3 => Skin::Calavera,
-                _ => Skin::Solid,
+                4 => Skin::Solid,
+                _ => Skin::Tones,
             },
             grid: match self.get(SettingId::Grid) {
                 1 => Grid::Dots,
@@ -1002,8 +1006,8 @@ mod tests {
         assert_eq!(das.stepped(495, true, true), 500);
         assert_eq!(das.stepped(55, false, true), 50);
         let skin = setting_def(SettingId::Skin);
-        assert_eq!(skin.stepped(3, true, false), 0);
-        assert_eq!(skin.stepped(0, false, false), 3);
+        assert_eq!(skin.stepped(4, true, false), 0);
+        assert_eq!(skin.stepped(0, false, false), 4);
         let hold = setting_def(SettingId::Hold);
         assert_eq!(hold.stepped(1, true, false), 0);
         assert_eq!(hold.stepped(0, false, true), 1);

@@ -57,7 +57,8 @@ pub fn menu_key(code: u16) -> Option<MenuKey> {
         PAGE_UP => MenuKey::PageUp,
         PAGE_DOWN => MenuKey::PageDown,
         ENTER | KP_ENTER | SPACE | PAD_SOUTH | PAD_START => MenuKey::Act,
-        BACKSPACE | PAD_EAST => MenuKey::Back,
+        // (Esc reaches the app only on a Grimoire that passes it to apps that ask: package.yaml's spec)
+        ESC | BACKSPACE | PAD_EAST => MenuKey::Back,
         _ => return None,
     })
 }
@@ -208,11 +209,10 @@ mod tests {
         assert_eq!(menu_key(ENTER), Some(MenuKey::Act));
         assert_eq!(menu_key(KP_ENTER), Some(MenuKey::Act));
         assert_eq!(menu_key(SPACE), Some(MenuKey::Act));
+        assert_eq!(menu_key(ESC), Some(MenuKey::Back));
         assert_eq!(menu_key(BACKSPACE), Some(MenuKey::Back));
         assert_eq!(menu_key(PAD_EAST), Some(MenuKey::Back));
         assert_eq!(menu_key(PAD_START), Some(MenuKey::Act));
         assert_eq!(menu_key(PAGE_DOWN), Some(MenuKey::PageDown));
-        // (Esc never reaches the app: Grimoire takes it)
-        assert_eq!(menu_key(ESC), None);
     }
 }

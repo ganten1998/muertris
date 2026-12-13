@@ -1061,3 +1061,104 @@ fn a_suspended_run_comes_back_on_the_pause_screen() {
     let s = r2.app.run.as_ref().unwrap().session();
     assert!(s.now() >= now + 400_000 && s.now() <= now + 600_000, "{} from {now}", s.now());
 }
+
+#[test]
+fn esc_is_back_everywhere() {
+    let mut r = Rig::new(1920, 2560);
+    // A menu: Back.
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "mode-select");
+    assert_eq!(r.press(keys::ESC), 1);
+    assert_eq!(r.screen(), "title");
+    // Play: the pause, and Esc again goes on playing.
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    assert_eq!(r.press(keys::ESC), 1);
+    assert_eq!(r.screen(), "pause");
+    assert_eq!(r.press(keys::ESC), 1);
+    assert_eq!(r.screen(), "play");
+    // The capture: Esc cancels and binds nothing.
+    let mut c = Rig::new(1920, 2560);
+    c.app.capture =
+        Some(crate::screens::controls::Capture { action: PlayAction::Hold, slot: 3, since: c.h.clock as u32 });
+    c.app.go(Screen::Capture);
+    c.pass();
+    let before = c.app.save.settings.bindings.clone();
+    assert_eq!(c.press(keys::ESC), 1);
+    assert_eq!(c.app.save.settings.bindings, before);
+    assert!(c.app.capture.is_none());
+    // The Title: Leave.
+    let mut t = Rig::new(1920, 2560);
+    t.press(keys::ESC);
+    assert!(t.h.closed);
+}
+
+#[test]
+fn a_key_draws_the_piece_at_once_on_a_host_that_refreshes_keys_fast() {
+    for fast in [false, true] {
+        let mut r = Rig::new(1920, 2560);
+        r.h.keys_fast = if fast { 1 } else { -1 };
+        from_title_to_play(&mut r);
+        // (past the countdown, and a pass after the whole-screen settle)
+        r.advance(1_200);
+        r.pass();
+        r.advance(400);
+        r.pass();
+        assert_eq!(r.status_field("phase"), "playing");
+        r.advance(20);
+        let owed = r.down(keys::LEFT);
+        r.up(keys::LEFT);
+        if !fast {
+            assert_eq!(owed, 0, "a host that refreshes keys as the UI owes nothing for a key");
+            continue;
+        }
+        assert_eq!(owed, 1);
+        let (cmds, _) = r.pass();
+        assert_eq!(r.status_field("sent"), "piece");
+        assert!(cmds < PLAY_COMMANDS);
+        // (the ghost is still where it was; the next frame sends it)
+        let run = r.app.run.as_ref().unwrap();
+        let target = {
+            let view = run.session().view();
+            crate::render::shots::target(&view, &run.settings().looks(), 9, None)
+        };
+        assert_ne!(run.shown.board, target.board, "the ghost waits");
+        assert!(!run.shown.piece_differs(&target));
+        r.advance(400);
+        r.pass();
+        assert_eq!(r.status_field("sent"), "board");
+    }
+}
+
+#[test]
+fn the_title_is_centred_on_the_body() {
+    for (w, h) in BODIES {
+        let r = Rig::new(w, h);
+        let (mut top, mut bottom) = (i32::MAX, 0);
+        for c in &r.h.commands {
+            let (y, hh) = match c {
+                Cmd::FillRect { y, h, .. } | Cmd::KitText { y, h, .. } | Cmd::Element { y, h, .. } => (*y, *h),
+                _ => continue,
+            };
+            top = top.min(y);
+            bottom = bottom.max(y + hh);
+        }
+        let (above, below) = (top, h - bottom);
+        assert!((above - below).abs() <= h / 10 || above <= 60, "{w}x{h}: {above} above, {below} below");
+    }
+}
+
+#[test]
+fn a_focused_toggle_is_ringed_not_filled() {
+    let mut h = RecHost::new(1920, 2560);
+    let items = vec![ui::Item::toggle("A", true), ui::Item::toggle("B", false)];
+    let pos = ui::Pos::default();
+    let s = ui::Sizes::read(&mut h);
+    let pages = ui::paginate(&mut h, &items, 1800, 0, 2400, &s);
+    h.begin_call();
+    ui::draw_items(&mut h, &items, &pos, &pages, 50, 50, 1800, &s);
+    let kinds: Vec<&str> =
+        h.commands.iter().filter_map(|c| if let Cmd::Element { kind, .. } = c { Some(*kind) } else { None }).collect();
+    assert_eq!(kinds, ["row", "frame", "row"], "the focused toggle's ring follows it");
+}

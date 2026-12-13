@@ -1,4 +1,4 @@
-//! The Día de Muertos touch: a small calavera mark and papel picado rules, as 1-bit pixel art drawn with
+//! The Día de Muertos touch: a small calavera mark and plain double rules, as 1-bit pixel art drawn with
 //! axis-aligned rectangles only, so every pixel is pure black or white under a fast refresh (DESIGN.md 8.4).
 //!
 //! `tools/pack` draws the package's icon from the same art.
@@ -20,9 +20,6 @@ pub const CALAVERA: [&[u8; 12]; 12] = [
     b"..########..",
     b"...######...",
 ];
-
-/// One papel picado flag, 8 x 6 design pixels, with its cut-outs.
-pub const FLAG: [&[u8; 8]; 6] = [b"########", b"#.####.#", b"###..###", b"########", b".######.", b"..####.."];
 
 /// Draws pixel art at (x, y), each design pixel `px` screen pixels of `gray`. The ink of a row is cut into runs,
 /// and a run goes on down while the rows below have the same run, so each rectangle is as tall as it can be.
@@ -58,18 +55,12 @@ pub fn calavera(host: &mut dyn Host, x: i32, y: i32, px: i32, gray: i32) {
     draw_art(host, &CALAVERA, x, y, px, gray);
 }
 
-/// A papel picado rule across `w` from (x, y): a string `px` thick with flags hanging from it. Returns its height.
-pub fn papel_picado(host: &mut dyn Host, x: i32, y: i32, w: i32, px: i32, gray: i32) -> i32 {
-    host.fill_rect(x, y, w, px, gray);
-    let flag_w = 8 * px;
-    let step = flag_w + 4 * px;
-    let count = ((w + 4 * px) / step).max(0);
-    // (the flags centred along the string)
-    let left = x + (w - (count * step - 4 * px)) / 2;
-    for k in 0..count {
-        draw_art(host, &FLAG, left + k * step, y + px, px, gray);
-    }
-    7 * px
+/// A double rule across `w` from (x, y): two lines `t` thick, `t` apart. Returns its height.
+pub fn rule(host: &mut dyn Host, x: i32, y: i32, w: i32, t: i32, gray: i32) -> i32 {
+    let t = t.max(1);
+    host.fill_rect(x, y, w, t, gray);
+    host.fill_rect(x, y + 2 * t, w, t, gray);
+    3 * t
 }
 
 #[cfg(test)]

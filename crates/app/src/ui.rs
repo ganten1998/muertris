@@ -477,8 +477,17 @@ fn draw_item(
         style::PLAIN
     };
     match &it.kind {
-        Kind::Row { icon, switch } => {
-            host.row(id, x, y, w, h, icon, &it.label, st, switch.map_or(-1, i32::from));
+        // (a row with a switch is never drawn selected: the selected style fills the row black, over the switch;
+        // its focus is the ring, as a choice's is)
+        Kind::Row { icon, switch: Some(on) } => {
+            let st = if it.enabled { style::PLAIN } else { st };
+            host.row(id, x, y, w, h, icon, &it.label, st, i32::from(*on));
+            if focused {
+                ring(host, x, y, w, h, s);
+            }
+        }
+        Kind::Row { icon, switch: None } => {
+            host.row(id, x, y, w, h, icon, &it.label, st, -1);
         }
         Kind::Choice { value } => {
             host.select(id, x, y, w, h, &it.label, value);

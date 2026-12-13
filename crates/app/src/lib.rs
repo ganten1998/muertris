@@ -60,6 +60,8 @@ pub struct App {
     pub dirty: bool,
     /// Where About goes back to.
     pub about_from: Screen,
+    /// The host refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`), read at each play pass.
+    pub keys_fast: bool,
 }
 
 impl Default for App {
@@ -90,6 +92,7 @@ impl App {
             seeds: 0,
             dirty: false,
             about_from: Screen::Settings,
+            keys_fast: false,
         }
     }
 

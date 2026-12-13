@@ -37,7 +37,8 @@ pub const GARBAGE: u8 = 8;
 /// How a block is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
-    Piece,
+    /// A piece's block: the piece's index (`Piece as u8`), which the Tones skin shades it by.
+    Piece(u8),
     Garbage,
     /// The hold piece while hold is used up: an outline whatever the skin.
     Spent,
@@ -50,6 +51,63 @@ pub const fn block_gap(c: i32) -> i32 {
         1
     } else {
         g
+    }
+}
+
+/// The Tones skin's shade of each piece (by `Piece as u8`: I O T S Z J L), 0 the lightest to 6 the darkest.
+pub const TONE_OF: [u8; 7] = [0, 3, 1, 6, 2, 5, 4];
+
+/// The colour of each piece (by `Piece as u8`) for a colour screen, 0xRRGGBB: the Tones skin's shades are these
+/// colours' lightness in order, so a colour port and the e-ink skin agree. Our own palette (marigold, turquoise,
+/// nopal green, rosa, indigo, grana red, purple): never the scheme of the genre's best-known games (LEGAL.md).
+pub const TONE_RGB: [u32; 7] = [0xF5B800, 0xE83E8C, 0x1FB5AC, 0x4B1F6F, 0x5E9A3A, 0xB3122E, 0x3D5BC4];
+/// Rubble's colour for a colour screen: bone.
+pub const GARBAGE_RGB: u32 = 0x9A9486;
+
+/// The Tones skin's pattern for shade `t` inside a block's square (bx, by, s), the outline `line` thick: from an
+/// outline with dots to solid ink, each a different shape as well as a different amount of ink, none an outline
+/// alone (the ghost's look). At most five rectangles.
+fn tone(host: &mut dyn Host, bx: i32, by: i32, s: i32, line: i32, t: u8, p: Paint) {
+    match t {
+        // an outline and four dots (an outline alone would read as the ghost)
+        0 => {
+            host.outline_rect(bx, by, s, s, line, p.ink);
+            let d = (s / 8).max(1);
+            for (fx, fy) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+                host.fill_rect(bx + fx * s / 4 - d / 2, by + fy * s / 4 - d / 2, d, d, p.ink);
+            }
+        }
+        // an outline and a square in the middle
+        1 => {
+            host.outline_rect(bx, by, s, s, line, p.ink);
+            let q = (s / 3).max(1);
+            host.fill_rect(bx + (s - q) / 2, by + (s - q) / 2, q, q, p.ink);
+        }
+        // an outline and two bars across
+        2 => {
+            host.outline_rect(bx, by, s, s, line, p.ink);
+            let b = (s / 7).max(1);
+            for k in [1, 2] {
+                host.fill_rect(bx + line, by + k * s / 3 - b / 2, s - 2 * line, b, p.ink);
+            }
+        }
+        // an outline and two quarters, a checker
+        3 => {
+            host.outline_rect(bx, by, s, s, line, p.ink);
+            let h = s / 2;
+            host.fill_rect(bx, by, h, h, p.ink);
+            host.fill_rect(bx + h, by + h, s - h, s - h, p.ink);
+        }
+        // a wide frame
+        4 => host.outline_rect(bx, by, s, s, (s / 4).max(1), p.ink),
+        // ink with an upright slit
+        5 => {
+            host.fill_rect(bx, by, s, s, p.ink);
+            let (sw, sh) = ((s / 6).max(1), s * 2 / 3);
+            host.fill_rect(bx + (s - sw) / 2, by + (s - sh) / 2, sw, sh, p.paper);
+        }
+        // ink
+        _ => host.fill_rect(bx, by, s, s, p.ink),
     }
 }
 
@@ -67,12 +125,16 @@ pub fn block(host: &mut dyn Host, x: i32, y: i32, c: i32, kind: Block, skin: Ski
         host.outline_rect(bx, by, s, s, line, p.ink);
         return;
     }
+    if let (Skin::Tones, Block::Piece(i)) = (skin, kind) {
+        tone(host, bx, by, s, line, TONE_OF[i as usize % 7], p);
+        return;
+    }
     // The frame of the block: filled for Solid, an outline for the rest.
     let solid = skin == Skin::Solid;
     match skin {
         Skin::Solid => host.fill_rect(bx, by, s, s, p.ink),
         Skin::Hollow => host.outline_rect(bx, by, s, s, (c / 8).max(1), p.ink),
-        Skin::Dotted | Skin::Calavera => host.outline_rect(bx, by, s, s, line, p.ink),
+        Skin::Tones | Skin::Dotted | Skin::Calavera => host.outline_rect(bx, by, s, s, line, p.ink),
     }
     if kind == Block::Garbage {
         // (rubble reads as rubble in every skin: a diagonal of three small squares)
@@ -230,7 +292,7 @@ pub fn well(host: &mut dyn Host, l: &Layout, shot: &BoardShot, looks: &BoardLook
                 }
                 GHOST => ghost(host, cx, cy, c, looks.ghost, p),
                 GARBAGE => block(host, cx, cy, c, Block::Garbage, looks.skin, p),
-                _ => block(host, cx, cy, c, Block::Piece, looks.skin, p),
+                _ => block(host, cx, cy, c, Block::Piece(v.wrapping_sub(1)), looks.skin, p),
             }
         }
     }
@@ -247,17 +309,24 @@ pub fn well(host: &mut dyn Host, l: &Layout, shot: &BoardShot, looks: &BoardLook
     }
 }
 
-/// The end's papel picado curtain across the top of the well (its word is drawn by the play screen, in kit text,
-/// over the band this leaves).
+/// The end's curtain across the top of the well: paper between two double rules, the calavera, and under it the
+/// word (drawn by the play screen, in kit text, in `curtain_word`).
 pub fn curtain(host: &mut dyn Host, l: &Layout, p: Paint) {
-    let px = (l.cell / 8).max(2);
     let band = curtain_band(l);
+    let t = curtain_rule(l);
     host.fill_rect(band.x, band.y, band.w, band.h, p.paper);
-    let mut y = band.y + px;
-    for _ in 0..3 {
-        y += ornaments::papel_picado(host, band.x, y, band.w, px, p.ink) + px;
-    }
-    host.fill_rect(band.x, band.bottom() - 2, band.w, 2, p.ink);
+    ornaments::rule(host, band.x, band.y + t, band.w, t, p.ink);
+    ornaments::rule(host, band.x, band.bottom() - 4 * t, band.w, t, p.ink);
+    let px = curtain_px(l);
+    ornaments::calavera(host, band.x + (band.w - 12 * px) / 2, band.y + 6 * t, px, p.ink);
+}
+
+/// The curtain's rule thickness and its calavera's design pixel.
+fn curtain_rule(l: &Layout) -> i32 {
+    (l.cell / 16).max(2)
+}
+fn curtain_px(l: &Layout) -> i32 {
+    (l.cell / 8).max(2)
 }
 
 /// The band of the curtain, and where its word goes: the top third of the well.
@@ -265,12 +334,12 @@ pub fn curtain_band(l: &Layout) -> Rect {
     Rect::new(l.well.x, l.well.y, l.well.w, (l.well.h / 3).max(1))
 }
 
-/// Where the curtain's word goes: under the flags, inside the band.
+/// Where the curtain's word goes: under the calavera, inside the band.
 pub fn curtain_word(l: &Layout) -> Rect {
     let band = curtain_band(l);
-    let px = (l.cell / 8).max(2);
-    let flags = 3 * (7 * px + px) + px;
-    Rect::new(band.x, band.y + flags, band.w, (band.h - flags - 2).max(0))
+    let top = 6 * curtain_rule(l) + 12 * curtain_px(l);
+    let bottom = 5 * curtain_rule(l);
+    Rect::new(band.x, band.y + top, band.w, (band.h - top - bottom).max(0))
 }
 
 /// A piece in a box `4 * cell` wide and `2 * cell` high at (x, y), centred, at its spawn rotation.
@@ -287,6 +356,8 @@ pub fn piece(host: &mut dyn Host, pc: Piece, x: i32, y: i32, cell: i32, skin: Sk
     let (pw, ph) = ((x1 - x0 + 1) as i32, (y1 - y0 + 1) as i32);
     let ox = x + (4 - pw) * cell / 2;
     let oy = y + (2 - ph) * cell / 2;
+    // (a piece's blocks are shaded as that piece's, whatever index the caller gave)
+    let kind = if let Block::Piece(_) = kind { Block::Piece(pc as u8) } else { kind };
     for &(cx, cy) in &cells {
         let bx = ox + (cx - x0) as i32 * cell;
         let by = oy + (y1 - cy) as i32 * cell;
@@ -310,8 +381,8 @@ mod tests {
     #[test]
     fn skins_are_six_rectangles_at_most() {
         let p = Paint::new(false);
-        for skin in [Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
-            for kind in [Block::Piece, Block::Garbage, Block::Spent] {
+        for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
+            for kind in (0..7).map(Block::Piece).chain([Block::Garbage, Block::Spent]) {
                 for c in [8, 30, 76, 101] {
                     let n = count(|h| block(h, 0, 0, c, kind, skin, p));
                     assert!(n <= 6, "{skin:?} {kind:?} {c}: {n}");
@@ -324,11 +395,56 @@ mod tests {
     }
 
     #[test]
+    fn tones_give_every_piece_its_own_pattern_in_order_of_ink() {
+        let p = Paint::new(false);
+        let mut seen = Vec::new();
+        let mut ink = [0i64; 7];
+        for i in 0..7u8 {
+            let mut h = RecHost::new(200, 200);
+            block(&mut h, 0, 0, 96, Block::Piece(i), Skin::Tones, p);
+            assert!(!seen.contains(&h.commands), "piece {i} looks like another");
+            seen.push(h.commands.clone());
+            // (the ink pixels, painted in order)
+            let mut px = vec![false; 96 * 96];
+            let mut paint = |x: i32, y: i32, w: i32, h: i32, on: bool| {
+                for yy in y.max(0)..(y + h).min(96) {
+                    for xx in x.max(0)..(x + w).min(96) {
+                        px[(yy * 96 + xx) as usize] = on;
+                    }
+                }
+            };
+            for c in &h.commands {
+                match *c {
+                    Cmd::FillRect { x, y, w, h, gray } => paint(x, y, w, h, gray == 0),
+                    Cmd::OutlineRect { x, y, w, h, thickness: t, .. } => {
+                        paint(x, y, w, t, true);
+                        paint(x, y + h - t, w, t, true);
+                        paint(x, y, t, h, true);
+                        paint(x + w - t, y, t, h, true);
+                    }
+                    _ => {}
+                }
+            }
+            let area = px.iter().filter(|&&b| b).count() as i64;
+            ink[TONE_OF[i as usize] as usize] = area;
+        }
+        assert!(ink.windows(2).all(|w| w[0] < w[1]), "{ink:?}");
+        // (the colours' lightness falls in the same order, so a colour port and this skin agree)
+        let luma = |c: u32| 2126 * (c >> 16) + 7152 * ((c >> 8) & 255) + 722 * (c & 255);
+        let mut by_tone = [0u32; 7];
+        for (i, &c) in TONE_RGB.iter().enumerate() {
+            by_tone[TONE_OF[i] as usize] = luma(c);
+        }
+        assert!(by_tone.windows(2).all(|w| w[0] > w[1]), "{by_tone:?}");
+        assert!(luma(GARBAGE_RGB) > 0);
+    }
+
+    #[test]
     fn garbage_is_marked_in_every_skin() {
         let p = Paint::new(false);
-        for skin in [Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
+        for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
             let mut a = RecHost::new(200, 200);
-            block(&mut a, 0, 0, 96, Block::Piece, skin, p);
+            block(&mut a, 0, 0, 96, Block::Piece(0), skin, p);
             let mut b = RecHost::new(200, 200);
             block(&mut b, 0, 0, 96, Block::Garbage, skin, p);
             assert_ne!(a.commands, b.commands, "{skin:?}");
@@ -339,10 +455,12 @@ mod tests {
     fn blocks_stay_inside_their_cell_and_are_pure() {
         for invert in [false, true] {
             let p = Paint::new(invert);
-            for skin in [Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
+            for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
                 let mut h = RecHost::new(200, 200);
                 block(&mut h, 10, 10, 96, Block::Garbage, skin, p);
-                block(&mut h, 10, 10, 96, Block::Piece, skin, p);
+                for i in 0..7 {
+                    block(&mut h, 10, 10, 96, Block::Piece(i), skin, p);
+                }
                 ghost(&mut h, 10, 10, 96, GhostStyle::Corners, p);
                 for cmd in &h.commands {
                     let (x, y, w, hh, g) = match *cmd {

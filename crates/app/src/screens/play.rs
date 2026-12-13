@@ -1,8 +1,10 @@
 //! The play screen (DESIGN.md 8.4 to 8.7): a run on its game clock, its keys, and its passes.
 //!
-//! - Keys reach `kit_event` at once; a game action goes to the session at `t = clock.read(clock_ms())` and the
-//!   call returns 0 (no pass owed), so the picture follows on the passes the screen asks for: `request_redraw(100)`
-//!   in every pass while the run is live, each refreshed fast. Pause and a restart return 1.
+//! - Keys reach `kit_event` at once; a game action goes to the session at `t = clock.read(clock_ms())`. On a
+//!   Grimoire that refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`) a press returns 1 and
+//!   its pass draws the piece at once (`Plan::Piece`); elsewhere it returns 0 (no pass owed) and the picture
+//!   follows on the passes the screen asks for: `request_redraw(100)` in every pass while the run is live, each
+//!   refreshed fast. Pause and a restart return 1.
 //! - Each pass runs the session to the clock, builds every zone's target, and draws as the pacer plans
 //!   (`render::pacer`): one zone sent at most, the rest as shown, or a pulse mark.
 //! - Rests (pause, the end of a run, the optional cleaning rest) change nothing and ask for nothing, so the host
@@ -82,6 +84,9 @@ pub struct Run {
     /// line shows it, so a device run can see whether its passes come close enough to stay fast (8.5).
     pub last_pass: Option<u32>,
     pub pass_gap: u32,
+    /// A key since the last pass moved the game, on a host that refreshes a key's pass fast: the pass it owes
+    /// sends the piece at once (`Plan::Piece`).
+    pub keyed: bool,
 }
 
 impl Run {
@@ -102,6 +107,7 @@ impl Run {
             keys: Vec::new(),
             last_pass: None,
             pass_gap: 0,
+            keyed: false,
         }
     }
 
@@ -387,6 +393,7 @@ fn end_word(run: &Run) -> Option<EndWord> {
 pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let replay = app.screen == Screen::Replay;
     let now = host.clock_ms() as u32;
+    app.keys_fast = host.metric(crate::abi::metric::KEYS_FAST) == 1;
     let lang = app.lang;
     let gap = {
         let Some(run) = (if replay { app.replay.as_mut() } else { app.run.as_mut() }) else {
@@ -482,6 +489,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         shots::target(&view, &looks, lay.stat_lines(), end_word(run))
     };
     let pace = prefs.pace_ms as u32;
+    let keyed = core::mem::take(&mut run.keyed);
     let plan = pacer::plan(
         &run.pacer,
         &pacer::Input {
@@ -491,12 +499,15 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
             live: run.live(),
             first: run.first,
             pulse: prefs.pulse,
+            keyed,
+            piece_differs: keyed && run.shown.piece_differs(&target),
         },
     );
     run.pacer.apply(plan, now, pace);
     match plan {
         Plan::All => run.shown = target.clone(),
         Plan::Send(z) => run.shown.take(z, &target),
+        Plan::Piece => run.shown.take_piece(&target),
         _ => {}
     }
     run.first = false;
@@ -517,6 +528,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         Plan::Send(Zone::Next) => "next",
         Plan::Send(Zone::Hold) => "hold",
         Plan::Send(Zone::Stats) => "stats",
+        Plan::Piece => "piece",
         Plan::Pulse(_) => "pulse",
         Plan::Still => "still",
     };
@@ -683,10 +695,22 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
             }
         }
         run.game_key(t, code, action, down);
+        // (a press on a host that draws a key's pass fast while the run animates owes that pass: the piece goes
+        // at once; elsewhere the picture follows on the frames the screen asks for, and a key owes nothing, since
+        // its pass would be refreshed as the UI is, slowly, and every thirtieth with a whole-screen flash)
+        if down && app.keys_fast {
+            run.keyed = true;
+            return 1;
+        }
         return 0;
     }
     match bound {
         Some(PlayAction::Pause) if down => {
+            pause(app, host);
+            1
+        }
+        // (Esc, unbound, is Back: in play that is the pause)
+        None if down && code == keys::ESC => {
             pause(app, host);
             1
         }

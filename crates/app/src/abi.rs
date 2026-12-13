@@ -90,6 +90,9 @@ pub mod metric {
     pub const GRAY_MUTED: i32 = 42;
     pub const GRAY_DISABLED: i32 = 43;
     pub const GRAY_RULE: i32 = 44;
+    /// 1 on a Grimoire that refreshes a key's pass fast while the app animates (its passes chained), so a game
+    /// can draw a key at once; -1 (an id it does not have) on one that refreshes it as the UI is.
+    pub const KEYS_FAST: i32 = 50;
 }
 
 /// The kit's text roles (KIT.md, Text).
@@ -530,6 +533,8 @@ pub struct RecHost {
     pub text_bytes: usize,
     /// The first of the host's limits this call passed, if any.
     pub stopped: Option<String>,
+    /// What `metric(KEYS_FAST)` answers: 1 on a host that draws keys fast while the app animates, else -1.
+    pub keys_fast: i32,
     /// The theme `metric(THEME)` answers: 0 Gothic, 1 Classic.
     pub theme: i32,
 }
@@ -848,6 +853,7 @@ impl Host for RecHost {
             metric::BODY_H => self.body.1,
             metric::GRAY_INK => 0,
             metric::GRAY_PAPER => 255,
+            metric::KEYS_FAST => self.keys_fast,
             metric::GRAY_MUTED => 100,
             metric::GRAY_DISABLED => 170,
             metric::GRAY_RULE => 140,
