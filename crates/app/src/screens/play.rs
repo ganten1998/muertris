@@ -31,6 +31,10 @@ use crate::App;
 
 /// How long Restart is held before a run restarts (unless "Restart by holding" is off).
 pub const RESTART_HOLD_MS: u32 = 400;
+/// How soon after a key's last down another down of it is the system's auto repeat, not a new press: longer than
+/// any system's delay before its first repeat (Android 500 ms, the longest desktop settings under 2 s), shorter
+/// than switching a pad off and on again to mend a lost release.
+pub const REPEAT_MS: u32 = 2_000;
 /// The cleaning rest's length: the game clock stops, the host cleans.
 pub const REST_MS: u32 = 500;
 /// How long the ended board stays before the results.
@@ -77,9 +81,11 @@ pub struct Run {
     pub ended: Option<(u32, EndWord)>,
     /// A replay paused by its watcher.
     pub held: bool,
-    /// The keys the play screen saw go down for game actions and not yet come up, with their actions: a second
-    /// down of one of these is its lost release and a new press (DESIGN.md 2.3).
-    pub keys: Vec<(u16, Action)>,
+    /// The keys the play screen saw go down for game actions and not yet come up, with their actions and the game
+    /// time of their last down: a second down of one of these within `REPEAT_MS` is the system's auto repeat
+    /// passed on by a host, and changes nothing; after longer it is the key's lost release and a new press
+    /// (DESIGN.md 2.3).
+    pub keys: Vec<(u16, Action, Micros)>,
     /// The app's clock at the start of the last pass, and the time between the last two passes (ms): the status
     /// line shows it, so a device run can see whether its passes come close enough to stay fast (8.5).
     pub last_pass: Option<u32>,
@@ -144,21 +150,30 @@ impl Run {
     }
 
     /// A key bound to a game action went down (`down`) or up at game time `t`. The session hears every key's
-    /// press and release once: a down of a key already down is its lost release and a new press, an up of a key
-    /// not seen down (let go at a pause or rest, or pressed elsewhere) is nothing.
+    /// press and release once, so DAS and ARR alone make a held key's moves, whatever the host sends:
+    ///
+    /// - a down of a key already down within `REPEAT_MS` of its last down is a repeat (a host that passes the
+    ///   system's auto repeat on as presses): nothing, as the key is still held;
+    /// - a down of a key already down after longer is its lost release and a new press;
+    /// - an up of a key not seen down (let go at a pause or rest, or pressed elsewhere) is nothing.
     fn game_key(&mut self, t: Micros, code: u16, action: Action, down: bool) {
         let Driver::Live(s) = &mut self.driver else { return };
         if down {
-            match self.keys.iter_mut().find(|(c, _)| *c == code) {
+            match self.keys.iter_mut().find(|k| k.0 == code) {
+                Some(k) if k.1 == action && t.saturating_sub(k.2) < REPEAT_MS as Micros * game_core::MS => {
+                    k.2 = t;
+                    return;
+                }
                 Some(k) => {
                     s.release(t, k.1);
                     k.1 = action;
+                    k.2 = t;
                 }
-                None => self.keys.push((code, action)),
+                None => self.keys.push((code, action, t)),
             }
             s.press(t, action);
-        } else if let Some(i) = self.keys.iter().position(|&(c, _)| c == code) {
-            let (_, a) = self.keys.swap_remove(i);
+        } else if let Some(i) = self.keys.iter().position(|k| k.0 == code) {
+            let (_, a, _) = self.keys.swap_remove(i);
             s.release(t, a);
         }
     }

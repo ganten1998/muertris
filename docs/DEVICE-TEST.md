@@ -10,7 +10,10 @@ and Supernote Manta at least.
 - [ ] Grimoire's Developer mode is on (Settings > System).
 - [ ] Copy `dist/muertris/` into the device's `grimoire/packages/import/` (on a Kindle
       `/mnt/us/grimoire/packages/import/`), open the Package Store, and install Muertris from the import list.
-- [ ] Muertris opens on its Title: calavera, the name, a papel picado rule, the rows. No status bar.
+- [ ] Muertris opens on its Title: calavera, the name, a papel picado rule, the rows. No status bar. The rows,
+      and every menu's buttons, are short and centred.
+- [ ] In play the header shows the mode's name in the game's pixel capitals (the same letters as TIME and the
+      clear words), not the theme's blackletter.
 - [ ] The icon in the launcher is the calavera.
 
 ## Keys and controllers
@@ -31,7 +34,14 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
 - [ ] Two keys on one action: bind X and Up both to Rotate right, roll from one to the other (press X, press Up,
       let X go): the piece turns twice, once a press.
 - [ ] A lost release: hold Left on a controller and switch the controller off (or pull a USB keyboard) while it is
-      held; switch it back on. The piece may slide on; one press of Left (or Pause and Resume) stops it.
+      held; switch it back on. The piece may slide on; after 2 s one press of Left (or at once Pause and Resume)
+      stops it.
+- [ ] Handling at the defaults (0.2.1: DAS 300 ms, ARR 100 ms; an older save takes them once): a quick tap of Left
+      or Right moves one column; held until the first step shows, the piece goes a column or two more and stops
+      when let go; held on, it walks a column every 0.1 s. Nothing crosses the board from a tap. Note the DAS
+      and ARR that feel right on this panel.
+- [ ] A key held down does not move the piece faster than DAS and ARR say, on every keyboard tried (a host that
+      passed the system's key repeat on would show here as a column a repeat).
 
 With Settings > Shortcuts **off**:
 

@@ -1,5 +1,5 @@
-//! The Title: the calavera, the name, a double rule and the main rows, the whole centred on the body
-//! (DESIGN.md 8.3).
+//! The Title: the calavera, the name, a double rule and the main rows, short and centred as every menu's buttons
+//! are, the whole centred on the body (DESIGN.md 8.3).
 
 use crate::abi::{flags, metric, role, style, Host};
 use crate::brand;
@@ -7,6 +7,7 @@ use crate::keys::MenuKey;
 use crate::render::ornaments;
 use crate::screens::{play, Screen};
 use crate::text::{text, Str};
+use crate::ui;
 use crate::App;
 
 /// What a Title row does.
@@ -60,6 +61,12 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let row_gap = host.metric(metric::ROW_GAP);
     let ink = host.metric(metric::GRAY_INK);
     let rows = items(app);
+    // (the rows as short as every menu's buttons, and centred: ui::button_w)
+    let sizes = ui::Sizes::read(host);
+    let (_, cw) = ui::column(w, &sizes);
+    let labels: Vec<(&str, bool)> = rows.iter().map(|it| (text(app.lang, it.label()), !it.icon().is_empty())).collect();
+    let bw = ui::button_w(host, labels.into_iter(), cw, &sizes);
+    let bx = (w - bw) / 2;
     let pos = &mut app.pos[Screen::Title as usize];
     pos.focus = pos.focus.min(rows.len() - 1);
     // (the mark about a twentieth of the body's width, in whole design pixels)
@@ -79,12 +86,11 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     y += 12 * px + gap;
     host.kit_text(m, y, w - 2 * m, name_h, brand::NAME, role::DISPLAY, flags::CENTER);
     y += name_h + gap;
-    // (a rule half the body wide, under the name)
-    let rw = (w - 2 * m) / 2;
-    y += ornaments::rule(host, (w - rw) / 2, y, rw, t, ink) + 2 * gap;
+    // (a rule as wide as the rows, under the name)
+    y += ornaments::rule(host, bx, y, bw, t, ink) + 2 * gap;
     for (i, item) in rows.into_iter().enumerate() {
         let st = if i == pos.focus { style::SELECTED } else { style::PLAIN };
-        y += host.row(i as i32, m, y, w - 2 * m, row_h, item.icon(), text(app.lang, item.label()), st, -1) + row_gap;
+        y += host.row(i as i32, bx, y, bw, row_h, item.icon(), text(app.lang, item.label()), st, -1) + row_gap;
     }
 }
 

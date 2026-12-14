@@ -124,11 +124,15 @@ signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `
   `app_stop` and suspends a run (8.7). Pause is also F1 and P (and Start on a pad).
 - **Kindle: Settings > Shortcuts must be on.** On a Kindle a paired keyboard or controller is read only while
   Settings > Shortcuts is on; with it off the app gets no keys. The help screen says so.
-- **No autorepeat** reaches the app (value-2 events are dropped). Handling makes its own repeats.
+- **No autorepeat** reaches the app from the Kindle or the Supernote (value-2 events are dropped, and the
+  Supernote port passes only `repeat == 0` key records). Handling makes its own repeats. The game does not rely
+  on it: a down of a key already down within `REPEAT_MS` (2 s) of its last down is taken as a repeat and changes
+  nothing, so a host that passed repeats on as presses would not slide a held piece a column a repeat.
 - **Releases can be lost.** A detached keyboard or pad sends no releases to the app (`hid_changed` does not tell
   apps), and Grimoire passes a KeyUp to an app only while the device is awake (`app.rs`). So the play screen
-  keeps the codes it saw go down for game actions: a down of a code already down is that key's lost release and
-  a new press (one press of the key mends it), an up of a code not seen down is nothing, and a pause, a rest or
+  keeps the codes it saw go down for game actions, with the time of each one's last down: a down of a code
+  already down more than `REPEAT_MS` after its last down is that key's lost release and a new press (one press
+  of the key mends it), an up of a code not seen down is nothing, and a pause, a rest or
   the app leaving lets every code go (`Run::release_all`, which releases each action once per key holding it).
   A key held as a pad switches off stays held for the game until that key is pressed again, or the run pauses
   (12.6).
@@ -1633,8 +1637,8 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 
 | id | setting | page | scope | kind and range | default |
 |---|---|---|---|---|---|
-| 1 | DAS | Handling | Handling | 50..500 ms, step 1 (big 10) | 133 |
-| 2 | ARR | Handling | Handling | 0..200 ms, step 1 (big 10); 0 "Instant" | 0 |
+| 1 | DAS | Handling | Handling | 50..500 ms, step 1 (big 10) | 300 |
+| 2 | ARR | Handling | Handling | 0..200 ms, step 1 (big 10); 0 "Instant" | 100 |
 | 3 | Soft drop factor | Handling | Handling | 1..41 x, 41 "Instant" | 20 |
 | 4 | DCD | Handling | Handling | 0..200 ms, step 1 (big 10) | 0 |
 | 10 | Lock delay | Rules | Rule | 100..2000 ms, step 10 (big 100) | 500 |
@@ -1687,6 +1691,23 @@ A new setting takes the next free id and one row of `setting_defs()`; the pages,
 follow from the table. The variant settings (70, 73, 75, 77, 78) remember the variant last chosen on the mode's
 intro page; `Start.variant` is what a run uses, and `is_standard_for` ignores them. Previews and field height are
 Rule settings, so changing them moves a run to the custom board; ghost and every Look are not.
+
+**Handling defaults for e-ink** (0.2.1). The panel shows a move about 0.3 s after its press, and a tap lasts 50 to
+120 ms. The defaults before 0.2.1 (DAS 133 ms, ARR instant, handling's own `HandlingConfig::default`) suit a fast
+screen: on the Manta a tap at DAS 50 charged and went to the wall, and a press held until its first step showed
+crossed the board (the owner's run of 2026-12-14: 27 of 54 moves to the wall; `crates/play/tests/device_run.rs`
+plays its replay). So the game's defaults are `DAS_DEFAULT_MS` 300 and `ARR_DEFAULT_MS` 100: a tap is one column,
+a press held until its step shows is a column or two more. The range stays 50..500 for players who want speed.
+Old data keeps its meaning:
+
+- `Settings::encode_values(changed_only)` always writes the Handling rows, so a replay or a suspended run no
+  longer depends on whichever defaults a later version has.
+- Replays and suspended runs written before 0.2.1 lack the Handling rows at their defaults; they decode onto
+  `Settings::replay_base()` (the defaults with the old handling), so they play as they were played and the
+  engine version stays.
+- A save written before 0.2.1 has no Handling mark (`HANDLING_MARK` 0xfe at the end of the settings section): its
+  Handling page takes the new defaults once, on load; the mark is written from then on, and a value set later
+  is kept.
 
 **Default bindings** (`Bindings::defaults`; evdev codes; key 1, key 2, pad 1, pad 2):
 
@@ -1767,7 +1788,8 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 - **Menus** use fixed keys, not the bindings: Up / Down move the focus, Left / Right change the focused value
   (Page Up / Page Down by the big step, or turn a page in a list), Enter, keypad Enter and Space act, Backspace
   goes back; on a pad the D-pad, South acts, East goes back, Start acts. A key in a menu returns 1.
-- **Esc** never reaches the app (Grimoire's back closes it; 2.3).
+- **Esc** is Back where Grimoire passes it to the app (`spec.back_key: app`, 2.3); on an older Grimoire it
+  leaves the app.
 - Releases of actions that are not held (a key pressed in a menu and let go in play) are ignored by handling.
 - Touch: `TAP` on a hit region acts like Enter on it; in play the only region is the pause mark (top corner).
   No `app_pointer`, no on-screen pad in this phase.
@@ -1776,7 +1798,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 
 | screen | shows | keys and touch | goes to |
 |---|---|---|---|
-| Title | the calavera, the name (DISPLAY role), a double rule, the whole centred on the body; rows: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
+| Title | the calavera, the name (DISPLAY role), a double rule as wide as the rows, the whole centred on the body; rows as short as the menus' buttons (8.8), centred: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
 | Mode select | eight rows: name and the short description, the board's best under each; paged with `list_page` and `pager` | menu keys; tap | Mode intro |
 | Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start | menu keys; Enter on Start | Play (countdown) |
 | Play | 8.4 | bindings; tap the pause mark | Pause, Results |
@@ -1842,6 +1864,10 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 - **Game over**: a curtain across the board's top (paper between two double rules, the calavera) and "Fin" (or
   the goal's word); never the board filling row by row.
 - The calavera mark is pixel art drawn with rectangles, on a 12 x 12 design grid (about 12 rectangles).
+- **The header's name** (the mode's, "REPLAY CARRERA" in a replay) is in the same pixel capitals, five sixths
+  of the calavera's height and centred on it, smaller when it would reach the pause mark. Not the kit's TITLE
+  role: that is a blackletter in Grimoire's gothic theme, which reads badly in capitals at a glance. The
+  curtain's end words and the menus' titles keep the kit's roles.
 - **Menus**: a focused row with a switch is ringed, never drawn in the selected style (which fills the row
   black over its switch).
 
@@ -1923,7 +1949,15 @@ page or the Controls page, and `app_stop`. A run resumed from `suspended` starts
 
 Kit elements in the theme in use (Gothic or Classic): titles in the DISPLAY role, rows (`row`, 118 px, with
 icon and switch), `select`, `chip`, `button`, `card`, `divider`, `pager` under paged lists (`list_page`), the
-theme's MARGIN, GAP and PAD. Icons from Grimoire's names (`gamepad`, `gear`, `clock`, `hourglass`, `eye`,
+theme's MARGIN, GAP and PAD.
+
+Every menu stands in one centred column (`ui::column`: the body less its margins, at most eleven rows' height,
+about 1300 px), its title and Back at the column's ends. Buttons and rows without a switch are short and
+centred (`ui::button_w`: six and a half rows' height, about 770 px, wider only for a label that needs it), one
+width for a whole screen: the Title's rows, the mode list, Start, Again, Resume and "Reset this page" alike. The
+lines under them (a mode's description, the results, the pause card's hint, About) are centred; a line of chips
+without a label is centred; selects, rows with a switch, the controls grid and help's paragraphs use the whole
+column. Icons from Grimoire's names (`gamepad`, `gear`, `clock`, `hourglass`, `eye`,
 `library`, `language`). The focused row is drawn with style 1 (selected). Menus are refreshed as Grimoire's own
 screens are (`Ui`, with its flash every thirtieth).
 

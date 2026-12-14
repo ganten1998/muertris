@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! magic "GSAV", version 1, then sections: tag u8, length u32 LE, payload, check u32 LE (FNV-1a of the payload)
-//!   1 SETTINGS  (id u8, value varint) pairs
+//!   1 SETTINGS  (id u8, value varint) pairs; since 0.2.1 ending with (HANDLING_MARK, 1)
 //!   2 BINDINGS  (action u8, slot u8, code u16 LE) triples
 //!   3 RECORDS   per board: mode, variant, standard, count, then each record as a length and varints
 //!   4 REPLAYS   (id u16, pinned u8, length u32, the replay's bytes)
@@ -22,7 +22,7 @@ use crate::modes::ModeId;
 use crate::records::Records;
 use crate::replay::{KEEP_MAX, MODE_AT};
 use crate::session::Session;
-use crate::settings::{setting_defs, Bindings, SettingId, Settings};
+use crate::settings::{setting_defs, Bindings, Page, SettingId, Settings};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Lifetime {
@@ -223,6 +223,8 @@ impl SaveFile {
             p.push(d.id as u8);
             put_varint(&mut p, self.settings.get(d.id) as u64);
         }
+        p.push(HANDLING_MARK);
+        put_varint(&mut p, 1);
         section(&mut out, TAG_SETTINGS, &p);
         p.clear();
         self.settings.bindings.encode(&mut p);
@@ -307,15 +309,27 @@ fn section(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
     put_u32(out, fnv1a(payload));
 }
 
+/// The pair a settings section written by 0.2.1 or later ends with (an id no setting has: an older version skips
+/// it). A section without it was written before the handling defaults changed for e-ink, while the handling values
+/// that made pieces cross the board (DAS 50, ARR instant on the owner's Manta) were being tried: its Handling page
+/// is read as the defaults, once, and the next save keeps whatever is set from then on.
+const HANDLING_MARK: u8 = 0xfe;
+
 fn decode_settings(payload: &[u8]) -> Option<Settings> {
     let mut s = Settings::defaults();
     let mut r = Reader::new(payload);
+    let mut marked = false;
     while !r.is_empty() {
         let id = r.u8()?;
         let v = r.varint()?;
-        if let Some(id) = SettingId::from_u8(id) {
+        if id == HANDLING_MARK {
+            marked = true;
+        } else if let Some(id) = SettingId::from_u8(id) {
             s.set(id, v.min(u32::MAX as u64) as u32);
         }
+    }
+    if !marked {
+        s.reset_page(Page::Handling);
     }
     Some(s)
 }
@@ -376,6 +390,43 @@ mod tests {
     use crate::stats::Stats;
     use alloc::vec;
     use game_core::SECOND;
+
+    #[test]
+    fn a_save_from_before_the_e_ink_handling_reads_the_handling_defaults_once() {
+        use crate::settings::{ARR_DEFAULT_MS, DAS_DEFAULT_MS};
+        let mut f = SaveFile::new();
+        f.settings.set(SettingId::Das, 50);
+        f.settings.set(SettingId::Arr, 0);
+        f.settings.set(SettingId::Sdf, 40);
+        f.settings.set(SettingId::Skin, 3);
+        let bytes = f.encode();
+        // (written now: kept as set)
+        let back = SaveFile::decode(&bytes);
+        assert_eq!(back.settings.get(SettingId::Das), 50);
+        assert_eq!(back.settings.get(SettingId::Arr), 0);
+        assert_eq!(back.settings.get(SettingId::Sdf), 40);
+        // (the settings section as 0.2.0 wrote it, without the mark: the Handling page takes its defaults, the
+        // other pages keep their values)
+        let mut p = Vec::new();
+        for d in setting_defs() {
+            p.push(d.id as u8);
+            put_varint(&mut p, f.settings.get(d.id) as u64);
+        }
+        let mut old = Vec::new();
+        old.extend_from_slice(MAGIC);
+        old.push(VERSION);
+        section(&mut old, TAG_SETTINGS, &p);
+        let back = SaveFile::decode(&old);
+        assert_eq!(back.settings.get(SettingId::Das), DAS_DEFAULT_MS);
+        assert_eq!(back.settings.get(SettingId::Arr), ARR_DEFAULT_MS);
+        assert_eq!(back.settings.get(SettingId::Sdf), 20);
+        assert_eq!(back.settings.get(SettingId::Skin), 3);
+        // (and once: written again, it is marked)
+        let mut once = back.clone();
+        let mut again = SaveFile::decode(&once.encode());
+        again.settings.set(SettingId::Das, 77);
+        assert_eq!(SaveFile::decode(&again.encode()).settings.get(SettingId::Das), 77);
+    }
 
     #[test]
     fn replay_ids_are_kept_apart() {

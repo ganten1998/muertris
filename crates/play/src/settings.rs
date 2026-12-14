@@ -388,8 +388,17 @@ static DEFS: [SettingDef; DEF_COUNT] = {
     const O: Scope = S::ModeOption;
     const TOGGLE: Kind = Kind::Toggle;
     [
-        def(I::Das, H, S::Handling, num(50, 500, 1, 10, Unit::Ms, None), 133, X::S_DAS, X::H_DAS),
-        def(I::Arr, H, S::Handling, num(0, 200, 1, 10, Unit::Ms, Some((0, X::INSTANT))), 0, X::S_ARR, X::H_ARR),
+        // (DAS and ARR suit e-ink: DAS_DEFAULT_MS and ARR_DEFAULT_MS say why)
+        def(I::Das, H, S::Handling, num(50, 500, 1, 10, Unit::Ms, None), DAS_DEFAULT_MS, X::S_DAS, X::H_DAS),
+        def(
+            I::Arr,
+            H,
+            S::Handling,
+            num(0, 200, 1, 10, Unit::Ms, Some((0, X::INSTANT))),
+            ARR_DEFAULT_MS,
+            X::S_ARR,
+            X::H_ARR,
+        ),
         def(I::Sdf, H, S::Handling, num(1, 41, 1, 5, Unit::Times, Some((41, X::INSTANT))), 20, X::S_SDF, X::H_SDF),
         def(I::Dcd, H, S::Handling, num(0, 200, 1, 10, Unit::Ms, None), 0, X::S_DCD, X::H_DCD),
         def(I::LockDelay, R, S::Rule, num(100, 2000, 10, 100, Unit::Ms, None), 500, X::S_LOCK_DELAY, X::H_LOCK_DELAY),
@@ -602,6 +611,19 @@ pub struct General {
 /// Room for every id a u8 can be: an id is an index.
 const IDS: usize = 256;
 
+/// DAS by default: longer than the time the panel takes to show a piece's first step (a fast refresh of about
+/// 190 ms, after the one before it ends). A player who holds a direction until the piece is seen to move lets go
+/// before the slide; a shorter DAS slides first, and the first picture of the move shows the piece at the wall
+/// (the owner's Manta run of 2026-12-14, played at DAS 50 and ARR instant: 27 of 54 moves crossed to the wall).
+pub const DAS_DEFAULT_MS: u32 = 300;
+/// ARR by default: a slide the panel can follow, about two columns a board refresh at the default pace, so a
+/// direction held a little long goes a column or two further, never across the board.
+pub const ARR_DEFAULT_MS: u32 = 100;
+/// The handling defaults of 0.2.0 and before (DAS 133 ms, ARR instant, soft drop 20 x, DCD 0): replays and
+/// suspended runs written then left out the values at these.
+const HANDLING_BEFORE_0_2_1: [(SettingId, u32); 4] =
+    [(SettingId::Das, 133), (SettingId::Arr, 0), (SettingId::Sdf, 20), (SettingId::Dcd, 0)];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     values: [u32; IDS],
@@ -738,6 +760,17 @@ impl Settings {
         }
     }
 
+    /// What a replay's or a suspended run's settings are read onto: the defaults, with the handling defaults of
+    /// 0.2.0 and before, which wrote a handling value only when it was away from those (`encode_values` writes
+    /// them always since).
+    pub fn replay_base() -> Settings {
+        let mut s = Settings::defaults();
+        for (id, v) in HANDLING_BEFORE_0_2_1 {
+            s.values[id as usize] = v;
+        }
+        s
+    }
+
     /// Every setting of a page back to its default (the "Reset this page" row).
     pub fn reset_page(&mut self, page: Page) {
         for d in setting_defs().iter().filter(|d| d.page == page) {
@@ -746,10 +779,14 @@ impl Settings {
     }
 
     /// The values as (id, value) pairs, in table order: the save file's and the replay header's form.
-    /// With `changed_only`, only those away from their default.
+    /// With `changed_only`, only those away from their default, and the handling values always: a replay or a
+    /// suspended run then plays with the handling it was played with whatever the defaults become (they changed
+    /// in 0.2.1; `replay_base` reads what was written before).
     pub(crate) fn encode_values(&self, out: &mut Vec<u8>, changed_only: bool) {
-        let rows: Vec<&SettingDef> =
-            setting_defs().iter().filter(|d| !changed_only || self.get(d.id) != d.default).collect();
+        let rows: Vec<&SettingDef> = setting_defs()
+            .iter()
+            .filter(|d| !changed_only || d.scope == Scope::Handling || self.get(d.id) != d.default)
+            .collect();
         put_varint(out, rows.len() as u64);
         for d in rows {
             out.push(d.id as u8);
@@ -823,7 +860,10 @@ mod tests {
     #[test]
     fn defaults_and_clamping() {
         let mut s = Settings::defaults();
-        assert_eq!(s.handling(), HandlingConfig::default());
+        // (the game's handling defaults are e-ink's, not handling's own: DAS_DEFAULT_MS)
+        let h = HandlingConfig { das: 300 * MS, arr: 100 * MS, ..HandlingConfig::default() };
+        assert_eq!(s.handling(), h);
+        assert_eq!(Settings::replay_base().handling(), HandlingConfig::default());
         assert_eq!(s.rules(), Rules::default());
         assert!(s.is_standard_for(ModeId::Carrera));
         s.set(SettingId::Das, 9);
@@ -908,8 +948,8 @@ mod tests {
     fn the_table_of_7_10() {
         let d = Settings::defaults();
         let want: [(SettingId, u32); 13] = [
-            (SettingId::Das, 133),
-            (SettingId::Arr, 0),
+            (SettingId::Das, 300),
+            (SettingId::Arr, 100),
             (SettingId::Sdf, 20),
             (SettingId::Dcd, 0),
             (SettingId::LockDelay, 500),
@@ -1019,7 +1059,7 @@ mod tests {
         s.set(SettingId::Das, 90);
         s.set(SettingId::Skin, 1);
         s.reset_page(Page::Handling);
-        assert_eq!(s.get(SettingId::Das), 133);
+        assert_eq!(s.get(SettingId::Das), DAS_DEFAULT_MS);
         assert_eq!(s.get(SettingId::Skin), 1);
     }
 
@@ -1035,9 +1075,10 @@ mod tests {
             back.decode_values(&mut Reader::new(&out)).unwrap();
             assert_eq!(back, s);
         }
+        // (the defaults write the four handling values alone)
         let mut out = Vec::new();
         Settings::defaults().encode_values(&mut out, true);
-        assert_eq!(out, [0]);
+        assert_eq!(out, [4, 1, 0xac, 0x02, 2, 100, 3, 20, 4, 0]);
         // An unknown id is skipped, an out-of-range value clamped.
         let bytes = [2, 200, 5, 1, 0xff, 0x7f];
         let mut back = Settings::defaults();

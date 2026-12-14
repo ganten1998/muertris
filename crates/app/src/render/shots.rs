@@ -9,7 +9,7 @@ use game_play::i18n::Lang;
 use game_play::session::{Status, View};
 use game_play::settings::Looks;
 
-use crate::abi::{flags, metric, role, Host};
+use crate::abi::{flags, role, Host};
 use crate::render::board::{self, Block, BoardLooks, BoardShot, EndWord, Paint, GHOST};
 use crate::render::digits::{self, Num};
 use crate::render::layout::Layout;
@@ -301,9 +301,14 @@ pub fn draw_static(host: &mut dyn Host, s: &Scene, title: &str) {
     let mark = 12 * px;
     ornaments::calavera(host, m.max(0), (hd.h - mark) / 2, px, p.ink);
     let tx = m.max(0) + mark + px * 3;
-    // (the title's line in the kit's TITLE role, centred on the calavera)
-    let line = host.metric(metric::LINE_TITLE).clamp(1, hd.h.max(1));
-    host.kit_text(tx, ((hd.h - line) / 2).max(0), l.pause.x - tx, line, title, role::TITLE, s.tone(flags::LEFT));
+    // The mode's name in the pixel capitals of the numbers and clear words, centred on the calavera: the kit's
+    // TITLE role is a blackletter in Grimoire's gothic theme, which reads badly in capitals; these read the same in
+    // every theme and stay pure black and white. Capitals five sixths of the calavera's height, smaller when the
+    // name would reach the pause mark.
+    let room = (l.pause.x - px * 3 - tx).max(1);
+    let tp = (mark * 5 / 6 / digits::HEIGHT).min(room / digits::words_width(title).max(1)).max(1);
+    let ty = (hd.h - digits::HEIGHT * tp) / 2 - digits::MARK_ROOM * tp;
+    digits::draw_words(host, title, tx, ty.max(0), tp, p.ink);
     // (a double rule under the header, as wide as the well)
     let t = (px / 2).clamp(1, 3);
     ornaments::rule(host, l.well.x, hd.bottom() - 6 * t, l.well.w, t, p.ink);

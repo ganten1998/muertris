@@ -430,9 +430,12 @@ fn a_lost_release_is_mended_by_the_next_press_and_a_pause_lets_every_key_go() {
     // Left goes down, and its release is lost.
     r.down(keys::LEFT);
     assert!(held(&r, Action::Left));
-    r.advance(500);
-    r.pass();
-    // Pressed again: the lost release, then a new press (a new shift and a new DAS); let go, nothing is held.
+    for _ in 0..25 {
+        r.advance(100);
+        r.pass();
+    }
+    // Pressed again (later than any auto repeat comes): the lost release, then a new press (a new shift and a new
+    // DAS); let go, nothing is held.
     r.down(keys::LEFT);
     assert!(held(&r, Action::Left));
     r.up(keys::LEFT);
@@ -463,6 +466,55 @@ fn a_lost_release_is_mended_by_the_next_press_and_a_pause_lets_every_key_go() {
     assert!(s.view().status != game_play::session::Status::Finished);
     assert!(!held(&r, Action::SoftDrop));
     assert!(r.app.run.as_ref().unwrap().keys.is_empty());
+}
+
+/// A host that passed the system's auto repeat on as presses (the Kindle and the Supernote drop repeats; another
+/// host might not) slid a held piece a column at each repeat, whatever DAS and ARR said: each down of a key already
+/// down was taken as its lost release and a new press. Now a down that comes within REPEAT_MS of the key's last
+/// one is a repeat and changes nothing, so DAS and ARR alone move a held piece.
+#[test]
+fn a_hosts_auto_repeat_moves_a_piece_no_more_than_das_and_arr_do() {
+    use crate::screens::play::REPEAT_MS;
+    const _: () = assert!(REPEAT_MS >= 1_000);
+    let mut r = Rig::new(1860, 2480);
+    // (the slowest handling: a press held 450 ms is one column)
+    r.app.save.settings.set(SettingId::Das, 500);
+    r.app.save.settings.set(SettingId::Arr, 200);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    let x = |r: &Rig| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.view().active.map(|a| a.x),
+        Driver::Replay(_) => None,
+    };
+    let events = |r: &Rig| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.replay().events.len(),
+        Driver::Replay(_) => 0,
+    };
+    let (x0, n) = (x(&r).unwrap(), events(&r));
+    // Left held 450 ms; the system repeats it from 250 ms, every 33 ms (a fast desktop setting).
+    r.down(keys::LEFT);
+    r.advance(250);
+    for _ in 0..6 {
+        r.down(keys::LEFT);
+        r.advance(33);
+    }
+    r.pass();
+    r.up(keys::LEFT);
+    assert_eq!(x(&r), Some(x0 - 1), "one column: DAS 500 was never reached");
+    assert_eq!(events(&r), n + 2, "the session heard one press and one release");
+    // Held past DAS with repeats all along: the moves are DAS's and ARR's (one, then one every 200 ms).
+    r.advance(100);
+    let x1 = x(&r).unwrap();
+    r.down(keys::RIGHT);
+    for _ in 0..21 {
+        r.advance(33);
+        r.down(keys::RIGHT);
+    }
+    r.pass();
+    r.up(keys::RIGHT);
+    // (693 ms held: the press, the charge at 500 ms; 1 + 1 columns)
+    assert_eq!(x(&r), Some(x1 + 2));
 }
 
 #[test]

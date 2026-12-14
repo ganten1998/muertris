@@ -1,0 +1,110 @@
+//! The owner's run on the Supernote Manta (2026-12-14, Muertris 0.2.0): "pieces seem to slide out of control even
+//! with different handling settings". Its replay (`data/manta-2026-12-14.replay`, taken from the device's save) is
+//! every key as the game heard it.
+//!
+//! What it shows: the keys arrived as pressed (each press has its release, no repeats, times on the keyboard's
+//! 11.25 ms radio interval), and the run was played at DAS 50 ms (the lowest the setting goes) with ARR instant.
+//! An ordinary tap lasts longer than 50 ms (this player's turns and drops: 59 to 101 ms), so a tap of Left or
+//! Right charged DAS and ARR instant sent the piece to the wall; the first presses of the run were held 166 to
+//! 427 ms, about the time the panel takes to show a piece's first step, so at any DAS under that they crossed the
+//! board too. The tests replay the same presses at the old handling and at the defaults of 0.2.1.
+
+use game_core::{Micros, MS};
+use game_handling::Action;
+use game_play::replay::{InputEvent, Replay};
+use game_play::session::{Session, Start};
+use game_play::settings::{SettingId, Settings};
+
+const RUN: &[u8] = include_bytes!("data/manta-2026-12-14.replay");
+
+fn run() -> Replay {
+    Replay::decode(RUN).expect("the device's replay decodes")
+}
+
+/// One press of Left or Right: how long it was held, the columns the piece went, and whether it ended at the wall.
+#[derive(Debug)]
+struct Move {
+    held: Micros,
+    cols: i8,
+    wall: bool,
+}
+
+/// The run's presses played on a session with `settings` (the run's seed, mode and variant), each Left and Right
+/// measured from its press to its release.
+fn moves(r: &Replay, settings: Settings) -> Vec<Move> {
+    let h = &r.header;
+    let mut s =
+        Session::new(Start { mode: h.mode, variant: h.variant, seed: h.seed, settings, countdown: h.countdown });
+    let place = |s: &Session| s.view().active.map(|a| (a.x, a.cells()));
+    let mut down: [Option<(Micros, i8)>; 2] = [None, None];
+    let mut out = Vec::new();
+    for &InputEvent { t, action, down: d } in &r.events {
+        s.advance(t);
+        let side = match action {
+            Action::Left => Some(0),
+            Action::Right => Some(1),
+            _ => None,
+        };
+        if d {
+            if let (Some(k), Some((x, _))) = (side, place(&s)) {
+                down[k] = Some((t, x));
+            }
+            s.press(t, action);
+        } else {
+            if let (Some(k), Some((x, cells))) = (side, place(&s)) {
+                if let Some((t0, x0)) = down[k].take() {
+                    let wall = cells.iter().any(|c| c.0 == if k == 0 { 0 } else { 9 });
+                    out.push(Move { held: t - t0, cols: (x - x0).abs(), wall });
+                }
+            }
+            s.release(t, action);
+        }
+    }
+    out
+}
+
+#[test]
+fn the_device_run_plays_back_as_it_was_played() {
+    let r = run();
+    // (it was written by 0.2.0, which left the handling values at its own defaults out: ARR instant among them)
+    assert_eq!(r.header.settings.get(SettingId::Das), 50);
+    assert_eq!(r.header.settings.get(SettingId::Arr), 0);
+    assert!(r.verify(), "the replay of 0.2.0 still plays to its digest");
+    // Every press has its release, and no key went down twice without one: no repeats reached the game.
+    let mut held = [false; Action::COUNT];
+    for e in &r.events {
+        assert_ne!(held[e.action.index()], e.down, "{e:?}: a press of a held key, or a release of one not held");
+        held[e.action.index()] = e.down;
+    }
+}
+
+#[test]
+fn at_das_50_and_arr_instant_a_tap_crosses_the_board() {
+    let r = run();
+    let m = moves(&r, r.header.settings.clone());
+    let walls: Vec<&Move> = m.iter().filter(|m| m.wall && m.cols > 1).collect();
+    let taps_to_wall = walls.iter().filter(|m| m.held < 100 * MS).count();
+    assert_eq!(m.len(), 54);
+    assert_eq!(walls.len(), 27, "{walls:#?}");
+    assert_eq!(taps_to_wall, 10, "taps of 53 to 91 ms that went to the wall");
+    // (the second press of the run: Right, held 372 ms, went from the left wall to the right one)
+    assert_eq!((m[1].held / MS, m[1].cols, m[1].wall), (372, 8, true));
+    // (and a tap of 55 ms right after it crossed back)
+    assert_eq!((m[2].held / MS, m[2].cols, m[2].wall), (55, 8, true));
+}
+
+#[test]
+fn at_the_defaults_a_tap_is_one_column_and_a_press_held_until_seen_goes_a_column_or_two() {
+    let r = run();
+    let mut settings = r.header.settings.clone();
+    settings.reset_page(game_play::settings::Page::Handling);
+    let m = moves(&r, settings);
+    for mv in &m {
+        if mv.held < 300 * MS {
+            assert!(mv.cols <= 1, "{mv:?}: held under DAS, at most one column");
+        } else {
+            assert!(mv.cols <= 3, "{mv:?}: held past DAS, a column or two more, not across the board");
+        }
+    }
+    assert!(m.iter().filter(|mv| mv.cols > 1).count() <= 6, "{m:#?}");
+}

@@ -71,7 +71,7 @@ impl Replay {
         let countdown = r.flag()?;
         let end_time = r.varint()?;
         let digest = r.u32()?;
-        let mut settings = Settings::defaults();
+        let mut settings = Settings::replay_base();
         settings.decode_values(&mut r)?;
         let events = decode_events(&mut r)?;
         if !r.is_empty() {

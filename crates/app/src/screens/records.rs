@@ -81,7 +81,7 @@ pub fn items(app: &App) -> Vec<Item> {
     ));
     let board = app.save.records.board(key);
     if board.is_empty() || info.metric == Metric::None {
-        v.push(Item::note(text(lang, Str::EmptyBoard)));
+        v.push(Item::note(text(lang, Str::EmptyBoard)).centred());
     }
     for (k, r) in board.iter().enumerate() {
         let line = format!("{}.  {}   {}", k + 1, record_value(app, info.metric, r), date(r.date));

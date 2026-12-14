@@ -18,7 +18,7 @@ pub fn items(app: &App) -> Vec<Item> {
         Item::button(text(l, Str::Resume), true),
         Item::button(text(l, Str::Restart), false),
         Item::button(text(l, Str::QuitToMenu), false),
-        Item::small(text(l, Str::PauseKeys)),
+        Item::small(text(l, Str::PauseKeys)).centred(),
     ]
 }
 

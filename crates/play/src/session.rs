@@ -831,7 +831,7 @@ impl Session {
         let variant = r.u8()?;
         let seed = r.u64()?;
         let countdown = r.flag()?;
-        let mut settings = Settings::defaults();
+        let mut settings = Settings::replay_base();
         settings.decode_values(&mut r)?;
         let blen = r.varint()? as usize;
         settings.bindings = Bindings::decode(r.take(blen)?)?;

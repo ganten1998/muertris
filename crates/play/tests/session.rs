@@ -41,8 +41,8 @@ fn without_a_countdown_the_first_piece_enters_at_once() {
 
 #[test]
 fn a_direction_held_through_the_countdown_moves_the_first_piece_to_the_wall() {
-    // ARR 0 (the default): the charged direction sends each new piece to the wall.
-    let mut s = Session::new(start(ModeId::Carrera, 1, 7, &[]));
+    // ARR 0 (instant): the charged direction sends each new piece to the wall.
+    let mut s = Session::new(start(ModeId::Carrera, 1, 7, &[(SettingId::Arr, 0)]));
     s.press(200 * MS, Action::Right);
     s.advance(SECOND);
     let a = s.view().active.unwrap();

@@ -100,8 +100,8 @@ strings! {
 
     // Setting labels and their help lines (DESIGN.md 7.10).
     S_DAS: "DAS", "DAS";
-    H_DAS: "How long a direction is held before the piece slides on its own.",
-        "Cuánto se mantiene una dirección antes de que la pieza se deslice sola.";
+    H_DAS: "How long a direction is held before the piece slides on its own. The screen shows a move about 0.3 s after the press: under that, the slide starts before you see the first step.",
+        "Cuánto se mantiene una dirección antes de que la pieza se deslice sola. La pantalla muestra un movimiento unos 0,3 s después de pulsar: por debajo, el deslizamiento empieza antes de ver el primer paso.";
     S_ARR: "ARR", "ARR";
     H_ARR: "Time between slides while a direction is held. Instant sends the piece to the wall.",
         "Tiempo entre deslizamientos al mantener una dirección. Instantáneo lleva la pieza a la pared.";

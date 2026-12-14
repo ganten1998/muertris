@@ -37,7 +37,7 @@ pub fn select_items(app: &App) -> Vec<Item> {
             }
             line.push_str(&best);
         }
-        v.push(Item::small(line));
+        v.push(Item::small(line).centred());
     }
     v
 }
@@ -131,16 +131,19 @@ pub fn intro_items(app: &App) -> Vec<Item> {
                             }
                             d.push_str(&format!("{}: {}.", names.join(", "), text(lang, Str::SetByMode)));
                         }
-                        v.push(Item::note(d));
+                        v.push(Item::note(d).centred());
                     }
                     2 => {
                         let standard = app.save.settings.is_standard_for(m);
-                        v.push(Item::small(text(lang, if standard { Str::StandardRules } else { Str::CustomRules })));
+                        v.push(
+                            Item::small(text(lang, if standard { Str::StandardRules } else { Str::CustomRules }))
+                                .centred(),
+                        );
                     }
                     _ => {
                         let best =
                             best_line(app, board_now(app, m)).unwrap_or_else(|| text(lang, Str::NoRecord).into());
-                        v.push(Item::small(best));
+                        v.push(Item::small(best).centred());
                     }
                 }
             }

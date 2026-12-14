@@ -85,17 +85,17 @@ pub fn items(app: &App) -> Vec<Item> {
         End::ToppedOut => Str::EndedOver,
         End::Quit => Str::EndedQuit,
     };
-    v.push(Item::heading(text(l, end)));
+    v.push(Item::heading(text(l, end)).centred());
     v.push(Item::big(big(app, f)));
     match f.rank {
-        Some(0) => v.push(Item::heading(text(l, Str::NewBest))),
-        Some(k) => v.push(Item::note(format!("{}{}", text(l, Str::Rank), k + 1))),
+        Some(0) => v.push(Item::heading(text(l, Str::NewBest)).centred()),
+        Some(k) => v.push(Item::note(format!("{}{}", text(l, Str::Rank), k + 1)).centred()),
         None => {}
     }
     if !f.outcome.standard {
-        v.push(Item::small(text(l, Str::CustomRules)));
+        v.push(Item::small(text(l, Str::CustomRules)).centred());
     }
-    v.push(Item::small(stat_lines(app, f)));
+    v.push(Item::small(stat_lines(app, f)).centred());
     // (the four buttons last: Again, Watch replay, Records, Menu)
     v.push(Item::button(text(l, Str::Again), true));
     let watch = Item::button(text(l, Str::WatchReplay), false);

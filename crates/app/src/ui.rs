@@ -44,10 +44,11 @@ pub enum Kind {
     Button {
         primary: bool,
     },
-    /// Words, never focused. `role` is the kit's text role.
+    /// Words, never focused. `role` is the kit's text role; `center` centres its lines in the column.
     Note {
         role: i32,
         muted: bool,
+        center: bool,
     },
     /// A big number or word, centred (the results).
     Big,
@@ -83,19 +84,26 @@ impl Item {
         Item { kind: Kind::Button { primary }, label: label.into(), enabled: true }
     }
     pub fn note(label: impl Into<String>) -> Item {
-        Item { kind: Kind::Note { role: role::BODY, muted: false }, label: label.into(), enabled: true }
+        Item { kind: Kind::Note { role: role::BODY, muted: false, center: false }, label: label.into(), enabled: true }
     }
     pub fn small(label: impl Into<String>) -> Item {
-        Item { kind: Kind::Note { role: role::SMALL, muted: true }, label: label.into(), enabled: true }
+        Item { kind: Kind::Note { role: role::SMALL, muted: true, center: false }, label: label.into(), enabled: true }
     }
     pub fn heading(label: impl Into<String>) -> Item {
-        Item { kind: Kind::Note { role: role::LABEL, muted: false }, label: label.into(), enabled: true }
+        Item { kind: Kind::Note { role: role::LABEL, muted: false, center: false }, label: label.into(), enabled: true }
     }
     pub fn big(label: impl Into<String>) -> Item {
         Item { kind: Kind::Big, label: label.into(), enabled: true }
     }
     pub fn disabled(mut self) -> Item {
         self.enabled = false;
+        self
+    }
+    /// Words centred in the column, as the buttons are (a mode's line under its row, the results).
+    pub fn centred(mut self) -> Item {
+        if let Kind::Note { center, .. } = &mut self.kind {
+            *center = true;
+        }
         self
     }
 
@@ -333,6 +341,34 @@ impl Sizes {
     }
 }
 
+/// The column a menu screen stands in: the body less its margins, at most eleven rows' height wide (about 1300
+/// px on the panels), centred. Returns its x and width.
+pub fn column(w: i32, s: &Sizes) -> (i32, i32) {
+    let cw = (w - 2 * s.margin).min(s.row_h * 11).max(1);
+    ((w - cw) / 2, cw)
+}
+
+/// The width of a screen's buttons and plain rows (the Title's rows, the settings' rows, Start, Again, Resume):
+/// six and a half rows' height (about 770 px), wider only for a label that needs it (an icon's room beside it), at
+/// most `cw`. Each is centred in its column, so a screen's buttons stand in one short centred stack.
+pub fn button_w<'a>(host: &mut dyn Host, labels: impl Iterator<Item = (&'a str, bool)>, cw: i32, s: &Sizes) -> i32 {
+    let mut w = s.row_h * 13 / 2;
+    for (label, icon) in labels {
+        let room = if icon { s.row_h } else { 0 };
+        w = w.max(host.measure_width(label, role::LABEL) + room + 2 * s.gap + 40);
+    }
+    w.min(cw).max(1)
+}
+
+/// The labels `button_w` measures among a menu's items: its buttons and its rows without a switch.
+fn button_labels(items: &[Item]) -> impl Iterator<Item = (&str, bool)> {
+    items.iter().filter_map(|it| match &it.kind {
+        Kind::Button { .. } => Some((it.label.as_str(), false)),
+        Kind::Row { icon, switch: None } => Some((it.label.as_str(), !icon.is_empty())),
+        _ => None,
+    })
+}
+
 /// How a list falls into pages: the first item of each.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Pages {
@@ -439,12 +475,16 @@ pub fn draw_items(
     s: &Sizes,
 ) -> i32 {
     let page = pages.page_of(pos.focus);
+    // (one width for every button and plain row of the screen, on every page)
+    let bw = button_w(host, button_labels(items), w, s);
     let mut y = y;
     for i in pages.range(page, items.len()) {
         let it = &items[i];
         let h = pages.heights[i];
         let focused = i == pos.focus && it.focusable();
-        draw_item(host, i, it, focused, pos.sub, x, y, w, h, s);
+        let short = matches!(it.kind, Kind::Button { .. } | Kind::Row { switch: None, .. });
+        let (ix, iw) = if short { (x + (w - bw) / 2, bw) } else { (x, w) };
+        draw_item(host, i, it, focused, pos.sub, ix, y, iw, h, s);
         y += h + s.row_gap;
     }
     y
@@ -525,14 +565,26 @@ fn draw_item(
                     cx += cw + s.gap / 2;
                 }
             } else {
-                for (k, c) in chips.iter().enumerate() {
-                    let cw = chip_w(host, c);
-                    if cx > x0 && cx + cw > x0 + room {
-                        cx = x0;
-                        cy += s.chip_h + s.row_gap;
+                // (the chips fall into lines as `height` counts them; a line of chips with no label is centred, as
+                // the buttons are)
+                let widths: Vec<i32> = chips.iter().map(|c| chip_w(host, c)).collect();
+                let mut lines: Vec<(usize, usize, i32)> = Vec::new();
+                let (mut from, mut lw) = (0, 0);
+                for (k, &cw) in widths.iter().enumerate() {
+                    if k > from && lw + cw > room {
+                        lines.push((from, k, lw - s.gap / 2));
+                        (from, lw) = (k, 0);
                     }
-                    host.chip(sub_id(i, k), cx, cy, cw, s.chip_h, c, *sel == Some(k));
-                    cx += cw + s.gap / 2;
+                    lw += cw + s.gap / 2;
+                }
+                lines.push((from, widths.len(), lw - s.gap / 2));
+                for (from, to, lw) in lines {
+                    cx = if it.label.is_empty() { x0 + ((room - lw) / 2).max(0) } else { x0 };
+                    for k in from..to {
+                        host.chip(sub_id(i, k), cx, cy, widths[k], s.chip_h, &chips[k], *sel == Some(k));
+                        cx += widths[k] + s.gap / 2;
+                    }
+                    cy += s.chip_h + s.row_gap;
                 }
             }
             if focused && !*cursor {
@@ -549,8 +601,10 @@ fn draw_item(
             };
             host.button(id, x, y, w, h, &it.label, "", st);
         }
-        Kind::Note { role: r, muted } => {
-            let f = flags::WRAP | if *muted { flags::TONE_MUTED } else { 0 };
+        Kind::Note { role: r, muted, center } => {
+            let f = flags::WRAP
+                | if *muted { flags::TONE_MUTED } else { 0 }
+                | if *center { flags::CENTER } else { flags::LEFT };
             host.kit_text(x, y, w, h, &it.label, *r, f);
         }
         Kind::Big => {
@@ -563,12 +617,12 @@ fn draw_item(
 pub fn draw_menu(host: &mut dyn Host, title: &str, back: &str, items: &[Item], pos: &mut Pos, w: i32, h: i32) -> Pages {
     let s = Sizes::read(host);
     settle(items, pos);
-    let x = s.margin;
-    let cw = w - 2 * s.margin;
+    // (the header, the items and the pager in one centred column)
+    let (x, cw) = column(w, &s);
     let mut y = s.margin;
     // The header: the title, and Back at its right.
     let bw = host.measure_width(back, role::BODY) + 2 * 30 + 20;
-    host.button(BACK_ID, w - s.margin - bw, y, bw, s.button_h, back, "", style::PLAIN);
+    host.button(BACK_ID, x + cw - bw, y, bw, s.button_h, back, "", style::PLAIN);
     host.kit_text(x, y, cw - bw - s.gap, s.button_h, title, role::TITLE, flags::LEFT);
     y += s.button_h + s.gap;
     host.divider(x, y, cw);
