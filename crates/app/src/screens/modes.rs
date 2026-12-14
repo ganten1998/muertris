@@ -29,7 +29,7 @@ pub fn board_now(app: &App, m: ModeId) -> BoardKey {
 pub fn select_items(app: &App) -> Vec<Item> {
     let mut v = Vec::with_capacity(16);
     for info in modes() {
-        v.push(Item::row("gamepad", play::mode_name(app.lang, info.id)));
+        v.push(Item::row(play::mode_name(app.lang, info.id)));
         let mut line = play_or(app.lang, short_description(info.id), "").to_string();
         if let Some(best) = best_line(app, board_now(app, info.id)) {
             if !line.is_empty() {

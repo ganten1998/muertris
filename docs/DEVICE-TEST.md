@@ -10,8 +10,9 @@ and Supernote Manta at least.
 - [ ] Grimoire's Developer mode is on (Settings > System).
 - [ ] Copy `dist/muertris/` into the device's `grimoire/packages/import/` (on a Kindle
       `/mnt/us/grimoire/packages/import/`), open the Package Store, and install Muertris from the import list.
-- [ ] Muertris opens on its Title: calavera, the name, a papel picado rule, the rows. No status bar. The rows,
-      and every menu's buttons, are short and centred.
+- [ ] Muertris opens on its Title: calavera, the name, a double rule, the rows. No status bar. The rows, and
+      every menu's buttons and rows (Settings, the mode list, Pause, Results), are short and centred, each label
+      centred in its box, with no icons; rows with a switch and the selects keep the column's width.
 - [ ] In play the header shows the mode's name in the game's pixel capitals (the same letters as TIME and the
       clear words), not the theme's blackletter.
 - [ ] The icon in the launcher is the calavera.
@@ -34,8 +35,9 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
 - [ ] Two keys on one action: bind X and Up both to Rotate right, roll from one to the other (press X, press Up,
       let X go): the piece turns twice, once a press.
 - [ ] A lost release: hold Left on a controller and switch the controller off (or pull a USB keyboard) while it is
-      held; switch it back on. The piece may slide on; after 2 s one press of Left (or at once Pause and Resume)
-      stops it.
+      held; switch it back on. The piece may slide on; one press and release of Left (or Pause and Resume) stops
+      it. Within 2 s of the lost press that press moves nothing itself (it is taken as a key repeat); later it is
+      a new press and moves a column.
 - [ ] Handling at the defaults (0.2.1: DAS 300 ms, ARR 100 ms; an older save takes them once): a quick tap of Left
       or Right moves one column; held until the first step shows, the piece goes a column or two more and stops
       when let go; held on, it walks a column every 0.1 s. Nothing crosses the board from a tap. Note the DAS

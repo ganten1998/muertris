@@ -131,8 +131,9 @@ signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `
 - **Releases can be lost.** A detached keyboard or pad sends no releases to the app (`hid_changed` does not tell
   apps), and Grimoire passes a KeyUp to an app only while the device is awake (`app.rs`). So the play screen
   keeps the codes it saw go down for game actions, with the time of each one's last down: a down of a code
-  already down more than `REPEAT_MS` after its last down is that key's lost release and a new press (one press
-  of the key mends it), an up of a code not seen down is nothing, and a pause, a rest or
+  already down more than `REPEAT_MS` after its last down is that key's lost release and a new press; sooner it
+  is a repeat, and the up that follows lets the key go (so one press and release of the key mends a lost
+  release, whenever it comes); an up of a code not seen down is nothing, and a pause, a rest or
   the app leaving lets every code go (`Run::release_all`, which releases each action once per key holding it).
   A key held as a pad switches off stays held for the game until that key is pressed again, or the run pauses
   (12.6).
@@ -1798,7 +1799,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 
 | screen | shows | keys and touch | goes to |
 |---|---|---|---|
-| Title | the calavera, the name (DISPLAY role), a double rule as wide as the rows, the whole centred on the body; rows as short as the menus' buttons (8.8), centred: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
+| Title | the calavera, the name (DISPLAY role), a double rule as wide as the rows, the whole centred on the body; rows as short as the menus' buttons and drawn as they are (8.8), centred, each label centred: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
 | Mode select | eight rows: name and the short description, the board's best under each; paged with `list_page` and `pager` | menu keys; tap | Mode intro |
 | Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start | menu keys; Enter on Start | Play (countdown) |
 | Play | 8.4 | bindings; tap the pause mark | Pause, Results |
@@ -1947,19 +1948,21 @@ page or the Controls page, and `app_stop`. A run resumed from `suspended` starts
 
 ### 8.8 Menus with the kit
 
-Kit elements in the theme in use (Gothic or Classic): titles in the DISPLAY role, rows (`row`, 118 px, with
-icon and switch), `select`, `chip`, `button`, `card`, `divider`, `pager` under paged lists (`list_page`), the
-theme's MARGIN, GAP and PAD.
+Kit elements in the theme in use (Gothic or Classic): titles in the DISPLAY role, rows with a switch (`row`,
+118 px), `select`, `chip`, `button`, `card`, `divider`, `pager` under paged lists (`list_page`), the theme's
+MARGIN, GAP and PAD.
 
 Every menu stands in one centred column (`ui::column`: the body less its margins, at most eleven rows' height,
 about 1300 px), its title and Back at the column's ends. Buttons and rows without a switch are short and
 centred (`ui::button_w`: six and a half rows' height, about 770 px, wider only for a label that needs it), one
-width for a whole screen: the Title's rows, the mode list, Start, Again, Resume and "Reset this page" alike. The
-lines under them (a mode's description, the results, the pause card's hint, About) are centred; a line of chips
-without a label is centred; selects, rows with a switch, the controls grid and help's paragraphs use the whole
-column. Icons from Grimoire's names (`gamepad`, `gear`, `clock`, `hourglass`, `eye`,
-`library`, `language`). The focused row is drawn with style 1 (selected). Menus are refreshed as Grimoire's own
-screens are (`Ui`, with its flash every thirtieth).
+width for a whole screen: the Title's rows, the mode list, the settings' pages, a record, Start, Again, Resume
+and "Reset this page" alike. A row without a switch is drawn as the kit's `button` with its label alone, 118 px
+high: both themes centre a button's lone label, where the kit's `row` sets its label at the left beside an icon,
+so every label in the stack is centred and no menu row has an icon (a record without a replay is drawn disabled).
+The lines under them (a mode's description, the results, the pause card's hint, About) are centred; a line of
+chips without a label is centred; selects, rows with a switch, the controls grid and help's paragraphs use the
+whole column. The focused row is drawn with style 1 (selected). Menus are refreshed as Grimoire's own screens are
+(`Ui`, with its flash every thirtieth).
 
 ### 8.9 Packaging (`tools/pack`)
 

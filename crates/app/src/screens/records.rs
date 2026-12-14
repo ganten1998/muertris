@@ -85,7 +85,8 @@ pub fn items(app: &App) -> Vec<Item> {
     }
     for (k, r) in board.iter().enumerate() {
         let line = format!("{}.  {}   {}", k + 1, record_value(app, info.metric, r), date(r.date));
-        let row = Item::row(if r.replay.is_some() { "eye" } else { "" }, line);
+        // (a record whose replay is kept opens it; one without is drawn disabled)
+        let row = Item::row(line);
         v.push(if r.replay.is_some() { row } else { row.disabled() });
     }
     v

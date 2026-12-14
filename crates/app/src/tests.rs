@@ -440,6 +440,16 @@ fn a_lost_release_is_mended_by_the_next_press_and_a_pause_lets_every_key_go() {
     assert!(held(&r, Action::Left));
     r.up(keys::LEFT);
     assert!(!held(&r, Action::Left));
+    // A release lost again and the key pressed again soon (inside REPEAT_MS): that down is taken as a repeat, but
+    // its up lets go all the same, so one press and release of the key mends it whenever it comes.
+    r.down(keys::LEFT);
+    r.advance(300);
+    r.pass();
+    r.down(keys::LEFT);
+    assert!(held(&r, Action::Left));
+    r.up(keys::LEFT);
+    assert!(!held(&r, Action::Left), "the quick press's release mended the lost one");
+    assert!(r.app.run.as_ref().unwrap().keys.is_empty());
     // An up of a key never seen down is nothing.
     let n = match &r.app.run.as_ref().unwrap().driver {
         Driver::Live(s) => s.replay().events.len(),
@@ -1198,6 +1208,36 @@ fn the_title_is_centred_on_the_body() {
         }
         let (above, below) = (top, h - bottom);
         assert!((above - below).abs() <= h / 10 || above <= 60, "{w}x{h}: {above} above, {below} below");
+    }
+}
+
+/// The menus' plain rows and buttons stand in one short centred stack, each label centred: the Title's rows, the
+/// mode list and the settings' pages are drawn as kit buttons (a button's lone label is centred in both themes; a
+/// kit row sets its label at the left beside an icon), all one width per screen, centred on the body.
+#[test]
+fn menu_rows_are_short_centred_buttons() {
+    for (w, h) in BODIES {
+        let mut r = Rig::new(w, h);
+        for (screen, then) in [("title", None), ("mode-select", Some(0)), ("settings", Some(2))] {
+            if let Some(row) = then {
+                r = Rig::new(w, h);
+                r.focus_on(row);
+                r.menu(MenuKey::Act);
+            }
+            assert_eq!(r.screen(), screen);
+            let mut widths = Vec::new();
+            for c in &r.h.commands {
+                let Cmd::Element { kind, id, x, w: ew, .. } = c else { continue };
+                assert_ne!(*kind, "row", "{w}x{h} {screen}: a plain row is drawn as a button");
+                if *kind == "button" && *id >= 0 && *id != BACK_ID {
+                    assert!((x + ew / 2 - w / 2).abs() <= 1, "{w}x{h} {screen}: {x} + {ew} is not centred");
+                    widths.push(*ew);
+                }
+            }
+            assert!(widths.len() >= 3, "{w}x{h} {screen}: {widths:?}");
+            assert!(widths.iter().all(|&bw| bw == widths[0]), "{w}x{h} {screen}: one width a screen, {widths:?}");
+            assert!(widths[0] <= 1_000.min(w - 100), "{w}x{h} {screen}: {} is not short", widths[0]);
+        }
     }
 }
 

@@ -21,9 +21,10 @@ pub const fn sub_id(i: usize, part: usize) -> i32 {
 /// What an item is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A row that opens or does something; with a switch for a toggle.
+    /// A row that opens or does something, drawn as a short button with its label centred (the Title's rows, the
+    /// mode list, the settings' pages, a record); with a switch, a toggle as long as the column, its label at the
+    /// left and the switch at the right.
     Row {
-        icon: &'static str,
         switch: Option<bool>,
     },
     /// A choice: Enter or a tap steps on, Left and Right step either way.
@@ -62,11 +63,11 @@ pub struct Item {
 }
 
 impl Item {
-    pub fn row(icon: &'static str, label: impl Into<String>) -> Item {
-        Item { kind: Kind::Row { icon, switch: None }, label: label.into(), enabled: true }
+    pub fn row(label: impl Into<String>) -> Item {
+        Item { kind: Kind::Row { switch: None }, label: label.into(), enabled: true }
     }
     pub fn toggle(label: impl Into<String>, on: bool) -> Item {
-        Item { kind: Kind::Row { icon: "", switch: Some(on) }, label: label.into(), enabled: true }
+        Item { kind: Kind::Row { switch: Some(on) }, label: label.into(), enabled: true }
     }
     pub fn choice(label: impl Into<String>, value: impl Into<String>) -> Item {
         Item { kind: Kind::Choice { value: value.into() }, label: label.into(), enabled: true }
@@ -349,22 +350,20 @@ pub fn column(w: i32, s: &Sizes) -> (i32, i32) {
 }
 
 /// The width of a screen's buttons and plain rows (the Title's rows, the settings' rows, Start, Again, Resume):
-/// six and a half rows' height (about 770 px), wider only for a label that needs it (an icon's room beside it), at
-/// most `cw`. Each is centred in its column, so a screen's buttons stand in one short centred stack.
-pub fn button_w<'a>(host: &mut dyn Host, labels: impl Iterator<Item = (&'a str, bool)>, cw: i32, s: &Sizes) -> i32 {
+/// six and a half rows' height (about 770 px), wider only for a label that needs it, at most `cw`. Each is
+/// centred in its column with its label centred in it, so a screen's buttons stand in one short centred stack.
+pub fn button_w<'a>(host: &mut dyn Host, labels: impl Iterator<Item = &'a str>, cw: i32, s: &Sizes) -> i32 {
     let mut w = s.row_h * 13 / 2;
-    for (label, icon) in labels {
-        let room = if icon { s.row_h } else { 0 };
-        w = w.max(host.measure_width(label, role::LABEL) + room + 2 * s.gap + 40);
+    for label in labels {
+        w = w.max(host.measure_width(label, role::LABEL) + 2 * s.gap + 40);
     }
     w.min(cw).max(1)
 }
 
 /// The labels `button_w` measures among a menu's items: its buttons and its rows without a switch.
-fn button_labels(items: &[Item]) -> impl Iterator<Item = (&str, bool)> {
+fn button_labels(items: &[Item]) -> impl Iterator<Item = &str> {
     items.iter().filter_map(|it| match &it.kind {
-        Kind::Button { .. } => Some((it.label.as_str(), false)),
-        Kind::Row { icon, switch: None } => Some((it.label.as_str(), !icon.is_empty())),
+        Kind::Button { .. } | Kind::Row { switch: None } => Some(it.label.as_str()),
         _ => None,
     })
 }
@@ -519,15 +518,17 @@ fn draw_item(
     match &it.kind {
         // (a row with a switch is never drawn selected: the selected style fills the row black, over the switch;
         // its focus is the ring, as a choice's is)
-        Kind::Row { icon, switch: Some(on) } => {
+        Kind::Row { switch: Some(on) } => {
             let st = if it.enabled { style::PLAIN } else { st };
-            host.row(id, x, y, w, h, icon, &it.label, st, i32::from(*on));
+            host.row(id, x, y, w, h, "", &it.label, st, i32::from(*on));
             if focused {
                 ring(host, x, y, w, h, s);
             }
         }
-        Kind::Row { icon, switch: None } => {
-            host.row(id, x, y, w, h, icon, &it.label, st, -1);
+        // (the kit's button, not its row: a button with a label alone centres it in both themes, where a row puts
+        // its label at the left beside an icon)
+        Kind::Row { switch: None } => {
+            host.button(id, x, y, w, h, &it.label, "", st);
         }
         Kind::Choice { value } => {
             host.select(id, x, y, w, h, &it.label, value);
@@ -645,7 +646,7 @@ mod tests {
     fn items() -> Vec<Item> {
         vec![
             Item::note("words"),
-            Item::row("gear", "A"),
+            Item::row("A"),
             Item::number("B", "1"),
             Item::chips("C", vec!["x".into(), "y".into()], Some(0)),
             Item::cursor_chips("D", vec!["1".into(), "2".into(), "3".into()]),
@@ -693,8 +694,8 @@ mod tests {
     #[test]
     fn a_page_of_words_alone_can_be_shown() {
         let mut it: Vec<Item> = (0..30).map(|k| Item::note(format!("words {k}"))).collect();
-        it.insert(0, Item::row("", "first"));
-        it.push(Item::row("", "last"));
+        it.insert(0, Item::row("first"));
+        it.push(Item::row("last"));
         let mut h = RecHost::new(1200, 900);
         let mut p = Pos::default();
         let pages = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);
@@ -710,7 +711,7 @@ mod tests {
 
     #[test]
     fn long_lists_page_and_the_pager_turns_them() {
-        let it: Vec<Item> = (0..40).map(|k| Item::row("", format!("row {k}"))).collect();
+        let it: Vec<Item> = (0..40).map(|k| Item::row(format!("row {k}"))).collect();
         let mut h = RecHost::new(1200, 900);
         let mut p = Pos::default();
         let pages = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);

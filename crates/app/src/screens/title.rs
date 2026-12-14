@@ -32,17 +32,6 @@ impl Item {
             Item::Leave => Str::Leave,
         }
     }
-
-    /// A Grimoire icon name for the row.
-    fn icon(self) -> &'static str {
-        match self {
-            Item::Continue | Item::Play => "gamepad",
-            Item::Records => "library",
-            Item::Settings => "gear",
-            Item::Help => "eye",
-            Item::Leave => "",
-        }
-    }
 }
 
 /// The rows, in order: Continue only when a run is suspended.
@@ -61,11 +50,10 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let row_gap = host.metric(metric::ROW_GAP);
     let ink = host.metric(metric::GRAY_INK);
     let rows = items(app);
-    // (the rows as short as every menu's buttons, and centred: ui::button_w)
+    // (the rows as short as every menu's buttons, centred, their labels centred: ui::button_w)
     let sizes = ui::Sizes::read(host);
     let (_, cw) = ui::column(w, &sizes);
-    let labels: Vec<(&str, bool)> = rows.iter().map(|it| (text(app.lang, it.label()), !it.icon().is_empty())).collect();
-    let bw = ui::button_w(host, labels.into_iter(), cw, &sizes);
+    let bw = ui::button_w(host, rows.iter().map(|it| text(app.lang, it.label())), cw, &sizes);
     let bx = (w - bw) / 2;
     let pos = &mut app.pos[Screen::Title as usize];
     pos.focus = pos.focus.min(rows.len() - 1);
@@ -88,9 +76,11 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     y += name_h + gap;
     // (a rule as wide as the rows, under the name)
     y += ornaments::rule(host, bx, y, bw, t, ink) + 2 * gap;
+    // (each a kit button with its label alone, which both themes centre, as every menu's plain rows are drawn)
     for (i, item) in rows.into_iter().enumerate() {
         let st = if i == pos.focus { style::SELECTED } else { style::PLAIN };
-        y += host.row(i as i32, bx, y, bw, row_h, item.icon(), text(app.lang, item.label()), st, -1) + row_gap;
+        host.button(i as i32, bx, y, bw, each, text(app.lang, item.label()), "", st);
+        y += each + row_gap;
     }
 }
 

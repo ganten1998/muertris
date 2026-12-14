@@ -13,18 +13,10 @@ use crate::ui::{Ev, Item, Pos};
 use crate::App;
 
 /// The rows of the Settings screen, in order.
-const ROWS: [(Str, &str); 7] = [
-    (Str::Handling, "gamepad"),
-    (Str::Rules, "notebook"),
-    (Str::Looks, "image"),
-    (Str::Screen, "eye"),
-    (Str::Controls, "gamepad"),
-    (Str::General, "language"),
-    (Str::About, "package"),
-];
+const ROWS: [Str; 7] = [Str::Handling, Str::Rules, Str::Looks, Str::Screen, Str::Controls, Str::General, Str::About];
 
 pub fn items(app: &App) -> Vec<Item> {
-    ROWS.iter().map(|&(s, icon)| Item::row(icon, text(app.lang, s))).collect()
+    ROWS.iter().map(|&s| Item::row(text(app.lang, s))).collect()
 }
 
 pub fn on(app: &mut App, _host: &mut dyn Host, ev: Ev) -> i32 {

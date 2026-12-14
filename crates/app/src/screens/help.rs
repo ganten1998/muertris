@@ -22,7 +22,7 @@ pub fn items(app: &App) -> Vec<Item> {
         v.push(Item::small(format!("{}: {}", play::mode_name(l, m.id), d)));
     }
     v.push(Item::note(text(l, Str::HelpSound)));
-    v.push(Item::row("package", text(l, Str::About)));
+    v.push(Item::row(text(l, Str::About)));
     v
 }
 
