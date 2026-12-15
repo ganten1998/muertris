@@ -70,6 +70,10 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
       metric 52 answers 50). Passes come about every 60 ms and the board may change in each: do moves look
       smoother than at 100, or does the board fall behind the keys (its refreshes queuing) or arrive in bursts?
       Then 100 or 150 suits this panel better. Note which.
+- [ ] Pace 50 on the Manta, as above, right after a clear under a stack of 7 rows or more, and in Tierra as the
+      rubble rises under a tall stack: does the next move lag (the piece shows late after its key), more than at
+      100? A board change that tall is a large frame the panel takes 180 ms over, and at 50 the next one or two
+      board passes come while it shows (DESIGN.md 8.5 rule 2). Note which pace lags.
 - [ ] Pace 50 on the Scribe, or on a Grimoire without #542: it plays exactly as 100 (the setting shows 50, the
       passes come about every 120 ms).
 - [ ] No full-screen flash during play.

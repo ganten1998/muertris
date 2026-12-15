@@ -496,8 +496,13 @@ fn requested_passes_come_on_the_loop_s_ticks() {
 /// A module whose pass spends `spin` turns of a loop (its fuel, so its time on a slow device) and moves a square,
 /// asking for the next pass in 100 ms before the loop (`early`) or after it.
 fn busy(early: bool, spin: u32) -> Vec<u8> {
-    let ask = "(call $redraw (i32.const 100))";
-    let (before, after) = if early { (ask, "") } else { ("", ask) };
+    busy_asking(100, early, spin)
+}
+
+/// `busy`, asking for the next pass in `frame` ms.
+fn busy_asking(frame: u32, early: bool, spin: u32) -> Vec<u8> {
+    let ask = format!("(call $redraw (i32.const {frame}))");
+    let (before, after) = if early { (ask.as_str(), "") } else { ("", ask.as_str()) };
     module(&format!(
         r#"(module
           (import "grimoire" "fill_rect" (func $fill (param i32 i32 i32 i32 i32)))
@@ -548,6 +553,32 @@ fn a_pass_takes_the_device_s_time_and_a_late_request_loses_the_chain() {
     let (gaps, late) = run(false);
     assert!(gaps.iter().all(|&g| g >= 150), "{gaps:?}");
     assert!(late.contains(&Mode::Ui) && !late.contains(&Mode::Fast), "{late:?}");
+}
+
+/// The cadence (DESIGN.md 8.5 rule 1): with `s` the time from the tick to the request and `d` the whole iteration,
+/// the next pass comes at the first of the loop's wakes `d + 30`, `d + 60`, ... at or after `s + frame`. Asked at
+/// the start of the pass on a host whose floor is 50, a frame of 50 comes at the second wake on a fast host, 60 ms
+/// on; with 5 ms of host work and a 15 ms pass the first wake (50) falls 5 ms short of the request (55), so it comes
+/// at the second, 80 ms on; with 8 ms and 25 ms the first wake (63) is past the request (58) and brings it, 63 ms
+/// on. A frame of 100 on a fast host comes at the fourth wake, 120 ms on.
+#[test]
+fn a_pass_comes_at_the_first_wake_at_or_after_its_request() {
+    const SPIN: u32 = 100_000;
+    for (frame, host_ms, pass_ms, every) in [(50, 0, 0, 60u64), (50, 5, 15, 80), (50, 8, 25, 63), (100, 0, 0, 120)] {
+        let bytes = busy_asking(frame, true, SPIN);
+        // (a device that runs the pass in `pass_ms`, after `host_ms` of its own; 0 and 0 take no time)
+        let fuel_per_ms = pass_fuel(&bytes).checked_div(pass_ms).unwrap_or(0);
+        let opts = Options { redraw_min: 50, host_ms, fuel_per_ms, ..Options::new(SIZE) };
+        let mut sim = Sim::load_with(&bytes, opts).unwrap();
+        sim.launch();
+        sim.run(2_000);
+        let at: Vec<u64> = sim.calls().filter(|c| c.export == "app_draw").map(|c| c.at).collect();
+        let gaps: Vec<u64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(
+            gaps.len() >= 15 && gaps.iter().all(|&g| g == every),
+            "a frame of {frame}, {host_ms} ms of host work, a {pass_ms} ms pass: {gaps:?}"
+        );
+    }
 }
 
 /// Grimoire takes a request made in a pass that input owed as due in the same tick (its `now` is the tick's start,

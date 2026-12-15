@@ -1908,14 +1908,15 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    before it asks) and `d` the whole iteration, the next pass comes at the first of the wakes `d + 30`, `d + 60`,
    ... at or after `s + frame`: from `s + frame` to under `s + frame + 30` ms after the last. On a fast host that is
    **120 ms at a frame of 100 and 60 ms at a frame of 50** (the fourth and the second wake); on host-sim's slow
-   devices (9) at a frame of 50, 80 ms with 5 ms of host work and 16 ms passes (the second wake falls 5 ms short of
-   the request) and 63 ms with 8 ms and 25 ms. A key read moves the wakes, so a pass can also come as soon as a
-   frame after the last. Passes stay chained while that gap stays under 150 ms: at a frame of 100 while the work
-   before the request stays under about 20 ms, at a frame of 50 under about 70 ms, and at either while a whole pass
-   stays under about 120 ms (past that the wake after the iteration is late by itself). (Asked at the end of the
-   pass, the whole pass came out of the 50 ms of slack at 100: a pass of about 25 ms or more lost the chain, every
-   refresh went `Ui` and every thirtieth a whole-screen `Full`.) The play status line shows `gap=` (ms between the
-   last two passes; above 150 means the chain is lost), `host-sim` models a device's speed and a host's floor (9),
+   devices (9) at a frame of 50, 80 ms with 5 ms of host work and 16 ms passes (the first wake falls 5 ms short of
+   the request, so it comes at the second) and 63 ms with 8 ms and 25 ms (the first wake). A key read moves the
+   wakes, so a pass can also come as soon as a frame after the last. Passes stay chained while that gap stays under
+   150 ms: at a frame of 100 while the work before the request stays under about 20 ms, at a frame of 50 under about
+   70 ms, and at either while a whole pass stays under about 120 ms (past that the wake after the iteration is late
+   by itself). (Asked at the end of the pass, the whole pass came out of the 50 ms of slack at 100: a pass of about
+   25 ms or more lost the chain, every refresh went `Ui` and every thirtieth a whole-screen `Full`.) The play status
+   line shows `gap=` (ms between the last two passes; above 150 means the chain is lost), `host-sim` models a
+   device's speed and a host's floor (9; `a_pass_comes_at_the_first_wake_at_or_after_its_request` checks this rule),
    and `make sim` plays `device.txt` and `pause.txt` on two slow devices, and `pace.txt` (Screen pace 50) on a host
    whose floor is 50, one whose floor is 100 and an older one, and with a floor of 50 on the two slow devices. A
    pass the host brings sooner than a frame after the last that drew (12.10) changes nothing, and after a whole pass
@@ -1936,12 +1937,19 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    So every pass changes something (it stays chained and nothing is cleaned in play), one pass's changed box lies
    inside one zone (no union of far-apart changes), and no part of the screen is changed again before its last fast
    refresh has had `pace` to finish (nothing queues in the driver while the panel's fast refresh of a zone takes no
-   longer than the pace: at 50 that is the host's to vouch for by answering a floor of 50; host-sim's panel is the
-   Scribe's, 188 ms, and queues there, 9). The board shows at most every `pace`; the other zones fill the passes
-   between (at a pace of a frame or less, the board, when it changes in every pass, takes every pass, and the others
-   wait until it holds still). A key's `Plan::Piece` (rule 0) is the same at both frames: the piece at once, the
-   board not counted sent, so its ghost goes on the next asked-for pass that is at least a frame after the piece's.
-   The first pass of the play screen (entering, resuming, after a size change) draws every zone from its target.
+   longer than the pace; host-sim's panel is the Scribe's, 188 ms, and queues there, 9). At 50, a host's floor of 50
+   vouches for that only for its small fast refreshes: on the Supernote port (Grimoire #542) one under an eighth of
+   the panel goes at the pen's speed, but a Board change of an eighth or more is a large frame that keeps the panel
+   busy 180 ms, and asked-for passes do not wait for it (2.5). On the Manta (cells about 100 px, 8.4) that is a
+   change about the board's width and six rows or more high: a clear under a tall stack, or a rubble row rising
+   under one (Tierra, Cripta's top-up). The next one or two Board sends at 50 overlap such a frame, against one at
+   100. DEVICE-TEST.md asks whether the next move lags there; if it does, the pacer could hold the Board about
+   200 ms after a send whose changed box is that large (or the host could pace asked-for passes, 12.3). The board
+   shows at most every `pace`; the other zones fill the passes between (at a pace of a frame or less, the board, when
+   it changes in every pass, takes every pass, and the others wait until it holds still). A key's `Plan::Piece`
+   (rule 0) is the same at both frames: the piece at once, the board not counted sent, so its ghost goes on the next
+   asked-for pass that is at least a frame after the piece's. The first pass of the play screen (entering, resuming,
+   after a size change) draws every zone from its target.
 3. **Cleaning happens at rests.** Pause, the end of a run and leaving the play screen stop the pulse and the
    requests; the host then cleans everything the fast refreshes touched (one flash of that part). With "Screen
    clean" every N lines, the app takes a **cleaning rest** after the clear that passes a multiple of N: the game
@@ -2027,9 +2035,9 @@ over 512 KiB or one that imports anything outside 2.2's list (`game_app::abi::IM
 
 `docs/DEVICE-TEST.md` (L4) is the owner's checklist: install by the import folder; keys and a pad with Shortcuts on
 and off; Esc and the swipe suspend and resume; pace 150 / 200 / 250 on the Scribe and the Manta (moves arriving in
-bursts mean the pace is too low), and 50 on the Manta with a Grimoire whose floor is 50 (on the Scribe 50 plays as
-100); no flash in play; the clean at pause; ghosting after 40 lines with cleaning off; every skin legible;
-landscape.
+bursts mean the pace is too low), and 50 on the Manta with a Grimoire whose floor is 50, the move after a clear under
+a tall stack and as Tierra's rubble rises too (on the Scribe 50 plays as 100); no flash in play; the clean at pause;
+ghosting after 40 lines with cleaning off; every skin legible; landscape.
 
 ---
 
