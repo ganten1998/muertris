@@ -402,11 +402,12 @@ fn finish(app: &mut App, host: &mut dyn Host) {
     crate::persist::write(host, &mut app.save);
     app.result = Some(crate::screens::results::Finished { outcome, stats, rank: saved.rank, replay });
     // (a new result opens on Again, never on the place the last results were left at: the lines above the buttons
-    // differ from run to run. A return from Records or a replay keeps its place)
-    app.pos[Screen::Results as usize] = crate::ui::Pos::PRIMARY;
+    // differ from run to run; where the results page, on the result's page, Enter there acting on Again. A return
+    // from Records or a replay keeps its place)
+    app.pos[Screen::Results as usize] = crate::ui::Pos::WORDS_FIRST;
 }
 
-/// The words for the end of a run that the curtain shows, for a replay watched or a live run.
+/// The words for the end of a run that the end banner shows, for a replay watched or a live run.
 fn end_word(run: &Run) -> Option<EndWord> {
     run.ended.map(|(_, w)| w)
 }
@@ -663,6 +664,7 @@ fn read_metrics(host: &mut dyn Host) -> Metrics {
         gap: get(host, metric::GAP, s.gap),
         header_h: get(host, metric::HEADER_H, s.header_h),
         caption_line: get(host, metric::LINE_SMALL, s.caption_line),
+        title_line: get(host, metric::LINE_TITLE, s.title_line),
         button: get(host, metric::ICON_BUTTON, s.button),
     }
 }

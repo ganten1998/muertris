@@ -61,13 +61,16 @@ pub struct Metrics {
     pub header_h: i32,
     /// A caption's line (the kit's SMALL line): the height of a label above a number.
     pub caption_line: i32,
+    /// A title's line (the kit's TITLE line): the end banner's word.
+    pub title_line: i32,
     /// The header's pause mark, the size of the header's round buttons.
     pub button: i32,
 }
 
 impl Metrics {
     /// KIT.md's Gothic values (tests and a host that answers -1).
-    pub const STANDARD: Metrics = Metrics { margin: 50, gap: 24, header_h: 150, caption_line: 40, button: 96 };
+    pub const STANDARD: Metrics =
+        Metrics { margin: 50, gap: 24, header_h: 150, caption_line: 40, title_line: 76, button: 96 };
 }
 
 /// Room around the well for the thick-and-thin frame: 2 px of paper, the thin rule (1 px), 4 px, the thick rule
@@ -116,6 +119,8 @@ pub struct Layout {
     pub dpx: i32,
     /// The height of a label line over a number.
     pub caption_line: i32,
+    /// The kit's title line (the end banner's word).
+    pub title_line: i32,
     /// One statistic: its label and its number.
     pub stat_h: i32,
 }
@@ -224,6 +229,7 @@ pub fn layout(body: (i32, i32), rows: u8, scale_pct: u8, hold: HoldLook, m: &Met
         hold_cell,
         dpx,
         caption_line: cap,
+        title_line: m.title_line,
         stat_h,
     }
 }

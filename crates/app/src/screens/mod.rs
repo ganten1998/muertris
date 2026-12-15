@@ -279,7 +279,7 @@ pub fn menu(app: &mut App, host: &mut dyn Host, k: MenuKey) -> i32 {
     }
     let items = items(app, host);
     let s = app.screen as usize;
-    let ev = ui::key(&items, &mut app.pos[s], k);
+    let ev = ui::key(&items, &mut app.pos[s], &app.pages, k);
     on(app, host, ev, &items)
 }
 

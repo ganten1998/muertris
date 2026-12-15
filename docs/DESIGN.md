@@ -1835,7 +1835,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 | Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start | menu keys; Enter on Start | Play (countdown) |
 | Play | 8.4 | bindings; tap the pause mark | Pause, Results |
 | Pause | a card over the board, centred, in the ornate frame (no wallpaper: the board is behind): Resume, Restart, Quit to menu, the controls in one line | menu keys, Pause again resumes | Play, Mode intro |
-| Results | the end in words, the big number (time, score, grade), statistics, "New best" and its rank, rows: Again (also R and Enter), Watch replay, Records, Menu | menu keys | Play, Replay, Records, Mode select |
+| Results | the end in words, the big number (time, score, grade), "New best" or its place, "Custom rules" when the run's were, statistics, rows: Again (also R and Enter), Watch replay, Records, Menu; one centred block, on the result's page first where it pages (8.8) | menu keys | Play, Replay, Records, Mode select |
 | Records | mode chips, variant chips, Standard / Custom, five records with date; a row opens its replay | menu keys | Replay |
 | Replay | the play screen driven by `ReplayPlayer`, "Replay" in the header, pause and quit | Pause, Backspace | Records or Results |
 | Settings | rows: Handling, Rules, Looks, Screen, Controls, General, About | menu keys | each page |
@@ -1897,7 +1897,7 @@ long list stays paged, its block as tall as its tallest page so the frame stands
 - **Grid**: None, **Dots** (a 2 x 2 dot at each empty cell's centre), **Lines** (1 px rules between columns
   and rows).
 - **Clearing rows** (with a line clear delay above 0) are drawn as a papel picado pattern for the delay.
-- **Numbers** that change during play (time, lines, level, score, pps, keys per piece, attack, the countdown)
+- **Numbers** that change during play (time, lines, level, score, pps, keys per piece, attack)
   use the app's own 1-bit pixel digits (5 x 7 design pixels plus `:` `.` `/` `-` `x`, merged into runs of
   rectangles), so their pixels are pure black or white under a fast refresh. Labels that never change in play
   use kit text.
@@ -1907,19 +1907,37 @@ long list stays paged, its block as tall as its tallest page so the frame stands
   they change during play under fast refreshes; at the digits' size, smaller for a line too wide for the
   column and broken between words below 3 screen pixels a design pixel; cleared 1.5 s after they appear.
 - **Light on dark** swaps ink and paper everywhere on the play screen (the app fills the body black first).
-- **Game over**: a curtain across the board's top (paper between two double rules, the marigold) and "Fin" (or
-  the goal's word); never the board filling row by row.
+- **The well has no background** (the owner's ruling, 0.3.0): nothing is drawn behind or over the grid but the
+  Grid setting's lines or dots, the cells (the stack, rubble, the piece), the ghost, the clearing rows and, once
+  the run has ended, the end banner (`board::well`). The countdown draws nothing there: until this ruling the
+  marigold stood in the middle of the well for its second, drawn at full depth and taken away by a fast refresh,
+  which left its trace on the panel until the next rest. Now the second before the first piece is the bare, empty
+  well, with the Next pieces already shown and the clock at 0:00 (TIME counts from the first piece; there is no
+  other countdown cue). `the_well_is_its_grid_and_cells_alone` (native, through the countdown, play, a pause and
+  its resume, with each grid) and `tools/host-sim/tests/well.rs` (on `app.wasm`, a poll at a time, with a model of
+  the panel the refreshes leave) read the well back cell by cell at every pass: each cell is the grid's, a block
+  or the ghost, every cell is empty while the run counts down, and the first pass with the piece changes its cells
+  and the ghost's alone, so nothing in the middle of the well ever needs sending.
+- **Game over**: the end banner (`board::curtain`, `Curtain`), centred on the well both ways and inside it, so
+  never over the header or the side columns: a band of paper as wide as the well and an even number of rows high
+  (centred, its edges fall between rows: no sliver of a block shows along them), a double rule along its top and
+  its foot, each with the marigold on a square of paper over its middle as the menus' frame wears it, and between
+  them the word ("¡Meta!", "¡Tiempo!", "Fin"), centred in the kit's TITLE role and fitted to a narrow well
+  (`curtain_word`). It shows for 2.5 s (`ENDED_MS`) before the results; never the board filling row by row.
+  `the_end_banner_is_centred_on_the_well` checks it at every body size of this section, 22 and 24 rows, both board
+  sizes and every hold place; `tools/host-sim/tests/well.rs` measures the word's ink on the screen at each size
+  (within 4 px across of the well's middle).
 - The marigold mark (`ornaments::MARIGOLD`, a cempasúchil seen from above: petals opening out from a ring around
   its heart) is pixel art drawn with rectangles, on a 12 x 12 design grid (under 32 rectangles), pure black and
-  white. It marks the header, the countdown and the curtain, crowns the menus' frame and is the icon.
+  white. It marks the header and the end banner, crowns the menus' frame and is the icon.
 - **No wallpaper in play** (0.3.0). The play screen keeps the plain paper around the board: its margins are 50 px
   and every column beside the board is a pacer zone (hold, statistics, Next, the notice), each sent on its own
   small fast refresh, where a gray shows as black or white; a pattern there would flicker into the zones and cost
   every zone's pass its rectangles. The Día de Muertos touch in play is the marigold mark and the double rules.
 - **The header's name** (the mode's, "REPLAY CARRERA" in a replay) is in the same pixel capitals, five sixths
   of the marigold's height and centred on it, smaller when it would reach the pause mark. Not the kit's TITLE
-  role: that is a blackletter in Grimoire's gothic theme, which reads badly in capitals at a glance. The
-  curtain's end words and the menus' titles keep the kit's roles.
+  role: that is a blackletter in Grimoire's gothic theme, which reads badly in capitals at a glance. The end
+  banner's words and the menus' titles keep the kit's roles.
 - **Menus**: a focused row with a switch is ringed, never drawn in the selected style (which fills the row
   black over its switch).
 
@@ -1970,7 +1988,7 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    pass the host brings sooner than a frame after the last that drew (12.10) changes nothing, and after a whole pass
    the app asks for what is left of the settle.
 2. **Zones, one per pass, paced.** The play screen is cut into zones: **Board** (the field, the piece, the
-   ghost, clear rows, the countdown), **Notice**, **Next**, **Hold**, **Stats**, and the **pulse** marks. The
+   ghost, clear rows, the end banner), **Notice**, **Next**, **Hold**, **Stats**, and the **pulse** marks. The
    renderer keeps, for each zone, the content last drawn (`shown`) and when it last changed (`sent_at`). In each
    pass it builds the target content from `session.view()` and draws:
    - at most **one** zone from its target, of those that differ from `shown` and whose `sent_at` is at least
@@ -1999,7 +2017,11 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    asked-for pass that is at least a frame after the piece's. The first pass of the play screen (entering, resuming,
    after a size change) draws every zone from its target.
 3. **Cleaning happens at rests.** Pause, the end of a run and leaving the play screen stop the pulse and the
-   requests; the host then cleans everything the fast refreshes touched (one flash of that part). With "Screen
+   requests; the host then cleans everything the fast refreshes touched (one flash of that part). **The end**: the
+   pass that finds the run over draws every zone, the end banner with them, and is refreshed `Fast`, chained to
+   play's; the run then asks only for the results' pass, 2.5 s on, so the host's `Clean` of what the fast refreshes
+   wore (the banner within it) follows about 150 ms after, at that rest, and the banner stands clean until the
+   results (`tools/host-sim/tests/well.rs` sees Fast, then Clean, after each of four ends at every body size). With "Screen
    clean" every N lines, the app takes a **cleaning rest** after the clear that passes a multiple of N: the game
    clock pauses for 500 ms (not counted), the held actions are released, no zone changes and no pulse, so the
    host's clean runs; then play resumes. The rest starts with the first event after that clear, a key or a pass,
@@ -2040,6 +2062,19 @@ each screen to 2 px at every body size of 8.4). A menu's block holds its header 
 in the DISPLAY role fitted, Back at the right, the divider under them), then its items. A long list stays paged:
 the block is as tall as its tallest page, the pager at its foot, so the frame stands still as the pages turn. The
 content's width is the column below less the frame's padding.
+
+**Every page by keys** (0.3.0's finish). Up and Down move among the items that can be focused and stop, on the
+way, at a page of words alone, or at one before the first such item or after the last, shown as the pager shows
+it (`ui::key`, `page_of_words`): help's pages, and on a small window the results, whose result (the end in words,
+the big number, the new best or place) can fill a page above Again's. A new result opens with
+`Pos::WORDS_FIRST`: where the results page, on the result's page, Enter there acting on Again (as R does), Down
+going on to Again's page and Up from Again coming back (`the_results_are_centred_in_every_state_and_read_by_keys`,
+at every body size of 8.4, in each state: a new best, a place, none, custom rules in Spanish, and no result). A
+results page with no result (Menu alone, which no run leaves: every way to the results comes after a run ended)
+is titled with the mode's name. The results' statistics are one note of parts joined by `ui::SEP` (a middle dot
+with two spaces each side): it is laid out in lines of whole statistics that fit the column by the kit's measure
+(`ui::packed`), so no statistic is broken between two lines ("pieces" at the end of one, "57" at the start of the
+next) and no line starts or ends with the dot (`a_note_of_parts_never_breaks_a_part`).
 
 **The frame** (`ornaments::frame`), pure black and white, drawn with rectangles in a design pixel `u` of a
 four-hundredth of the body's short side (2 to 6 px): an outer rule `2u` and an inner rule `u`, `2u` apart; along
@@ -2224,7 +2259,13 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
    and 100 (9). `ui.txt` (0.3.0, written by `make scripts` with the play scripts) types on the number pad (a
    value refused, one set), shows the Title in every wallpaper, plays in Symbols at four hold sizes and places,
    and checks the focus on the pause card and an intro; it runs at each body size of 8.4 with the menus, looks,
-   race and gallery scripts.
+   race and gallery scripts. `finish.txt` (written the same way) plays the finish: a race's countdown and first
+   frame, its goal (the ended board and its banner, then results with a new best), a slower race (a place on the
+   board), a top out (no place), and a race with a rule changed in Spanish (the custom rules' note and the longest
+   statistics), then reads the results' pages with keys; `well.txt` plays a race's countdown, first pieces, a pause
+   and its resume with the grid's lines, its dots and none. Both run at each body size, and
+   `tools/host-sim/tests/well.rs` steps them on `app.wasm`: the bare well at 1920 x 2560 and 1404 x 1872, the end
+   banner at every size.
 5. `pack` builds `dist/muertris/` and its manifest matches the files.
 
 ---

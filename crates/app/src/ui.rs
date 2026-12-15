@@ -128,6 +128,10 @@ pub struct Pos {
 impl Pos {
     /// The focus on the screen's primary button (else its last item that can be focused), once it is drawn.
     pub const PRIMARY: Pos = Pos { focus: usize::MAX, sub: 0, browsing: false };
+    /// The focus on the primary as `PRIMARY`, but the first page shown when the primary is on a later one and
+    /// nothing before it can be focused: the words above it come first (a run's result on a small screen), and
+    /// Enter still acts on the primary (`key`).
+    pub const WORDS_FIRST: Pos = Pos { focus: usize::MAX, sub: 0, browsing: true };
 }
 
 /// What a key or a tap asks of the screen.
@@ -179,9 +183,50 @@ pub fn settle(items: &[Item], pos: &mut Pos) {
     }
 }
 
-/// A menu key on a list of items.
-pub fn key(items: &[Item], pos: &mut Pos, k: MenuKey) -> Ev {
+/// Up or Down (`d` -1 or 1) where a paged list's words alone would be passed over: the page next to `page` that
+/// way, shown as the pager shows it (`Pos::browsing`), when the item that can be focused next that way (`to`) is not
+/// on it or on the page before it, so every page can be read with keys alone (a run's result above Again on a small
+/// screen, help's pages of words). None when the focus should move to `to` as it would on one page.
+fn page_of_words(pages: &Pages, page: usize, to: Option<usize>, d: isize, pos: &mut Pos) -> Option<Ev> {
+    let next = page as isize + d;
+    if next < 0 || next as usize >= pages.count() {
+        return None;
+    }
+    let next = next as usize;
+    if to.is_some_and(|t| pages.page_of(t) == next || pages.page_of(t) == page) {
+        return None;
+    }
+    pos.focus = pages.starts[next];
+    pos.browsing = true;
+    Some(Ev::Moved)
+}
+
+/// A menu key on a list of items. `pages` is how the last pass laid them out (taken as one page when it is not
+/// this list's): Up and Down move among the items that can be focused, and stop on a page of words alone on the
+/// way, or before the first such item or after the last (`page_of_words`).
+pub fn key(items: &[Item], pos: &mut Pos, pages: &Pages, k: MenuKey) -> Ev {
+    let paged = pages.heights.len() == items.len() && pages.count() > 1;
     if pos.browsing {
+        let page = pages.page_of(pos.focus);
+        let d: isize = if k == MenuKey::Up { -1 } else { 1 };
+        // (on a page of words alone, Up and Down go on to the next page that way, or the item that can be focused
+        // next that way when it is on that page)
+        let words_alone = paged && !pages.range(page, items.len()).any(|i| items.get(i).is_some_and(Item::focusable));
+        if words_alone && matches!(k, MenuKey::Up | MenuKey::Down) {
+            let from = if d < 0 { pages.starts[page] as isize - 1 } else { pages.starts[page] as isize };
+            let to = next_focusable(items, from, d);
+            if let Some(ev) = page_of_words(pages, page, to, d, pos) {
+                return ev;
+            }
+            return match to {
+                Some(t) => {
+                    pos.focus = t;
+                    pos.browsing = false;
+                    Ev::Moved
+                }
+                None => Ev::None,
+            };
+        }
         // (from a page the pager turned to: the first item that can be focused from its top)
         pos.browsing = false;
         settle(items, pos);
@@ -201,9 +246,18 @@ pub fn key(items: &[Item], pos: &mut Pos, k: MenuKey) -> Ev {
         }
         _ => Ev::None,
     };
+    let step = |pos: &mut Pos, d: isize| {
+        let to = next_focusable(items, i as isize + d, d);
+        if paged {
+            if let Some(ev) = page_of_words(pages, pages.page_of(i), to, d, pos) {
+                return ev;
+            }
+        }
+        moved(pos, to)
+    };
     match k {
-        MenuKey::Up => moved(pos, next_focusable(items, i as isize - 1, -1)),
-        MenuKey::Down => moved(pos, next_focusable(items, i as isize + 1, 1)),
+        MenuKey::Up => step(pos, -1),
+        MenuKey::Down => step(pos, 1),
         MenuKey::Left | MenuKey::Right => {
             let d = if k == MenuKey::Left { -1 } else { 1 };
             match &item.kind {
@@ -421,6 +475,37 @@ fn chips_label_w(w: i32) -> i32 {
     w * 3 / 10
 }
 
+/// The joint between the parts of a note that lists them (the results' statistics). A note that holds it is laid
+/// out in lines of whole parts (`packed`): no part is broken between two lines, and no line starts or ends with
+/// the dot.
+pub const SEP: &str = "  \u{b7}  ";
+
+/// A note's words as the kit is given them: as they are, or for a note of parts (`SEP`), the parts packed into
+/// lines that fit `w` by the kit's own measure (less the tenth a wrapped paragraph is given in `height`), one
+/// paragraph a line. A part wider than that alone is a line of its own, which the kit wraps.
+fn packed(host: &mut dyn Host, label: &str, r: i32, w: i32) -> String {
+    if !label.contains(SEP) {
+        return label.to_string();
+    }
+    let room = w * 10 / 11;
+    let mut out = String::with_capacity(label.len());
+    let mut line = String::new();
+    for part in label.split(SEP) {
+        if !line.is_empty() {
+            let joined = format!("{line}{SEP}{part}");
+            if host.measure_width(&joined, r) <= room {
+                line = joined;
+                continue;
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        line = part.to_string();
+    }
+    out.push_str(&line);
+    out
+}
+
 /// An item's height at width `w`.
 pub fn height(host: &mut dyn Host, it: &Item, w: i32, s: &Sizes) -> i32 {
     match &it.kind {
@@ -454,7 +539,7 @@ pub fn height(host: &mut dyn Host, it: &Item, w: i32, s: &Sizes) -> i32 {
                 _ => s.line_body,
             };
             let mut lines = 0;
-            for para in it.label.split('\n') {
+            for para in packed(host, &it.label, *r, w).split('\n') {
                 let pw = host.measure_width(para, *r).max(1);
                 // (a word-wrapped paragraph takes a little more than its width over the line's)
                 lines += (pw * 11 / 10 + w - 1) / w.max(1);
@@ -642,7 +727,8 @@ fn draw_item(
             let f = flags::WRAP
                 | if *muted { flags::TONE_MUTED } else { 0 }
                 | if *center { flags::CENTER } else { flags::LEFT };
-            host.kit_text(x, y, w, h, &it.label, *r, f);
+            let words = packed(host, &it.label, *r, w);
+            host.kit_text(x, y, w, h, &words, *r, f);
         }
         Kind::Big => {
             host.kit_text(x, y, w, h, &it.label, role::DISPLAY, flags::CENTER);
@@ -811,12 +897,22 @@ pub fn draw_menu(
     deco: Deco,
 ) -> (Pages, Rect) {
     let s = Sizes::read(host);
+    let words_first = *pos == Pos::WORDS_FIRST;
+    if words_first {
+        *pos = Pos::PRIMARY;
+    }
     settle(items, pos);
     let cw = block_w(w, h, &s);
     let (_, room) = block_room(w, h, cw, &s);
     let head_h = s.button_h + s.gap + 10 + s.gap;
     let pages = paginate(host, items, cw, 0, room - head_h, &s);
     let paged = pages.count() > 1;
+    // (`Pos::WORDS_FIRST`: the first page, when the primary is on a later one with nothing before it that can be
+    // focused)
+    if words_first && pages.page_of(pos.focus) > 0 && next_focusable(items, 0, 1) == Some(pos.focus) {
+        pos.focus = 0;
+        pos.browsing = true;
+    }
     let page = pages.page_of(pos.focus);
     // (a paged list's block is as tall as its tallest page, so the frame stands still as the pages turn)
     let items_h = if paged {
@@ -881,23 +977,24 @@ mod tests {
     #[test]
     fn keys_move_over_what_cannot_be_focused() {
         let it = items();
+        let one = Pages::default();
         let mut p = Pos::default();
         settle(&it, &mut p);
         assert_eq!(p.focus, 1);
-        assert_eq!(key(&it, &mut p, MenuKey::Up), Ev::None);
-        assert_eq!(key(&it, &mut p, MenuKey::Down), Ev::Moved);
-        assert_eq!(key(&it, &mut p, MenuKey::Right), Ev::Step(2, 1));
-        assert_eq!(key(&it, &mut p, MenuKey::PageDown), Ev::Big(2, 1));
-        key(&it, &mut p, MenuKey::Down);
-        assert_eq!(key(&it, &mut p, MenuKey::Left), Ev::Step(3, -1));
-        key(&it, &mut p, MenuKey::Down);
-        assert_eq!(key(&it, &mut p, MenuKey::Right), Ev::Moved);
-        assert_eq!(key(&it, &mut p, MenuKey::Act), Ev::Part(4, 1));
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Up), Ev::None);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Down), Ev::Moved);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Right), Ev::Step(2, 1));
+        assert_eq!(key(&it, &mut p, &one, MenuKey::PageDown), Ev::Big(2, 1));
+        key(&it, &mut p, &one, MenuKey::Down);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Left), Ev::Step(3, -1));
+        key(&it, &mut p, &one, MenuKey::Down);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Right), Ev::Moved);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Act), Ev::Part(4, 1));
         // (the disabled button is passed over)
-        assert_eq!(key(&it, &mut p, MenuKey::Down), Ev::Moved);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Down), Ev::Moved);
         assert_eq!(p.focus, 6);
-        assert_eq!(key(&it, &mut p, MenuKey::Act), Ev::Act(6));
-        assert_eq!(key(&it, &mut p, MenuKey::Back), Ev::Back);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Act), Ev::Act(6));
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Back), Ev::Back);
     }
 
     #[test]
@@ -927,9 +1024,81 @@ mod tests {
         h.begin_call();
         let (again, _) = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
         assert_eq!(again.page_of(p.focus), 1, "the second page, words alone, is shown");
-        // (a key from there goes to the next item that can be focused)
-        assert_eq!(key(&it, &mut p, MenuKey::Down), Ev::Moved);
+        // (Down from there shows each page of words in turn, then puts the focus on the last row, on its page)
+        let last = pages.page_of(it.len() - 1);
+        assert!(last > 2, "{} pages", pages.count());
+        let mut seen = vec![1];
+        for _ in 0..pages.count() {
+            assert_eq!(key(&it, &mut p, &pages, MenuKey::Down), Ev::Moved);
+            if !p.browsing {
+                break;
+            }
+            seen.push(pages.page_of(p.focus));
+        }
+        assert_eq!((p.focus, p.browsing), (it.len() - 1, false));
+        assert_eq!(seen, (1..last).collect::<Vec<_>>(), "every page of words on the way");
+        assert_eq!(key(&it, &mut p, &pages, MenuKey::Down), Ev::None, "nothing after the last row");
+        // (and Up goes back through them all to the first row)
+        let mut back = Vec::new();
+        for _ in 0..pages.count() {
+            assert_eq!(key(&it, &mut p, &pages, MenuKey::Up), Ev::Moved);
+            if !p.browsing {
+                break;
+            }
+            back.push(pages.page_of(p.focus));
+        }
+        assert_eq!((p.focus, p.browsing), (0, false));
+        assert_eq!(back, (1..last).rev().collect::<Vec<_>>());
+        // (with pages that are not this list's, keys move as on one page)
+        let stale = Pages { starts: vec![0, 3], heights: vec![0; 4] };
+        let mut p = Pos::default();
+        settle(&it, &mut p);
+        assert_eq!(key(&it, &mut p, &stale, MenuKey::Down), Ev::Moved);
         assert_eq!(p.focus, it.len() - 1);
+    }
+
+    /// A screen opened on its primary button with words alone before it (a run's result on a small screen,
+    /// `Pos::WORDS_FIRST`) opens on its first page; Down goes to the button, Up from it back to the words, and
+    /// Enter there acts on it.
+    #[test]
+    fn a_primary_after_words_opens_on_the_words() {
+        let mut it: Vec<Item> = (0..12).map(|k| Item::note(format!("words {k}"))).collect();
+        it.push(Item::button("Again", true));
+        it.push(Item::button("Menu", false));
+        let mut h = RecHost::new(1200, 900);
+        let mut p = Pos::PRIMARY;
+        draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
+        assert_eq!((p.focus, p.browsing), (12, false), "PRIMARY opens on the button's page");
+        let mut p = Pos::WORDS_FIRST;
+        let (pages, _) = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
+        assert!(pages.page_of(12) > 0, "the button is on a later page");
+        assert_eq!((p.focus, p.browsing), (0, true), "the first page is shown");
+        assert!(h
+            .commands
+            .iter()
+            .any(|c| matches!(c, Cmd::Element { kind: "pager", label, .. } if label.starts_with("1/"))));
+        let mut q = p;
+        assert_eq!(key(&it, &mut q, &pages, MenuKey::Act), Ev::Act(12), "Enter acts on the primary");
+        let mut q = p;
+        assert_eq!(key(&it, &mut q, &pages, MenuKey::Up), Ev::None);
+        // (Down: through the pages of words to the button; Up: back)
+        let mut q = p;
+        for _ in 0..pages.count() {
+            key(&it, &mut q, &pages, MenuKey::Down);
+            if !q.browsing {
+                break;
+            }
+        }
+        assert_eq!((q.focus, q.browsing), (12, false));
+        assert_eq!(key(&it, &mut q, &pages, MenuKey::Up), Ev::Moved);
+        assert!(q.browsing && pages.page_of(q.focus) == pages.page_of(12) - 1);
+        // (a primary with something that can be focused before it opens on its own page, as with PRIMARY)
+        let mut it2 = it.clone();
+        it2.insert(0, Item::row("first"));
+        let mut p = Pos::WORDS_FIRST;
+        let (pages, _) = draw_menu(&mut h, "T", "Back", &it2, &mut p, 1200, 900, Deco::FRAME);
+        assert_eq!((p.focus, p.browsing), (13, false));
+        assert!(pages.page_of(13) > 0);
     }
 
     #[test]
@@ -957,11 +1126,12 @@ mod tests {
     #[test]
     fn a_field_opens_and_never_steps() {
         let it = vec![Item::field("DAS", "133 ms"), Item::row("A")];
+        let one = Pages::default();
         let mut p = Pos::default();
         settle(&it, &mut p);
-        assert_eq!(key(&it, &mut p, MenuKey::Act), Ev::Act(0));
-        assert_eq!(key(&it, &mut p, MenuKey::Left), Ev::None);
-        assert_eq!(key(&it, &mut p, MenuKey::Right), Ev::None);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Act), Ev::Act(0));
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Left), Ev::None);
+        assert_eq!(key(&it, &mut p, &one, MenuKey::Right), Ev::None);
         let pages = Pages { starts: vec![0], heights: vec![0; it.len()] };
         assert_eq!(tap(&it, &mut p, &pages, 0), Ev::Act(0));
         // (drawn as the kit's field with the value, and its label a hit region too)
@@ -1091,5 +1261,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A note of parts (the results' statistics) is drawn in lines of whole parts that fit its column, the dot
+    /// only between two parts on a line, and its height counts those lines; a note without the joint is drawn as
+    /// it is.
+    #[test]
+    fn a_note_of_parts_never_breaks_a_part() {
+        let parts: Vec<String> =
+            ["time 0:28.200", "lines 20", "pieces 57", "pieces/s 2.02", "attack 3 (6.3/min)", "longest combo 1"]
+                .iter()
+                .map(|p| p.to_string())
+                .collect();
+        let it = Item::small(parts.join(SEP)).centred();
+        for w in [120, 300, 520, 900, 4000] {
+            let mut h = RecHost::new(1200, 900);
+            let s = Sizes::read(&mut h);
+            let tall = height(&mut h, &it, w, &s);
+            draw_item(&mut h, 0, &it, false, 0, 0, 0, w, tall, &s);
+            let words = h
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    Cmd::KitText { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .expect("the note is drawn");
+            let lines: Vec<&str> = words.split('\n').collect();
+            let back: Vec<&str> = lines.iter().flat_map(|l| l.split(SEP)).collect();
+            assert_eq!(back, parts, "{w}: every part whole, in order, once");
+            for l in &lines {
+                assert!(!l.starts_with(SEP.trim()) && !l.ends_with(SEP.trim()), "{w}: {l:?}");
+                assert!(
+                    !l.contains(SEP) || h.measure_width(l, role::SMALL) <= w * 10 / 11,
+                    "{w}: {l:?} is wider than its column"
+                );
+            }
+            // (lines that fit are a line each; a part too wide alone is wrapped by the kit, and counted so)
+            let n = lines.len() as i32;
+            if lines.iter().all(|l| h.measure_width(l, role::SMALL) <= w * 10 / 11) {
+                assert_eq!(tall, n * s.line_small, "{w}: {lines:?}");
+            } else {
+                assert!(tall > n * s.line_small, "{w}: {lines:?}");
+            }
+            match w {
+                120 => assert_eq!(lines.len(), parts.len(), "{w}: {lines:?}"),
+                900 => assert!(lines.len() > 1 && lines.len() < parts.len(), "{w}: {lines:?}"),
+                4000 => assert_eq!(lines.len(), 1, "{w}: {lines:?}"),
+                _ => {}
+            }
+        }
+        let mut h = RecHost::new(1200, 900);
+        let s = Sizes::read(&mut h);
+        let plain = Item::small("a \u{b7} b");
+        draw_item(&mut h, 0, &plain, false, 0, 0, 0, 300, 40, &s);
+        assert!(h.commands.iter().any(|c| matches!(c, Cmd::KitText { text, .. } if text == "a \u{b7} b")));
     }
 }

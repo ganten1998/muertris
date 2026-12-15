@@ -12,7 +12,7 @@ use crate::render::digits::Num;
 use crate::screens::records::grade_words;
 use crate::screens::{play, records, Screen};
 use crate::text::{text, Str};
-use crate::ui::{Ev, Item};
+use crate::ui::{self, Ev, Item};
 use crate::App;
 
 /// A run that ended, as the results show it.
@@ -33,9 +33,10 @@ const RECORDS: usize = 2;
 const MENU: usize = 3;
 const BUTTONS: usize = 4;
 
+/// The mode's name: the result's, or with none (a results page no run left, Menu alone on it) the mode last chosen.
 pub fn title(app: &App) -> String {
-    let Some(f) = &app.result else { return text(app.lang, Str::Records).into() };
-    play::mode_name(app.lang, f.outcome.mode).to_string()
+    let m = app.result.as_ref().map_or(app.mode, |f| f.outcome.mode);
+    play::mode_name(app.lang, m).to_string()
 }
 
 /// The big number: what the mode's board ranks by.
@@ -69,7 +70,8 @@ fn stat_lines(app: &App, f: &Finished) -> String {
     v.push(format!("{} {}", text(l, Str::MaxCombo).to_lowercase(), s.max_combo));
     v.push(format!("{} {}", text(l, Str::MaxStreak).to_lowercase(), s.max_streak));
     v.push(format!("{} {}", text(l, Str::CleanBoards).to_lowercase(), s.clean_boards));
-    v.join("  \u{b7}  ")
+    // (joined by the parts' joint, so no statistic is broken between two lines: `ui::packed`)
+    v.join(ui::SEP)
 }
 
 pub fn items(app: &App) -> Vec<Item> {

@@ -1,6 +1,6 @@
 //! The Día de Muertos touch, as 1-bit art drawn with axis-aligned rectangles only (DESIGN.md 8.4, 8.8):
 //!
-//! - the marigold (cempasúchil) mark: the play header, the countdown, the end's curtain, the package's icon;
+//! - the marigold (cempasúchil) mark: the play header, the end's banner, the package's icon;
 //! - plain double rules;
 //! - the menus' ornate frame: a thick and a thin rule, a Talavera tile at each corner, papel picado scallops along
 //!   the top and the foot, a marigold at the middle of each. Pure ink and paper, so it shows the same under a fast

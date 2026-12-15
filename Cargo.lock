@@ -117,6 +117,8 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 name = "host-sim"
 version = "0.3.0"
 dependencies = [
+ "game-app",
+ "game-play",
  "png",
  "wasmi",
  "wasmi_collections",

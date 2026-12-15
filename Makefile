@@ -5,7 +5,7 @@
 #   make wasm    app.wasm in release, held under 512 KiB
 #   make sim     host-sim over every script in tools/host-sim/scripts/ (logs and pictures in build/sim/)
 #   make pack    dist/muertris/: app.wasm, icon.ico, package.yaml
-#   make scripts write the play scripts again (race, climb, dig, trial) after a change to the rules
+#   make scripts write the play scripts again (race, climb, dig, trial, finish, well...) after a change to the app
 #   make check   all of it, in DESIGN.md's order: fmt, clippy, test, wasm, sim, pack
 #
 # Installing is the owner's: copy dist/muertris/ into the device's grimoire/packages/import/ with Developer mode
@@ -23,7 +23,7 @@ WASM_MAX := 524288
 SCRIPTS := $(sort $(wildcard tools/host-sim/scripts/*.txt))
 # The body sizes of DESIGN.md 8.4 besides host-sim's own (1860 x 2480), and the scripts run at each.
 SIM_SIZES := 2480x1860 1920x2560 1404x1872 1200x900
-SIZE_SCRIPTS := menus looks race gallery ui
+SIZE_SCRIPTS := menus looks race gallery ui finish well
 # Slow devices (DESIGN.md 9, "Time in a pass"): the host's ms before the app draws, and the fuel the device runs a
 # ms (a play pass is about 0.8M fuel: 20 ms and 32 ms here). The hand-played scripts run again on each, so play
 # stays Fast when a pass takes time.
@@ -94,8 +94,8 @@ sim: wasm
 		$(CARGO) run -q -p host-sim --release -- run $(WASM) $$s --redraw-min 50 --host-ms $$host --fuel-per-ms $$fuel --out $$out/ > $$out.log 2>&1 \
 			|| { tail -20 $$out.log >&2; echo "sim: $$s on the slow device $$dev with a floor of 50 failed ($$out.log)" >&2; exit 1; }; \
 	done
-	@echo "sim: pace 50 against pace 100 on each host (tools/host-sim/tests/pace.rs)"
-	@$(CARGO) test -q -p host-sim --release --test pace -- --ignored
+	@echo "sim: pace 50 against pace 100 on each host (tools/host-sim/tests/pace.rs); the bare well and the end banner (tools/host-sim/tests/well.rs)"
+	@$(CARGO) test -q -p host-sim --release --test pace --test well -- --ignored
 	@echo "sim: $(words $(SCRIPTS)) scripts passed, $(words $(SIZE_SCRIPTS)) at each of $(words $(SIM_SIZES)) more body sizes, $(words $(SLOW_SCRIPTS)) on each of $(words $(SLOW_DEVICES)) slow devices, and the pace script on $(words $(REDRAW_MINS)) more hosts and $(words $(SLOW_DEVICES)) slow ones"
 
 pack: wasm

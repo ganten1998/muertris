@@ -6,7 +6,7 @@
 
 use game_core::{Piece, Spin, PREVIEW_MAX};
 use game_play::i18n::Lang;
-use game_play::session::{Status, View};
+use game_play::session::View;
 use game_play::settings::Looks;
 
 use crate::abi::{flags, role, Host};
@@ -133,7 +133,7 @@ impl Shots {
 
     /// The board `o` would show with its piece taken and its ghost left as this one shows it (`Plan::Piece`): a
     /// cell the ghost leaves stays a ghost, a cell it comes to stays empty, every other cell (the piece, the
-    /// stack, rubble) is `o`'s; the rest of the board (clearing rows, the countdown, the end) is `o`'s.
+    /// stack, rubble) is `o`'s; the rest of the board (clearing rows, the end) is `o`'s.
     pub fn piece_board(&self, o: &Shots) -> BoardShot {
         let mut b = o.board.clone();
         for (row, shown) in b.cells.iter_mut().zip(self.board.cells.iter()) {
@@ -169,7 +169,7 @@ impl Shots {
 }
 
 /// The targets of a pass, from the session's view. `max_stats` is how many statistics the column holds; `end` is
-/// the curtain's word once the run has ended.
+/// the banner's word once the run has ended.
 pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>) -> Shots {
     let rows = view.visible_rows.clamp(1, 24);
     let mut board = BoardShot { rows, ..BoardShot::default() };
@@ -195,7 +195,6 @@ pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>
         put(a.cells(), a.piece.index() as u8 + 1, false);
     }
     board.clearing = (view.clearing & ((1u64 << rows) - 1)) as u32;
-    board.countdown = view.countdown_left.is_some() && view.status == Status::Countdown;
     board.end = end;
 
     let notice = match view.notice {
@@ -334,8 +333,9 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
                     EndWord::TimeUp => Str::EndTime,
                     EndWord::Over => Str::EndOver,
                 };
+                // (centred on the well both ways, shrunk to fit a narrow well)
                 let r = board::curtain_word(l);
-                host.kit_text(r.x, r.y, r.w, r.h, text(s.lang, w), role::TITLE, s.tone(flags::CENTER));
+                host.kit_text(r.x, r.y, r.w, r.h, text(s.lang, w), role::TITLE, s.tone(flags::CENTER | flags::FIT));
             }
         }
         Zone::Notice => {

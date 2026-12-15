@@ -1,6 +1,7 @@
 //! The board and its pieces (DESIGN.md 8.4): the thick-and-thin frame, the cells in a skin, the ghost, the grid,
-//! clearing rows, the countdown's marigold and the end's curtain. Only axis-aligned `fill_rect` and `outline_rect` in
-//! ink or paper, so every pixel is pure black or white under a fast refresh.
+//! clearing rows and the end's banner. The well has no background: nothing else is ever drawn in it (no mark while
+//! the run counts down). Only axis-aligned `fill_rect` and `outline_rect` in ink or paper, so every pixel is pure
+//! black or white under a fast refresh.
 //!
 //! A skin is at most six rectangles a block, a ghost style at most eight a cell, so a full board of the busiest
 //! skin stays far under the host's 4,096 commands (`tests::the_worst_board_is_within_budget`).
@@ -262,7 +263,7 @@ pub fn frame(host: &mut dyn Host, well: Rect, p: Paint) {
     const { assert!(FRAME >= 14) };
 }
 
-/// The end of a run, as the curtain's word says it.
+/// The end of a run, as the end banner's word says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EndWord {
     /// The goal reached.
@@ -280,15 +281,13 @@ pub struct BoardShot {
     pub cells: [[u8; 10]; 24],
     /// The visible rows waiting to collapse.
     pub clearing: u32,
-    /// The run's countdown is on.
-    pub countdown: bool,
-    /// The run has ended: the curtain and its word.
+    /// The run has ended: the banner and its word.
     pub end: Option<EndWord>,
 }
 
 impl Default for BoardShot {
     fn default() -> BoardShot {
-        BoardShot { rows: 22, cells: [[0; 10]; 24], clearing: 0, countdown: false, end: None }
+        BoardShot { rows: 22, cells: [[0; 10]; 24], clearing: 0, end: None }
     }
 }
 
@@ -300,8 +299,9 @@ pub struct BoardLooks {
     pub grid: Grid,
 }
 
-/// The well: grid, blocks, ghost, clearing rows, the countdown mark and the curtain. The well is paper already
-/// (the pass fills the body first).
+/// The well: the grid's lines or dots, blocks, the ghost, clearing rows and, once the run has ended, the banner;
+/// nothing else, ever (the owner's ruling: the well has no background). The well is paper already (the pass fills
+/// the body first).
 pub fn well(host: &mut dyn Host, l: &Layout, shot: &BoardShot, looks: &BoardLooks, p: Paint) {
     let c = l.cell;
     let rows = shot.rows.min(24) as i32;
@@ -344,50 +344,65 @@ pub fn well(host: &mut dyn Host, l: &Layout, shot: &BoardShot, looks: &BoardLook
             }
         }
     }
-    if shot.countdown {
-        // (the marigold in the middle of the well while the run counts down)
-        let px = (c / 3).max(2);
-        let side = 12 * px;
-        let (x, y) = (l.well.x + (l.well.w - side) / 2, l.well.y + (l.well.h - side) / 2);
-        host.fill_rect(x - px, y - px, side + 2 * px, side + 2 * px, p.paper);
-        ornaments::marigold(host, x, y, px, p.ink);
-    }
     if shot.end.is_some() {
         curtain(host, l, p);
     }
 }
 
-/// The end's curtain across the top of the well: paper between two double rules, the marigold, and under it the
-/// word (drawn by the play screen, in kit text, in `curtain_word`).
+/// The end's banner, centred on the well both ways and inside it (never over the header or the side columns): a
+/// band of paper as wide as the well and whole rows high, a double rule along its top and its foot, each with the
+/// marigold on a square of paper over its middle (as the menus' frame wears it), and between them the word,
+/// centred, drawn by the play screen in kit text in `curtain_word`.
 pub fn curtain(host: &mut dyn Host, l: &Layout, p: Paint) {
-    let band = curtain_band(l);
-    let t = curtain_rule(l);
+    let g = Curtain::of(l);
+    let band = g.band;
     host.fill_rect(band.x, band.y, band.w, band.h, p.paper);
-    ornaments::rule(host, band.x, band.y + t, band.w, t, p.ink);
-    ornaments::rule(host, band.x, band.bottom() - 4 * t, band.w, t, p.ink);
-    let px = curtain_px(l);
-    ornaments::marigold(host, band.x + (band.w - 12 * px) / 2, band.y + 6 * t, px, p.ink);
+    let mx = band.x + (band.w - g.medal) / 2;
+    for y in [band.y, band.bottom() - g.medal] {
+        // (the rule through the medallion's middle, the medallion's paper over it, the marigold on that)
+        ornaments::rule(host, band.x, y + (g.medal - 3 * g.rule) / 2, band.w, g.rule, p.ink);
+        host.fill_rect(mx, y, g.medal, g.medal, p.paper);
+        ornaments::marigold(host, mx + g.px, y + g.px, g.px, p.ink);
+    }
 }
 
-/// The curtain's rule thickness and its marigold's design pixel.
-fn curtain_rule(l: &Layout) -> i32 {
-    (l.cell / 16).max(2)
-}
-fn curtain_px(l: &Layout) -> i32 {
-    (l.cell / 8).max(2)
+/// The banner's geometry for a layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Curtain {
+    /// The band of paper: the well's width, centred on the well's height, an even number of rows high.
+    pub band: Rect,
+    /// A double rule's line (the rule is three of these: line, paper, line).
+    pub rule: i32,
+    /// The marigold's design pixel, and its medallion's side (the marigold's 12 and one of paper round it).
+    pub px: i32,
+    pub medal: i32,
+    /// Where the word goes: centred in the band between the medallions.
+    pub word: Rect,
 }
 
-/// The band of the curtain, and where its word goes: the top third of the well.
-pub fn curtain_band(l: &Layout) -> Rect {
-    Rect::new(l.well.x, l.well.y, l.well.w, (l.well.h / 3).max(1))
+impl Curtain {
+    pub fn of(l: &Layout) -> Curtain {
+        let c = l.cell;
+        let rule = (c / 16).max(2);
+        let px = (c / 12).max(2);
+        let medal = 14 * px;
+        let gap = (c / 4).max(2 * rule);
+        // (the word's row: the kit's title line, or the two small lines FIT falls back to on a narrow well)
+        let word_h = l.title_line.max(2 * l.caption_line);
+        // (whole rows, an even number of them: the well's middle falls between two rows, its rows being 22 or 24,
+        // so the band's edges fall between rows too and no sliver of a block shows along them)
+        let pair = 2 * c;
+        let h = ((2 * medal + 2 * gap + word_h + pair - 1) / pair * pair).min(l.well.h);
+        let band = Rect::new(l.well.x, l.well.y + (l.well.h - h) / 2, l.well.w, h);
+        let inset = (c / 4).max(px);
+        let word = Rect::new(band.x + inset, band.y + (h - word_h) / 2, (band.w - 2 * inset).max(1), word_h);
+        Curtain { band, rule, px, medal, word }
+    }
 }
 
-/// Where the curtain's word goes: under the marigold, inside the band.
+/// Where the banner's word goes: centred in the band, so on the well.
 pub fn curtain_word(l: &Layout) -> Rect {
-    let band = curtain_band(l);
-    let top = 6 * curtain_rule(l) + 12 * curtain_px(l);
-    let bottom = 5 * curtain_rule(l);
-    Rect::new(band.x, band.y + top, band.w, (band.h - top - bottom).max(0))
+    Curtain::of(l).word
 }
 
 /// A piece in a box `4 * cell` wide and `2 * cell` high at (x, y), centred, at its spawn rotation.
@@ -580,5 +595,91 @@ mod tests {
         well(&mut h, &l, &shot, &looks, Paint::new(false));
         assert!(h.commands.len() <= 220 * 6, "{}", h.commands.len());
         assert!(h.fuel < 1_500_000, "{}", h.fuel);
+    }
+
+    /// The well has no background: an empty board draws the grid's lines or dots and nothing else, the same before
+    /// and after a run's countdown (no mark while it counts down), in every grid and both inks.
+    #[test]
+    fn an_empty_well_is_its_grid_alone() {
+        let l = layout((1920, 2560), 22, 100, HoldLook::STANDARD, &Metrics::STANDARD);
+        for grid in [Grid::Lines, Grid::Dots, Grid::None] {
+            for invert in [false, true] {
+                let p = Paint::new(invert);
+                let looks = BoardLooks { skin: Skin::Solid, ghost: GhostStyle::Outline, grid };
+                let mut h = RecHost::new(1920, 2560);
+                well(&mut h, &l, &BoardShot::default(), &looks, p);
+                let want = match grid {
+                    Grid::Lines => 9 + 21,
+                    Grid::Dots => 220,
+                    Grid::None => 0,
+                };
+                assert_eq!(h.commands.len(), want, "{grid:?}");
+                for c in &h.commands {
+                    let Cmd::FillRect { gray, w, h: ch, .. } = *c else { panic!("{grid:?}: {c:?}") };
+                    assert_eq!(gray, p.ink, "{grid:?}: nothing in paper over the well");
+                    assert!(w <= 1 || ch <= 1 || (w == ch && w <= l.cell / 12), "{grid:?}: {c:?} is no line or dot");
+                }
+            }
+        }
+    }
+
+    /// The end's banner is centred on the well both ways, its word centred in it, inside the well (so never over
+    /// the header or the side columns), at every body size, both field heights, both board sizes and every hold
+    /// place; a double rule and a marigold at its top and its foot, pure ink and paper.
+    #[test]
+    fn the_end_banner_is_centred_on_the_well() {
+        use game_play::settings::{HoldPlace, HoldSize};
+        let sizes = [(1860, 2480), (2480, 1860), (1920, 2560), (1404, 1872), (1200, 900)];
+        let places = [HoldPlace::LeftTop, HoldPlace::LeftBottom, HoldPlace::RightAboveNext, HoldPlace::RightBelowNext];
+        for (w, ht) in sizes {
+            for rows in [22u8, 24] {
+                for pct in [60u8, 100] {
+                    for size in [HoldSize::Small, HoldSize::BoardCell] {
+                        for place in places {
+                            let l = layout((w, ht), rows, pct, HoldLook { size, place }, &Metrics::STANDARD);
+                            let at = format!("{w}x{ht} rows {rows} {pct}% {size:?} {place:?}");
+                            let g = Curtain::of(&l);
+                            let centre = |r: Rect| (2 * r.x + r.w, 2 * r.y + r.h);
+                            let (wx, wy) = centre(l.well);
+                            for r in [g.band, g.word] {
+                                let (cx, cy) = centre(r);
+                                assert!((cx - wx).abs() <= 4 && (cy - wy).abs() <= 4, "{at}: {r:?} off {:?}", l.well);
+                            }
+                            assert!(l.well.holds(&g.band) && g.band.holds(&g.word), "{at}: {g:?}");
+                            assert_eq!((g.band.x, g.band.w), (l.well.x, l.well.w), "{at}: as wide as the well");
+                            // (whole rows: its edges between rows, no sliver of a block along them)
+                            assert_eq!((g.band.y - l.well.y) % l.cell, 0, "{at}: {g:?}");
+                            assert_eq!(g.band.h % (2 * l.cell), 0, "{at}: {g:?}");
+                            // (the word's row clear of the medallions, and room for the title line)
+                            assert!(g.word.y >= g.band.y + g.medal && g.word.bottom() <= g.band.bottom() - g.medal);
+                            assert!(g.word.h >= l.title_line && g.word.w > 0, "{at}");
+                            for r in [l.header, l.hold, l.next, l.stats, l.notice, l.pulse, l.pause] {
+                                assert!(!g.band.overlaps(&r), "{at}: the banner meets {r:?}");
+                            }
+                            // (what it draws: inside the band, pure ink or paper; the two marigolds there)
+                            let mut h = RecHost::new(w, ht);
+                            curtain(&mut h, &l, Paint::new(false));
+                            for c in &h.commands {
+                                let (r, gray) = match *c {
+                                    Cmd::FillRect { x, y, w, h, gray } => (Rect::new(x, y, w, h), gray),
+                                    _ => panic!("{at}: {c:?}"),
+                                };
+                                assert!(g.band.holds(&r), "{at}: {c:?} outside {:?}", g.band);
+                                assert!(gray == 0 || gray == 255);
+                            }
+                            let ink = |y0: i32, y1: i32| {
+                                h.commands.iter().any(|c| {
+                                    matches!(*c, Cmd::FillRect { y, h: ch, gray: 0, .. }
+                                    if y >= y0 && y + ch <= y1)
+                                })
+                            };
+                            assert!(ink(g.band.y, g.band.y + g.medal), "{at}: the top's rule and marigold");
+                            assert!(ink(g.band.bottom() - g.medal, g.band.bottom()), "{at}: the foot's");
+                            assert!(!ink(g.word.y, g.word.bottom()), "{at}: the word's row is paper");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

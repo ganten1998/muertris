@@ -74,6 +74,10 @@ With Settings > Shortcuts **off**:
 - [ ] On an intro with the focus on Start, the chosen variant is a plain chip with a bar under its label; up to
       the variants, that chip alone is filled. On Records only the line with the focus has a filled chip. Play a
       run that makes the board, Again, then one that does not (top out a race): both results open on Again.
+- [ ] Results on a window too small for them on one page (a desktop window of about 1200 x 900, if this Grimoire
+      has one; the devices' screens show them on one): they open on the result's page (the end in words, the
+      time, "New best!" or the place) with no button filled, and Enter or R plays again. Down goes on to the
+      statistics and Again, then Watch replay, Records and Menu; Up from Again comes back to the result's page.
 - [ ] Sleep the device mid-run and wake it: the run waits on the pause screen, nothing was played while asleep.
 - [ ] Leave from the Title (the Leave row): the app closes; settings changed before are still there next time.
 
@@ -108,6 +112,18 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
       it is not played).
 - [ ] The pulse marks (small squares low in the left column) change while nothing else does, and the panel
       never cleans in the middle of play.
+- [ ] The well has no background (0.3.0's finish). Start a run with Settings > Looks > Grid on Lines, then Dots,
+      then None: for the second before the first piece the well is bare (only the grid's lines or dots; Next
+      shows the coming pieces and TIME reads 0:00), with no mark in its middle; when the first piece comes, nothing
+      is left behind it anywhere in the well, at once and in every pass after, and pausing and resuming leaves
+      nothing either.
+- [ ] The end banner: end a race at its goal ("¡Meta!"), top one out ("Fin"), and let Vela's candle burn down
+      ("¡Tiempo!"). A band of paper as wide as the well crosses its middle, with a double rule
+      along its top and its foot, a marigold on each, and the word centred in it both ways; it never covers the
+      header or the side columns, and its edges fall between rows (no sliver of a block along them). It shows
+      clean (the panel cleans the part play wore once, soon after it appears), stands about 2.5 s, then the
+      results come, centred on the screen. In portrait and in landscape, at both field heights and with hold in
+      each place.
 
 ## Looks
 
@@ -123,7 +139,7 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
       one more refresh; it never shows as black specks.
 - [ ] Garbage rows (Cripta) read apart from the pieces in every skin.
 - [ ] Ghost styles (Outline, Dots, Corners) and grids (None, Dots, Lines).
-- [ ] Light on dark (Settings > Looks): play, pause card, the end curtain.
+- [ ] Light on dark (Settings > Looks): play, pause card, the end banner.
 - [ ] Both field heights (22 and 24 rows).
 - [ ] Landscape on the Scribe: the board, hold, next and stats all fit, nothing overlaps the pause mark.
 

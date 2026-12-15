@@ -1010,7 +1010,6 @@ fn the_worst_play_pass_is_within_budget_everywhere() {
                 play::still(&mut run, &mut host, w, h);
                 let fit = run.layout.map_or(0, |l| l.stat_lines());
                 run.shown = worst_shots(rows, fit);
-                run.shown.board.countdown = true;
                 run.shown.board.end = Some(EndWord::Over);
                 host.begin_call();
                 play::paint(&mut host, &run, "CATRINA", game_play::i18n::Lang::Es);
@@ -2198,4 +2197,293 @@ fn a_pass_the_host_may_refresh_fast_adds_no_gray() {
     // (a key long after the last fast refresh is refreshed at full depth, and so are the keys after it until a pass
     // asked for refreshes something: here 30 of the passes are refreshed fast, and 8 are asked for)
     assert!(p.fast >= 25 && p.asked >= 6, "{} passes refreshed fast, {} asked for", p.fast, p.asked);
+}
+
+/// The well's pixels as a pass drew them, 1 for ink and 0 for paper, from the paper the host starts a pass on.
+/// Nothing but rectangles may touch the well (no kit text, no element), but the end banner's word.
+fn well_raster(l: &crate::render::layout::Layout, commands: &[Cmd], ink: i32, ended: bool) -> Vec<u8> {
+    use crate::render::layout::Rect;
+    let wr = l.well;
+    let mut px = vec![0u8; (wr.w * wr.h) as usize];
+    let mut fill = |x: i32, y: i32, w: i32, h: i32, v: u8| {
+        let (x0, y0, x1, y1) = (x.max(wr.x), y.max(wr.y), (x + w).min(wr.right()), (y + h).min(wr.bottom()));
+        if x0 >= x1 {
+            return;
+        }
+        for yy in y0..y1 {
+            let row = ((yy - wr.y) * wr.w) as usize;
+            px[row + (x0 - wr.x) as usize..row + (x1 - wr.x) as usize].fill(v);
+        }
+    };
+    for c in commands {
+        match *c {
+            Cmd::FillRect { x, y, w, h, gray } => fill(x, y, w, h, u8::from(gray == ink)),
+            Cmd::OutlineRect { x, y, w, h, thickness: t, gray } => {
+                let v = u8::from(gray == ink);
+                fill(x, y, w, t, v);
+                fill(x, y + h - t, w, t, v);
+                fill(x, y, t, h, v);
+                fill(x + w - t, y, t, h, v);
+            }
+            Cmd::KitText { x, y, w, h, .. } if ended => {
+                let word = crate::render::board::curtain_word(l);
+                assert!(!Rect::new(x, y, w, h).overlaps(&wr) || Rect::new(x, y, w, h) == word, "{c:?} in the well");
+            }
+            Cmd::KitText { x, y, w, h, .. } | Cmd::Element { x, y, w, h, .. } | Cmd::Fill { x, y, w, h, .. } => {
+                assert!(!Rect::new(x, y, w, h).overlaps(&wr), "{c:?} in the well {wr:?}");
+            }
+            Cmd::Text { x, y, w, h, .. } => assert!(!Rect::new(x, y, w, h).overlaps(&wr), "{c:?} in the well"),
+            _ => {}
+        }
+    }
+    px
+}
+
+/// Each visible cell's pixels as a hash, bottom row first (as a shot's cells are).
+fn cell_hashes(l: &crate::render::layout::Layout, px: &[u8]) -> Vec<u64> {
+    let (c, rows, ww) = (l.cell, l.rows as i32, l.well.w);
+    let mut out = Vec::with_capacity((rows * 10) as usize);
+    for y in 0..rows {
+        for x in 0..10 {
+            let (x0, y0) = (x * c, (rows - 1 - y) * c);
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for yy in y0..y0 + c {
+                let row = (yy * ww) as usize;
+                for &v in &px[row + x0 as usize..row + (x0 + c) as usize] {
+                    hash = (hash ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+            out.push(hash);
+        }
+    }
+    out
+}
+
+/// A board's cells read back from a pass's pixels: each cell matched against every value a cell can show (empty,
+/// a piece's block, rubble, the ghost) and a clearing row, drawn alone in the same looks; None where a cell is
+/// none of them (something else in the well).
+struct CellReader {
+    /// (value, each cell's hash with every cell that value), the clearing row as value 255.
+    templates: Vec<(u8, Vec<u64>)>,
+}
+
+impl CellReader {
+    fn new(
+        l: &crate::render::layout::Layout,
+        looks: &crate::render::board::BoardLooks,
+        paint: crate::render::board::Paint,
+    ) -> CellReader {
+        use crate::render::board::{self, BoardShot};
+        let mut templates = Vec::new();
+        let values: Vec<u8> = [0u8, 1, 2, 3, 4, 5, 6, 7, GARBAGE, GHOST].into_iter().chain([255]).collect();
+        for v in values {
+            let mut shot = BoardShot { rows: l.rows, ..BoardShot::default() };
+            if v == 255 {
+                shot.clearing = (1u32 << l.rows) - 1;
+            } else {
+                shot.cells = [[v; 10]; 24];
+            }
+            let mut h = RecHost::new(l.body.0, l.body.1);
+            board::well(&mut h, l, &shot, looks, paint);
+            templates.push((v, cell_hashes(l, &well_raster(l, &h.commands, paint.ink, false))));
+        }
+        CellReader { templates }
+    }
+
+    fn read(&self, hashes: &[u64]) -> Vec<Option<u8>> {
+        (0..hashes.len()).map(|i| self.templates.iter().find(|(_, t)| t[i] == hashes[i]).map(|(v, _)| *v)).collect()
+    }
+}
+
+/// The well has no background (the owner's ruling, DESIGN.md 8.4). From Start through the countdown and two and a
+/// half seconds of play with a few keys, a pause and its resume, at every play pass (the first, owed to a key and
+/// refreshed at full depth, and the asked-for ones refreshed fast), at 1920x2560, 1404x1872 and the small window,
+/// with the grid's lines, its dots and none: the well's pixels are exactly the grid and, cell by cell, a block, the
+/// ghost or nothing. Every cell is empty while the run counts down, and the first pass that shows the piece changes
+/// the piece's four cells and the ghost's four alone: nothing stood in the middle of the well (where the countdown's
+/// mark stood until 0.3.0), so nothing there needs sending.
+#[test]
+fn the_well_is_its_grid_and_cells_alone() {
+    use crate::render::board::{BoardLooks, Paint};
+    use crate::render::layout::Rect;
+    for (w, h) in [(1920, 2560), (1404, 1872), (1200, 900)] {
+        for grid in [0u32, 1, 2] {
+            let mut r = Rig::new(w, h);
+            r.app.save.settings.set(SettingId::Grid, grid);
+            from_title_to_play(&mut r);
+            let first = Pass {
+                at: r.h.clock,
+                status: r.h.status_line.clone(),
+                asked: r.h.redraw,
+                commands: r.h.commands.clone(),
+                keyed: true,
+            };
+            let mut passes = vec![first];
+            let keys = [
+                (1_250, keys::LEFT, true),
+                (1_290, keys::LEFT, false),
+                (1_600, keys::SPACE, true),
+                (1_640, keys::SPACE, false),
+                (1_900, keys::F1, true),
+                (1_940, keys::F1, false),
+                (2_200, keys::F1, true),
+                (2_240, keys::F1, false),
+            ];
+            passes.extend(host_loop(&mut r, 2_600, &keys));
+            let run = r.app.run.as_ref().expect("a run");
+            let l = run.layout.expect("laid out");
+            let lk = run.settings().looks();
+            let paint = Paint::new(lk.invert);
+            let looks = BoardLooks {
+                skin: lk.skin,
+                ghost: lk.ghost.unwrap_or(game_play::settings::GhostStyle::Outline),
+                grid: lk.grid,
+            };
+            let reader = CellReader::new(&l, &looks, paint);
+            let at = format!("{w}x{h} grid {grid}");
+            let phase = |p: &Pass| p.status.split(' ').find_map(|f| f.strip_prefix("phase=")).unwrap_or("").to_string();
+            let (mut counted, mut played, mut resumed) = (0, 0, false);
+            let mut before: Option<(Vec<u8>, Vec<Option<u8>>)> = None;
+            let mut shown_piece = false;
+            for p in &passes {
+                if !p.status.starts_with("screen=play") {
+                    continue;
+                }
+                let px = well_raster(&l, &p.commands, paint.ink, false);
+                let cells = reader.read(&cell_hashes(&l, &px));
+                let what = format!("{at} at {} ({})", p.at, p.status);
+                for (i, v) in cells.iter().enumerate() {
+                    assert!(v.is_some(), "{what}: cell {} of row {} is no cell's look", i % 10, i / 10);
+                }
+                match phase(p).as_str() {
+                    "countdown" => {
+                        counted += 1;
+                        assert!(cells.iter().all(|v| *v == Some(0)), "{what}: a cell drawn in the countdown");
+                    }
+                    "playing" => {
+                        played += 1;
+                        resumed |= p.keyed && sent_of(&p.status) == "all" && played > 1;
+                    }
+                    other => panic!("{what}: phase {other}"),
+                }
+                let full = cells.iter().filter(|v| !matches!(v, Some(0))).count();
+                if !shown_piece && full > 0 {
+                    // (the first pass with the piece: its four cells of one piece, the ghost's four under it, and every
+                    // other pixel as the countdown left it, the middle of the well among them)
+                    shown_piece = true;
+                    let (was_px, was) = before.clone().expect("the countdown was drawn");
+                    assert!(was.iter().all(|v| *v == Some(0)));
+                    let piece: Vec<u8> = cells.iter().flatten().copied().filter(|v| (1..=7).contains(v)).collect();
+                    let ghost = cells.iter().filter(|v| **v == Some(GHOST)).count();
+                    assert!(piece.len() == 4 && piece.iter().all(|v| *v == piece[0]), "{what}: {piece:?}");
+                    assert_eq!((ghost, full), (4, 8), "{what}");
+                    let c = l.cell;
+                    let changed: Vec<usize> = (0..cells.len()).filter(|&i| cells[i] != was[i]).collect();
+                    assert_eq!(changed.len(), 8, "{what}");
+                    // (the old mark's square: 12 design pixels of a third of a cell, and one of paper round it)
+                    let mpx = (c / 3).max(2);
+                    let side = 14 * mpx;
+                    let mark = Rect::new((l.well.w - side) / 2, (l.well.h - side) / 2, side, side);
+                    for y in mark.y..mark.bottom() {
+                        let row = (y * l.well.w) as usize;
+                        let (a, b) = (row + mark.x as usize, row + mark.right() as usize);
+                        assert_eq!(px[a..b], was_px[a..b], "{what}: the middle of the well changed");
+                    }
+                }
+                before = Some((px, cells));
+            }
+            assert!(counted >= 2, "{at}: {counted} countdown passes");
+            assert!(played >= 10 && shown_piece, "{at}: {played} play passes");
+            assert!(resumed, "{at}: the resume's whole pass");
+        }
+    }
+}
+
+/// The results in every state, at every body size, are one block centred on the body: a new best, a place on the
+/// board, no place, custom rules with the longest statistics (in Spanish), and no result at all (Menu alone, under
+/// the mode's name). Where they page (the small window), they open on the result's page, Enter there plays again,
+/// and Up and Down read every page with keys alone: the result, the statistics and every button.
+#[test]
+fn the_results_are_centred_in_every_state_and_read_by_keys() {
+    use crate::text::Str;
+    for (w, h) in BODIES {
+        for state in ["best", "place", "none", "custom-es", "no-result"] {
+            let mut r = Rig::new(w, h);
+            if state == "custom-es" {
+                r.app.save.settings.set(SettingId::Language, 1);
+                r.app.relang();
+            }
+            end_a_run(&mut r);
+            let f = r.app.result.as_mut().expect("a result");
+            match state {
+                "place" => f.rank = Some(2),
+                "none" => f.rank = None,
+                "custom-es" => {
+                    f.rank = None;
+                    f.outcome.standard = false;
+                }
+                "no-result" => r.app.result = None,
+                _ => {}
+            }
+            r.app.pos[Screen::Results as usize] = ui::Pos::WORDS_FIRST;
+            r.pass();
+            let at = format!("{w}x{h} {state}");
+            assert_eq!(r.screen(), "results", "{at}");
+            let text = |r: &Rig, s| crate::text::text(r.app.lang, s).to_string();
+            let mode = play::mode_name(r.app.lang, r.app.mode).to_string();
+            let titled = r.h.commands.iter().any(|c| matches!(c, Cmd::KitText { text, .. } if *text == mode));
+            assert!(titled, "{at}: the mode's name over the results");
+            let b = r.app.block.expect("a block");
+            let (dx, dy) = (b.x + b.w / 2 - w / 2, b.y + b.h / 2 - h / 2);
+            assert!(dx.abs() <= 2 && dy.abs() <= 2, "{at}: {b:?} is {dx}, {dy} off the centre");
+            let items = screens::items(&r.app, &mut r.h);
+            let drawn = |r: &Rig, label: &str| {
+                r.h.commands.iter().any(|c| match c {
+                    Cmd::KitText { text, .. } | Cmd::Element { label: text, .. } => text == label,
+                    _ => false,
+                })
+            };
+            if state == "no-result" {
+                assert_eq!(items.len(), 1, "{at}");
+                assert_eq!(filled(&r.h), [text(&r, Str::Menu)], "{at}");
+                r.menu(MenuKey::Act);
+                assert_eq!(r.screen(), "mode-select", "{at}");
+                continue;
+            }
+            // (the result's words are on the page the results open on)
+            assert!(drawn(&r, &items[0].label) && drawn(&r, &items[1].label), "{at}: the result is not shown");
+            let pages = r.app.pages.clone();
+            if pages.count() == 1 {
+                assert_eq!(filled(&r.h), [text(&r, Str::Again)], "{at}");
+            } else {
+                let pos = r.app.pos[Screen::Results as usize];
+                assert!(pos.browsing && pages.page_of(pos.focus) == 0, "{at}: opened at {pos:?}");
+                assert!(filled(&r.h).is_empty(), "{at}: nothing on the result's page is focused");
+                // (Down: every page in turn, its block standing still; then Up back to the result)
+                let mut seen = vec![0];
+                for _ in 0..items.len() {
+                    r.menu(MenuKey::Down);
+                    assert_eq!(r.app.block, Some(b), "{at}: the block moved");
+                    let p = r.app.pages.page_of(r.app.focus());
+                    if seen.last() != Some(&p) {
+                        seen.push(p);
+                    }
+                }
+                assert_eq!(seen, (0..pages.count()).collect::<Vec<_>>(), "{at}: the pages Down shows");
+                r.pass();
+                assert_eq!(filled(&r.h), [text(&r, Str::Menu)], "{at}: Down ends on Menu");
+                for _ in 0..items.len() {
+                    r.menu(MenuKey::Up);
+                }
+                r.pass();
+                assert_eq!(r.app.pages.page_of(r.app.focus()), 0, "{at}: Up comes back to the result");
+                assert!(drawn(&r, &items[0].label) && drawn(&r, &items[1].label), "{at}");
+            }
+            // (Enter, wherever the results opened, plays again)
+            r.app.pos[Screen::Results as usize] = ui::Pos::WORDS_FIRST;
+            r.pass();
+            r.menu(MenuKey::Act);
+            assert_eq!(r.screen(), "play", "{at}: Enter on the results");
+        }
+    }
 }

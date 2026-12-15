@@ -711,7 +711,164 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
 
     out.push(("gallery.txt", gallery()));
     out.push(("ui.txt", ui()));
+    out.push(("finish.txt", finish()));
+    out.push(("well.txt", well()));
     out
+}
+
+/// After the drop that ended a run: the ended board with its banner in a picture, then the results in another.
+fn ended(b: &mut Bot, board: &str, results: &str) {
+    b.run(300);
+    b.expect("status~ phase=ended");
+    b.png(board);
+    b.run(3_000);
+    assert_eq!(b.screen(), Screen::Results);
+    b.expect("status~ screen=results");
+    b.png(results);
+}
+
+/// The finish for the pictures (DESIGN.md 8.3, 8.4): a 20-line race's countdown and first frame, the race to its
+/// goal (the ended board, its banner, then the results with a new best), Again and a slower race (a place on the
+/// board), Again and a top out (no place), a race with a rule changed, in Spanish (the custom rules' note, the
+/// longest statistics), and the results' pages read with keys alone (the small window pages them); then Leave.
+fn finish() -> Vec<String> {
+    let mut b = Bot::new("The finish: ended boards and their banners, and the results with a new best, a place, none, custom rules in Spanish.");
+    b.intro(ModeId::Carrera as usize);
+    // (20 lines: up past the gravity option to the variant chips, Left)
+    b.press(keys::UP);
+    b.press(keys::UP);
+    b.press(keys::LEFT);
+    assert_eq!(play_variant(&b, ModeId::Carrera), 0);
+    b.focus_last();
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play);
+    b.expect("status~ phase=countdown");
+    b.run(300);
+    b.png("countdown.png");
+    b.run(800);
+    b.expect("status~ phase=playing");
+    b.png("first-frame.png");
+    b.run(100);
+    // (from here every refresh is fast and none waits)
+    b.line("mark");
+    while b.piece() {}
+    assert!(b.lines() >= 20, "the race ended at {} lines", b.lines());
+    ended(&mut b, "ended-goal.png", "results-new-best.png");
+    assert_eq!(b.app.result.as_ref().and_then(|f| f.rank), Some(0), "the first race makes the board");
+    // Again (Enter): a slower race, a place on the board but not the best.
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play);
+    b.run(1_200);
+    b.line("mark");
+    while b.piece_then(500) {}
+    ended(&mut b, "ended-goal-slower.png", "results-place.png");
+    let place = b.app.result.as_ref().and_then(|f| f.rank);
+    assert!(place.is_some_and(|k| k > 0), "the slower race's place: {place:?}");
+    // Again: the player gives up and the stack reaches the top; no place.
+    b.press(keys::ENTER);
+    b.run(1_200);
+    b.line("mark");
+    while b.drop_here() {}
+    ended(&mut b, "ended-over.png", "results-no-place.png");
+    assert_eq!(b.app.result.as_ref().and_then(|f| f.rank), None);
+    // Spanish (Menu, back to the Title, Settings > General > Language), and a race with its gravity option changed.
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::ModeSelect);
+    back_to_title(&mut b);
+    b.focus(2);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.focus(5);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.press(keys::RIGHT);
+    b.run(400);
+    assert_eq!(b.app.lang, game_play::i18n::Lang::Es);
+    back_to_title(&mut b);
+    // (Mode select keeps its focus: the race's row, found again)
+    b.press(keys::ENTER);
+    b.run(400);
+    b.focus(2 * ModeId::Carrera as usize);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!((b.screen(), b.app.mode), (Screen::ModeIntro, ModeId::Carrera));
+    b.press(keys::UP);
+    b.press(keys::RIGHT);
+    assert!(!b.app.save.settings.is_standard_for(ModeId::Carrera), "a rule changed");
+    b.focus_last();
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play);
+    b.run(1_200);
+    b.line("mark");
+    while b.drop_here() {}
+    ended(&mut b, "ended-over-es.png", "results-custom-es.png");
+    assert!(b.app.result.as_ref().is_some_and(|f| !f.outcome.standard));
+    // The results read with keys alone: Down three times, then Up three times (on the small window, Down goes from
+    // the result's page to Again's, then on; Up comes back to the result).
+    for k in 1..=3 {
+        b.press(keys::DOWN);
+        b.run(300);
+        b.png(&format!("results-down-{k}.png"));
+    }
+    for k in 1..=3 {
+        b.press(keys::UP);
+        b.run(300);
+        b.png(&format!("results-up-{k}.png"));
+    }
+    // (Back to the modes, the Title, and Leave)
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    back_to_title(&mut b);
+    b.focus(4);
+    b.press(keys::ENTER);
+    b.expect("closed");
+    b.script
+}
+
+/// The bare well (the owner's ruling, DESIGN.md 8.4), for `tools/host-sim/tests/well.rs` and the pictures: with the
+/// grid's lines, its dots and none, a race from Start through its countdown and first pieces, a pause and its
+/// resume, then quit; the countdown and the first play frames in pictures; then Leave.
+fn well() -> Vec<String> {
+    let mut b = Bot::new("The bare well: a race's countdown, first pieces, a pause and its resume, with each grid.");
+    for (v, name) in [(2u32, "lines"), (1, "dots"), (0, "none")] {
+        open_page(&mut b, 2);
+        choose(&mut b, SettingId::Grid, v);
+        back_to_title(&mut b);
+        b.press(keys::ENTER);
+        b.run(400);
+        b.focus(2 * ModeId::Carrera as usize);
+        b.press(keys::ENTER);
+        b.run(400);
+        assert_eq!((b.screen(), b.app.mode), (Screen::ModeIntro, ModeId::Carrera));
+        b.press(keys::ENTER);
+        assert_eq!(b.screen(), Screen::Play);
+        b.expect("status~ phase=countdown");
+        b.run(300);
+        b.expect("status~ phase=countdown");
+        b.png(&format!("well-{name}-countdown.png"));
+        b.run(800);
+        b.expect("status~ phase=playing");
+        b.png(&format!("well-{name}-first.png"));
+        for _ in 0..4 {
+            assert!(b.piece());
+        }
+        b.png(&format!("well-{name}-play.png"));
+        // (a pause and its resume: the resume's pass draws everything, at full depth)
+        b.press(keys::F1);
+        b.run(400);
+        assert_eq!(b.screen(), Screen::Pause);
+        b.press(keys::F1);
+        assert_eq!(b.screen(), Screen::Play);
+        b.run(600);
+        assert!(b.piece());
+        b.quit();
+        back_to_title(&mut b);
+    }
+    b.focus(4);
+    b.press(keys::ENTER);
+    b.expect("closed");
+    b.script
 }
 
 /// From any menu, Back until the Title.
