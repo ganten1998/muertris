@@ -70,9 +70,9 @@ press 57
 run 100
 press 57
 run 100
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 100
 run 300
 expect status~ phase=ended
@@ -179,9 +179,9 @@ press 57
 run 100
 press 57
 run 100
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 100
 run 300
 expect status~ phase=ended
@@ -286,9 +286,9 @@ press 57
 run 100
 press 57
 run 100
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 100
 run 300
 expect status~ phase=ended
@@ -395,9 +395,9 @@ press 57
 run 100
 press 57
 run 100
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 100
 run 300
 expect status~ phase=ended
