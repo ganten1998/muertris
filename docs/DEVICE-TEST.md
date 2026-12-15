@@ -10,9 +10,11 @@ and Supernote Manta at least.
 - [ ] Grimoire's Developer mode is on (Settings > System).
 - [ ] Copy `dist/muertris/` into the device's `grimoire/packages/import/` (on a Kindle
       `/mnt/us/grimoire/packages/import/`), open the Package Store, and install Muertris from the import list.
-- [ ] Muertris opens on its Title: the wordmark (a placeholder until the owner picks one), a double rule, the
-      rows, all in the ornate frame (Talavera corners, papel picado scallops, a marigold at the top and the foot)
-      and centred on the screen both ways, the marigold wallpaper around it in light gray. No status bar. The
+- [ ] Muertris opens on its Title: the Gotico wordmark (its M two lancets glazed in gray, a swash of jewels under
+      it, the middle jewel in the middle of the screen), a double rule, the rows, all in the ornate frame (an iron
+      boss at each corner, papel picado scallops, a marigold at the top and the foot) and centred on the screen
+      both ways, the marigold wallpaper around it in light gray, and the screen border along the screen's edges
+      (Verja, a wrought-iron gate, by default). No status bar. The
       rows, and every menu's buttons and rows (Settings, the mode list, Pause, Results), are short and centred,
       each label centred in its box, with no icons; rows with a switch and the selects keep the column's width.
 - [ ] Every menu and panel is one framed block centred on the screen, in portrait and in landscape: Settings and
@@ -142,9 +144,21 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
       Next; Right, below Next) in Settings > Looks: each draws hold where it says, at its size, nothing
       overlapping the board, the statistics, Next or the pause mark, in portrait and landscape.
 - [ ] Wallpaper (Settings > Looks): None, Marigolds, Papel picado, Candles, Talavera tiles, Petals. Each is a
-      light gray pattern around the menus' block, the same on both sides; none on the pause card or in play. Right
-      after a run ends or after a pause from play the wallpaper may come a moment (about 2 s) after the menu, in
-      one more refresh; it never shows as black specks.
+      light gray pattern around the menus' block, the same on both sides and as many rows over it as under it;
+      none on the pause card or in play. Right after a run ends or after a pause from play the wallpaper may come
+      a moment (about 2 s) after the menu, in one more refresh; it never shows as black specks.
+- [ ] Screen border (Settings > Looks): Verja (the default), Catedral, Tracería, None. The border runs along the
+      screen's edges on every menu and panel (the Title, the lists, every settings page, an intro, Results,
+      Records, Help, About, Controls, a key capture, the number pad), around the wallpaper, with no gap and no
+      overlap anywhere along it, the same on both sides; never in play or on the pause card. With a border, the
+      menus' frame has the border's small ornament at its corners in place of the Talavera tiles (Tracería's a
+      ring with a clear middle, the frame's rules running into it); with None every menu looks as it did in
+      0.3.0. Moving the focus never refreshes the border (nothing flashes along the edges). Catedral's glass,
+      columns and corner roses are gray: right after a run ends or after a pause from play they may come a moment
+      (about 2 s) after the menu, as the wallpaper does, and never show as black specks. In portrait and in
+      landscape every block stays centred inside the border; on a small screen a long list may have a page more,
+      and no page opens on a setting's help line (Screen border's help stands under it). Note which border reads
+      best on each device.
 - [ ] Garbage rows (Cripta) read apart from the pieces in every skin.
 - [ ] Ghost styles (Outline, Dots, Corners) and grids (None, Dots, Lines).
 - [ ] Light on dark (Settings > Looks): play, pause card, the end banner.

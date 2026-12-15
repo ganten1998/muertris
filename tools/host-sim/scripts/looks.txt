@@ -78,11 +78,13 @@ tap 990
 run 400
 expect status screen=title focus=0
 # Light again and the Hollow skin (Symbols steps on to Solid, then Hollow), drawn in a run. (Settings keeps
-# its focus on Rules from before, so Looks is tapped.)
+# its focus on Rules from before, so Looks is the row under it: a key, as a small window with a screen border
+# pages Settings two rows at a time.)
 tap 2
 run 400
 expect status screen=settings focus=1
-tap 2
+press 108
+press 28
 run 400
 expect status screen=settings-page focus=0
 press 108

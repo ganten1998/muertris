@@ -1,6 +1,6 @@
 //! The Title (DESIGN.md 8.3): the wordmark (`brand::LOGO`, drawn by the cell banner), a double rule and the main
 //! rows, short and centred as every menu's buttons are, the whole one block centred on the body in the ornate
-//! frame, the wallpaper around it.
+//! frame, the wallpaper and the screen border around it.
 
 use crate::abi::{style, Host};
 use crate::brand;
@@ -53,7 +53,7 @@ pub fn items(app: &App) -> Vec<Item> {
 
 /// The Title's pass; returns its block's frame.
 pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> Rect {
-    let s = ui::Sizes::read(host);
+    let s = ui::Sizes::read(host).inside(deco.inset(w, h));
     let rows = items(app);
     let cw = ui::block_w(w, h, &s);
     let (_, room) = ui::block_room(w, h, cw, &s);
@@ -82,8 +82,13 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> R
     let b = ui::block(w, h, cw, lh + between + rows_h, &s);
     ui::draw_block(host, &b, deco, false, &s);
     let mut y = b.inner.y;
-    // (its shades at full depth, or where the last pass drew them: `screens::draw` keeps where the banner went)
-    let at = ((w - lw) / 2, y, cell);
+    // (its axis, the centre jewel, on the body's middle: `brand::LOGO_AXIS`. Where the wordmark is as wide as the
+    // block's room, the swash's last column, which reaches a cell further right than the word, may stand up to half
+    // a cell into the block's padding for it; its shades at full depth, or where the last pass drew them:
+    // `screens::draw` keeps where the banner went)
+    let most = (b.inner.right() - lw + (cell + 1) / 2).max(b.inner.x);
+    let x = (w / 2 - brand::LOGO_AXIS * cell / 2).clamp(b.inner.x, most);
+    let at = (x, y, cell);
     app.logo_at = Some(at);
     banner::draw(host, brand::LOGO, at.0, at.1, cell, deco.shades(at));
     y += lh + s.gap;

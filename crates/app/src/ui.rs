@@ -3,17 +3,18 @@
 //! buttons, words) and turns the fixed menu keys and taps into what the screen should do.
 //!
 //! Every menu and panel is one block centred on the body both ways (`block`): its header, its page of items and
-//! its pager, inside the ornate frame, with the wallpaper the settings choose around it (`Deco`).
+//! its pager, inside the ornate frame, with the wallpaper the settings choose around it and the screen border along
+//! the body's edges (`Deco`).
 //!
 //! Hit regions: item `i` is id `i`; a part of it (a "-" or "+" beside a number, one chip of a line) is
 //! `SUB + i * 16 + part`; the header's Back and the pager's arrows have ids of their own.
 
-use game_play::settings::Wallpaper;
+use game_play::settings::{Border, Wallpaper};
 
 use crate::abi::{flags, metric, role, style, Host};
 use crate::keys::MenuKey;
 use crate::render::layout::Rect;
-use crate::render::ornaments;
+use crate::render::{border, ornaments};
 
 pub const BACK_ID: i32 = 990;
 pub const PREV_ID: i32 = 991;
@@ -383,6 +384,10 @@ pub struct Sizes {
     pub paper: i32,
     /// The wallpaper's gray: the kit's disabled gray, the lightest it names.
     pub wall: i32,
+    /// How far the screen border reaches in from the body's edges, at the sides and at the top and the foot: room
+    /// a menu's block keeps out of (`Deco::inset`; none from `read`). The band stands where the margins would:
+    /// the block keeps a gap from it (`edge`).
+    pub inset: (i32, i32),
 }
 
 impl Sizes {
@@ -411,14 +416,29 @@ impl Sizes {
             ink: host.metric(metric::GRAY_INK).clamp(0, 255),
             paper: m(host, metric::GRAY_PAPER, 255).clamp(0, 255),
             wall: m(host, metric::GRAY_DISABLED, 170).clamp(0, 255),
+            inset: (0, 0),
         }
+    }
+
+    /// The sizes for a block inside a screen border that reaches `inset` in from the body's edges.
+    pub fn inside(self, inset: (i32, i32)) -> Sizes {
+        Sizes { inset: (inset.0.max(0), inset.1.max(0)), ..self }
+    }
+
+    /// How far a menu's column and its block's ornaments keep from the body's edges, at the sides and at the top
+    /// and the foot: the margins; inside a screen border, the band's reach and a gap, or the margins where they are
+    /// more (the band keeps the block from the edge as the margin did, so a block loses only the band's thickness
+    /// past the margin, and the Title's wordmark keeps its size on a small window).
+    pub fn edge(&self) -> (i32, i32) {
+        let e = |inset: i32| if inset > 0 { self.margin.max(inset + self.gap) } else { self.margin };
+        (e(self.inset.0), e(self.inset.1))
     }
 }
 
-/// The column a menu screen stands in: the body less its margins, at most eleven rows' height wide (about 1300
-/// px on the panels), centred. Returns its x and width.
+/// The column a menu screen stands in: the body less its margins (and the screen border), at most eleven rows'
+/// height wide (about 1300 px on the panels), centred. Returns its x and width.
 pub fn column(w: i32, s: &Sizes) -> (i32, i32) {
-    let cw = (w - 2 * s.margin).min(s.row_h * 11).max(1);
+    let cw = (w - 2 * s.edge().0).min(s.row_h * 11).max(1);
     ((w - cw) / 2, cw)
 }
 
@@ -550,6 +570,8 @@ pub fn height(host: &mut dyn Host, it: &Item, w: i32, s: &Sizes) -> i32 {
 }
 
 /// Lays `items` out in pages from `top` to `bottom` (a pager's room kept at the foot when there is more than one).
+/// A note right under a control (a row, a choice, a number, a field, chips, a button) is about it, as a setting's
+/// help is: the two stand on one page, the page broken before the control where they do not both fit on it.
 pub fn paginate(host: &mut dyn Host, items: &[Item], w: i32, top: i32, bottom: i32, s: &Sizes) -> Pages {
     let heights: Vec<i32> = items.iter().map(|it| height(host, it, w, s)).collect();
     let fits_one = heights.iter().map(|h| h + s.row_gap).sum::<i32>() <= bottom - top + s.row_gap;
@@ -557,7 +579,12 @@ pub fn paginate(host: &mut dyn Host, items: &[Item], w: i32, top: i32, bottom: i
     let mut starts = vec![0];
     let mut used = 0;
     for (i, h) in heights.iter().enumerate() {
-        if used > 0 && used + h > room {
+        let words = |it: &Item| matches!(it.kind, Kind::Note { .. } | Kind::Big);
+        let help = match items.get(i + 1) {
+            Some(next) if !words(&items[i]) && matches!(next.kind, Kind::Note { .. }) => s.row_gap + heights[i + 1],
+            _ => 0,
+        };
+        if used > 0 && used + h + help > room {
             starts.push(i);
             used = 0;
         }
@@ -758,29 +785,54 @@ pub struct Grays {
     pub wall: Option<Wall>,
     /// The logo's shades: where the Title drew its banner, and the cell (`title::draw`).
     pub shades: Option<(i32, i32, i32)>,
+    /// The screen border's shades along the body's edges: the border, on a body.
+    pub band: Option<(Border, (i32, i32))>,
+    /// The shades of the border's ornaments at the block's corners: the border, the frame, their cell.
+    pub corners: Option<(Border, Rect, i32)>,
 }
 
 impl Grays {
-    pub const NONE: Grays = Grays { wall: None, shades: None };
+    pub const NONE: Grays = Grays { wall: None, shades: None, band: None, corners: None };
 }
 
-/// A wallpaper as a pass drew it: its kind on a body, a motif wherever it keeps clear of `clear`
-/// (`ornaments::wallpaper`).
+/// A wallpaper as a pass drew it: its kind on a body, a motif wherever it keeps clear of `clear` and of a band
+/// `inset` in from the body's edges (the screen border's: `ornaments::wallpaper`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wall {
     pub kind: Wallpaper,
     pub body: (i32, i32),
     pub clear: Rect,
+    pub inset: (i32, i32),
 }
 
-/// What a menu screen's block is drawn with besides its items: the ornate frame always, and the wallpaper the
-/// settings choose around it (DESIGN.md 8.8). A pass at full depth draws all of its grays (the wallpaper, the
-/// logo's shades). A pass the host may refresh fast, which shows a gray it adds as black or white, adds none: it
+/// The rectangles a wallpaper keeps clear of: the two `Deco::wall` gives, and the band `inset` in from the edges of
+/// the body `w` x `h` (none for no inset).
+pub fn wall_clear(keep: [Rect; 2], inset: (i32, i32), w: i32, h: i32) -> [Rect; 6] {
+    let (x, y) = (inset.0.max(0), inset.1.max(0));
+    [
+        keep[0],
+        keep[1],
+        Rect::new(0, 0, w, y),
+        Rect::new(0, h - y, w, y),
+        Rect::new(0, 0, x, h),
+        Rect::new(w - x, 0, x, h),
+    ]
+}
+
+/// What a menu screen's block is drawn with besides its items: the ornate frame always, the wallpaper the settings
+/// choose around it, and the screen border they choose along the body's edges, whose corner ornament takes the
+/// frame's corners (DESIGN.md 8.8). A pass at full depth draws all of its grays (the wallpaper, the logo's shades,
+/// the border's). A pass the host may refresh fast, which shows a gray it adds as black or white, adds none: it
 /// draws only those of the last pass that it still has room for (`screens::draw` decides, and asks for a pass that
 /// adds the rest later).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Deco {
     pub wallpaper: Wallpaper,
+    /// The screen border: its band along the body's edges (`band`), and its ornament at the frame's corners in place
+    /// of the Talavera tiles. None: the frame as it is.
+    pub border: Border,
+    /// Whether the border's band is drawn: on every menu screen, never in play or on the pause card.
+    pub band: bool,
     /// Whether the pass may add grays: false in a pass the host may refresh fast.
     pub grays: bool,
     /// The grays the last pass drew, which a pass that may add none keeps where it still has room for them.
@@ -789,29 +841,80 @@ pub struct Deco {
 
 impl Deco {
     /// The frame alone.
-    pub const FRAME: Deco = Deco { wallpaper: Wallpaper::None, grays: true, kept: Grays::NONE };
+    pub const FRAME: Deco =
+        Deco { wallpaper: Wallpaper::None, border: Border::None, band: false, grays: true, kept: Grays::NONE };
+
+    /// The border's take, when it has one.
+    pub fn take(&self) -> Option<&'static border::Take> {
+        border::take(self.border)
+    }
+
+    /// How far in from the body's edges the border's band reaches, when the pass draws it.
+    pub fn inset(&self, w: i32, h: i32) -> (i32, i32) {
+        match border::layout(self.border, w, h) {
+            Some(l) if self.band => l.inset,
+            _ => (0, 0),
+        }
+    }
+
+    /// The deco a block with this `frame` (`unit` its design pixel) on `body` is drawn with: without the border's
+    /// band where the block and its ornaments would reach into it (a short window's page too long for the room
+    /// inside the band, laid out as without a border: `menu_inset`).
+    pub fn for_block(self, frame: Rect, unit: i32, body: (i32, i32)) -> Deco {
+        let (ix, iy) = self.inset(body.0, body.1);
+        let out = ornaments::frame_outer(unit);
+        let inside = Rect::new(ix, iy, body.0 - 2 * ix, body.1 - 2 * iy);
+        let reach = Rect::new(frame.x - out, frame.y - out, frame.w + 2 * out, frame.h + 2 * out);
+        if self.band && !inside.holds(&reach) {
+            Deco { band: false, ..self }
+        } else {
+            self
+        }
+    }
+
+    /// The border's ornament at the corners of a block on `body` (`unit` the frame's design pixel), and its cell:
+    /// the band's, held to the frame's ornaments' reach. None without a border.
+    pub fn corners(&self, body: (i32, i32), unit: i32) -> Option<(&'static border::Take, i32)> {
+        let t = self.take()?;
+        let l = border::layout(self.border, body.0, body.1)?;
+        Some((t, border::corner_cell(t, l.cell, ornaments::frame_outer(unit))))
+    }
 
     /// The wallpaper around a block's `frame` (`unit` its design pixel) on `body`, as this pass draws it: its kind,
-    /// and the two rectangles its motifs keep clear of. One is the block with its ornaments. In a pass that may add
-    /// no gray the other is what the last pass's motifs kept clear of, so it draws none the last did not; such a
-    /// pass draws no wallpaper when the last drew none, or another, or on another body. None when it draws none.
-    pub fn wall(&self, frame: Rect, unit: i32, body: (i32, i32)) -> Option<(Wallpaper, [Rect; 2])> {
+    /// the two rectangles its motifs keep clear of, and how far in from the body's edges they keep clear (the
+    /// border's band). One rectangle is the block with its ornaments. In a pass that may add no gray the other is
+    /// what the last pass's motifs kept clear of, and the band reaches as far in as the last pass's did, so it draws
+    /// none the last did not; such a pass draws no wallpaper when the last drew none, or another, or on another body.
+    /// None when it draws none.
+    pub fn wall(&self, frame: Rect, unit: i32, body: (i32, i32)) -> Option<(Wallpaper, [Rect; 2], (i32, i32))> {
         if self.wallpaper == Wallpaper::None {
             return None;
         }
         let out = ornaments::frame_outer(unit);
         let keep = Rect::new(frame.x - out, frame.y - out, frame.w + 2 * out, frame.h + 2 * out);
+        let inset = self.inset(body.0, body.1);
         if self.grays {
-            return Some((self.wallpaper, [keep, keep]));
+            return Some((self.wallpaper, [keep, keep], inset));
         }
         let last = self.kept.wall.filter(|l| l.kind == self.wallpaper && l.body == body)?;
-        Some((self.wallpaper, [keep, last.clear]))
+        Some((self.wallpaper, [keep, last.clear], (inset.0.max(last.inset.0), inset.1.max(last.inset.1))))
     }
 
     /// Whether the logo's shades are drawn with the banner at `at` (its place and cell): at full depth, or where the
     /// last pass drew them.
     pub fn shades(&self, at: (i32, i32, i32)) -> bool {
         self.grays || self.kept.shades == Some(at)
+    }
+
+    /// Whether the band's shades are drawn on `body`: at full depth, or where the last pass drew the same.
+    pub fn band_shades(&self, body: (i32, i32)) -> bool {
+        self.grays || self.kept.band == Some((self.border, body))
+    }
+
+    /// Whether the shades of the ornaments at the corners of `frame` are drawn at `cell`: at full depth, or where
+    /// the last pass drew the same.
+    pub fn corner_shades(&self, frame: Rect, cell: i32) -> bool {
+        self.grays || self.kept.corners == Some((self.border, frame, cell))
     }
 }
 
@@ -832,13 +935,14 @@ pub fn frame_pad(w: i32, h: i32, s: &Sizes) -> (i32, i32) {
     (u, ornaments::frame_inner(u) + s.gap)
 }
 
-/// The most room a block's content has on a body `w` x `h`, its width at most `max_w`: the body less its
-/// margins, the frame's ornaments outside it and its padding inside.
+/// The most room a block's content has on a body `w` x `h`, its width at most `max_w`: the body less the screen
+/// border and its margins, the frame's ornaments outside it and its padding inside.
 pub fn block_room(w: i32, h: i32, max_w: i32, s: &Sizes) -> (i32, i32) {
     let (u, pad) = frame_pad(w, h, s);
     let out = ornaments::frame_outer(u);
-    let rw = (w - 2 * s.margin - 2 * out - 2 * pad).min(max_w);
-    let rh = h - 2 * s.margin - 2 * out - 2 * pad;
+    let (ex, ey) = s.edge();
+    let rw = (w - 2 * ex - 2 * out - 2 * pad).min(max_w);
+    let rh = h - 2 * ey - 2 * out - 2 * pad;
     (rw.max(1), rh.max(1))
 }
 
@@ -860,15 +964,49 @@ pub fn block_w(w: i32, h: i32, s: &Sizes) -> i32 {
     (cw - 2 * pad).min(room).max(1)
 }
 
-/// Draws a block's frame on paper, and around it the wallpaper as the pass may draw it (`Deco::wall`). `paper`
-/// fills the block first (the pause card's, over the board).
+/// Draws a block's frame on paper, and around it the wallpaper as the pass may draw it (`Deco::wall`) and the
+/// screen border's band along the body's edges, under the block (where the block leaves it room: `Deco::for_block`);
+/// with a border, its corner ornament takes the frame's corners in place of the Talavera tiles. `paper` fills the
+/// block first (the pause card's, over the board).
 pub fn draw_block(host: &mut dyn Host, b: &Block, deco: Deco, paper: bool, s: &Sizes) {
+    let (w, h) = b.body;
+    let deco = deco.for_block(b.frame, b.unit, b.body);
+    if let Some((kind, keep, inset)) = deco.wall(b.frame, b.unit, b.body) {
+        ornaments::wallpaper(host, kind, w, h, &wall_clear(keep, inset, w, h), s.wall, s.paper);
+    }
+    if let Some(l) = border::layout(deco.border, w, h).filter(|_| deco.band) {
+        border::draw(host, &l, deco.band_shades(b.body), s.ink, s.paper);
+    }
     if paper {
         host.fill_rect(b.frame.x, b.frame.y, b.frame.w, b.frame.h, s.paper);
     }
-    ornaments::frame(host, b.frame, b.unit, s.ink, s.paper);
-    if let Some((kind, keep)) = deco.wall(b.frame, b.unit, b.body) {
-        ornaments::wallpaper(host, kind, b.body.0, b.body.1, &keep, s.wall, s.paper);
+    let corners = deco.corners(b.body, b.unit);
+    ornaments::frame_with(host, b.frame, b.unit, s.ink, s.paper, corners.is_none());
+    if let Some((t, cell)) = corners {
+        border::draw_corners(host, t, b.frame, cell, deco.corner_shades(b.frame, cell), s.ink, s.paper);
+    }
+}
+
+/// The room a menu keeps from the body's edges for the screen border: the band's, when the tallest page of its
+/// items fits inside it with the header and the pager, as `draw_menu` lays them out; else none, the block laid out as
+/// without a border (a short window's page of words too long for the room inside the band), and the band drawn only
+/// where the block leaves it room (`Deco::for_block`).
+fn menu_inset(host: &mut dyn Host, items: &[Item], w: i32, h: i32, deco: &Deco, s: &Sizes) -> (i32, i32) {
+    let inset = deco.inset(w, h);
+    if inset == (0, 0) {
+        return inset;
+    }
+    let s = s.inside(inset);
+    let cw = block_w(w, h, &s);
+    let (_, room) = block_room(w, h, cw, &s);
+    let head_h = s.button_h + s.gap + 10 + s.gap;
+    let pages = paginate(host, items, cw, 0, room - head_h, &s);
+    let tallest = (0..pages.count()).map(|p| page_h(&pages, p, items.len(), &s)).max().unwrap_or(0);
+    let pager_h = if pages.count() > 1 { s.gap + PAGER_H } else { 0 };
+    if head_h + tallest + pager_h <= room {
+        inset
+    } else {
+        (0, 0)
     }
 }
 
@@ -928,6 +1066,7 @@ pub fn draw_menu_aligned(
         *pos = Pos::PRIMARY;
     }
     settle(items, pos);
+    let s = s.inside(menu_inset(host, items, w, h, &deco, &s));
     let cw = block_w(w, h, &s);
     let (_, room) = block_room(w, h, cw, &s);
     let head_h = s.button_h + s.gap + 10 + s.gap;
@@ -1003,7 +1142,7 @@ pub(crate) fn page_margins(commands: &[crate::abi::Cmd]) -> Option<(i32, i32)> {
 /// block's frame.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_panel(host: &mut dyn Host, items: &[Item], pos: &Pos, w: i32, h: i32, max_w: i32, deco: Deco) -> Rect {
-    let s = Sizes::read(host);
+    let s = Sizes::read(host).inside(deco.inset(w, h));
     let cw = block_w(w, h, &s).min(max_w);
     let (_, room) = block_room(w, h, cw, &s);
     let mut pages = paginate(host, items, cw, 0, room, &s);
@@ -1217,6 +1356,48 @@ mod tests {
         draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
         assert!(h.hit(PREV_ID).is_some());
         assert!(h.hit(p.focus as i32).is_some());
+    }
+
+    /// A note right under a control (a setting's help line) stands on the control's page: where both do not fit,
+    /// the page breaks before the control, so no page opens on the help of a row that ended the page before. A page
+    /// breaks only there: the next row and its help would not have fit on it. Every page height a list may have.
+    #[test]
+    fn a_control_and_the_note_under_it_stand_on_one_page() {
+        let mut h = RecHost::new(1200, 900);
+        let s = Sizes::read(&mut h);
+        // (a settings page: rows and their help, now and then a help of three lines; "Reset this page" at the foot)
+        let mut it = Vec::new();
+        for k in 0..24 {
+            it.push(Item::choice(format!("setting {k}"), "value"));
+            it.push(Item::small(if k % 3 == 0 { "help ".repeat(20) } else { format!("help {k}") }));
+        }
+        it.push(Item::button("Reset this page", false));
+        let n = it.len();
+        for bottom in (400..1600).step_by(7) {
+            let pages = paginate(&mut h, &it, 900, 0, bottom, &s);
+            assert!(pages.count() > 1, "{bottom}");
+            // (the room a page has where a list pages: the pager's kept at the foot)
+            let room = bottom - 110 - s.gap;
+            for p in 0..pages.count() {
+                let used = pages.range(p, n).map(|i| pages.heights[i] + s.row_gap).sum::<i32>() - s.row_gap;
+                assert!(used <= room, "{bottom}: page {p} is {used} px in {room}");
+                if p + 1 == pages.count() {
+                    continue;
+                }
+                let next = pages.starts[p + 1];
+                let note = |i: usize| matches!(it.get(i).map(|x| &x.kind), Some(Kind::Note { .. }));
+                // (but where a row and its help are taller than a page)
+                let alone = |i: usize| pages.heights[i - 1] + s.row_gap + pages.heights[i] > room;
+                assert!(!note(next) || alone(next), "{bottom}: page {} opens on the help of the row before it", p + 1);
+                let pair = pages.heights[next] + if note(next + 1) { s.row_gap + pages.heights[next + 1] } else { 0 };
+                assert!(used + s.row_gap + pair > room, "{bottom}: page {p} broke where the next row and its help fit");
+            }
+        }
+        // (words after words, and a control after a control, break where they stop fitting, as before)
+        let words: Vec<Item> = (0..40).map(|k| Item::note(format!("line {k}"))).collect();
+        let pages = paginate(&mut h, &words, 900, 0, 600, &s);
+        let per = (600 - 110 - s.gap + s.row_gap) / (pages.heights[0] + s.row_gap);
+        assert_eq!(pages.starts[1], per as usize);
     }
 
     /// A field opens with Enter or a tap (on it or on its label), and Left and Right leave it be: no steps.

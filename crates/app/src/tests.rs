@@ -1401,17 +1401,51 @@ fn a_key_draws_the_piece_at_once_on_a_host_that_refreshes_keys_fast() {
 fn the_title_is_centred_on_the_body() {
     for (w, h) in BODIES {
         let r = Rig::new(w, h);
+        // (inside the screen border, which runs along the body's edges)
+        let (ix, iy) = crate::render::border::layout(r.app.save.settings.border(), w, h).map_or((0, 0), |l| l.inset);
+        assert!(ix > 0 && iy > 0, "a border by default");
+        let inside = crate::render::layout::Rect::new(ix, iy, w - 2 * ix, h - 2 * iy);
         let (mut top, mut bottom) = (i32::MAX, 0);
         for c in &r.h.commands {
-            let (y, hh) = match c {
-                Cmd::FillRect { y, h, .. } | Cmd::KitText { y, h, .. } | Cmd::Element { y, h, .. } => (*y, *h),
+            let (x, y, ww, hh) = match c {
+                Cmd::FillRect { x, y, w, h, .. }
+                | Cmd::KitText { x, y, w, h, .. }
+                | Cmd::Element { x, y, w, h, .. } => (*x, *y, *w, *h),
                 _ => continue,
             };
+            if !inside.overlaps(&crate::render::layout::Rect::new(x, y, ww, hh)) {
+                continue;
+            }
             top = top.min(y);
             bottom = bottom.max(y + hh);
         }
         let (above, below) = (top, h - bottom);
         assert!((above - below).abs() <= h / 10 || above <= 60, "{w}x{h}: {above} above, {below} below");
+    }
+}
+
+/// The wordmark's centre jewel stands on the body's middle at every body size, with every screen border, to half a
+/// px (an odd cell has no exact middle; `brand::LOGO_AXIS`): also where the wordmark is as wide as the block's room
+/// (the Manta's and the Scribe's, either way up), where its swash's last column stands up to half a cell into the
+/// block's padding, never further.
+#[test]
+fn the_logo_s_jewel_is_on_the_body_s_middle() {
+    for (w, h) in BODIES {
+        for border in 0..4u32 {
+            let mut r = Rig::new(w, h);
+            r.app.save.settings.set(SettingId::ScreenBorder, border);
+            r.pass();
+            let (x, _, cell) = r.app.logo_at.expect("the Title drew its wordmark");
+            let jewel = 2 * x + crate::brand::LOGO_AXIS * cell;
+            assert!((jewel - w).abs() <= 1, "{w}x{h} border {border}: the jewel's middle at {}/2", jewel);
+            let frame = r.app.block.expect("the Title's block");
+            let s = ui::Sizes::read(&mut r.h);
+            let (_, pad) = ui::frame_pad(w, h, &s);
+            let (lw, _) = crate::render::banner::size(crate::brand::LOGO, cell);
+            assert!(x >= frame.x + pad, "{w}x{h} border {border}: {x} left of the block's room");
+            let over = x + lw - (frame.right() - pad);
+            assert!(over <= (cell + 1) / 2, "{w}x{h} border {border}: {over} px into the padding at cell {cell}");
+        }
     }
 }
 
@@ -1742,17 +1776,37 @@ fn the_focus_alone_is_filled_on_pause_intro_and_results() {
     }
 }
 
-/// Every menu and panel is one block centred on the body both ways, at every body size: the Title, the lists,
-/// each settings page, the pad, the capture, the pause card and the results.
+/// Every menu and panel is one block centred on the body both ways, at every body size and with every screen
+/// border: the Title, the lists, each settings page, the pad, the capture, the pause card and the results. Inside
+/// a border, the block and its frame's ornaments keep a gap from the band, or the body's margin from its edges
+/// where that is more (the pause card, over the board, has no band); a page too long for the room inside it (Help's
+/// first, in a small window) is laid out as without a border, and the band is drawn only where the block leaves it
+/// room.
 #[test]
 fn every_menu_and_panel_is_one_centred_block() {
-    for (w, h) in BODIES {
+    for (w, h, border) in BODIES.into_iter().flat_map(|(w, h)| (0..4u32).map(move |k| (w, h, k))) {
         let mut r = Rig::new(w, h);
+        r.app.save.settings.set(SettingId::ScreenBorder, border);
+        r.pass();
+        let (ix, iy) = crate::render::border::layout(r.app.save.settings.border(), w, h).map_or((0, 0), |l| l.inset);
+        let out = crate::render::ornaments::frame_outer(crate::render::ornaments::frame_unit(w, h));
+        let (ex, ey) = ui::Sizes::read(&mut r.h).inside((ix, iy)).edge();
         let check = |r: &Rig, what: &str| {
             let b = r.app.block.unwrap_or_else(|| panic!("{w}x{h} {what}: no block"));
             let (dx, dy) = (b.x + b.w / 2 - w / 2, b.y + b.h / 2 - h / 2);
             assert!(dx.abs() <= 2 && dy.abs() <= 2, "{w}x{h} {what}: {b:?} is {dx}, {dy} off the centre");
             assert!(b.x > 0 && b.y > 0 && b.right() < w && b.bottom() < h, "{w}x{h} {what}: {b:?}");
+            if r.screen() != "pause" {
+                let room = crate::render::layout::Rect::new(ex, ey, w - 2 * ex, h - 2 * ey);
+                let reach = crate::render::layout::Rect::new(b.x - out, b.y - out, b.w + 2 * out, b.h + 2 * out);
+                let inside = crate::render::layout::Rect::new(ix, iy, w - 2 * ix, h - 2 * iy);
+                let band = band_drawn(r, w, h);
+                assert!(
+                    room.holds(&reach) || (border > 0 && w * h <= 1200 * 900 && (!band || inside.holds(&reach))),
+                    "{w}x{h} border {border} {what}: {reach:?} reaches past {room:?}, the band drawn: {band}"
+                );
+                assert_eq!(band, border > 0 && (room.holds(&reach) || inside.holds(&reach)), "{w}x{h} {what}");
+            }
             for &(id, x, y, hw, hh) in &r.h.hits {
                 if r.screen() != "pause" {
                     let hit = crate::render::layout::Rect::new(x, y, hw, hh);
@@ -1819,6 +1873,20 @@ fn every_menu_and_panel_is_one_centred_block() {
     }
 }
 
+/// Whether the last pass drew the screen border's band: every rectangle of it, in its ink.
+fn band_drawn(r: &Rig, w: i32, h: i32) -> bool {
+    let Some(l) = crate::render::border::layout(r.app.save.settings.border(), w, h) else { return false };
+    let fills: std::collections::HashSet<(i32, i32, i32, i32)> =
+        r.h.commands
+            .iter()
+            .filter_map(|c| match *c {
+                Cmd::FillRect { x, y, w, h, gray: 0 } => Some((x, y, w, h)),
+                _ => None,
+            })
+            .collect();
+    l.fills.iter().filter(|f| f.gray == 0).all(|f| fills.contains(&(f.r.x, f.r.y, f.r.w, f.r.h)))
+}
+
 /// The wallpaper's rectangles in the last pass (the kit's disabled gray, which nothing else of a menu fills).
 fn wall_rects(h: &RecHost) -> usize {
     h.commands
@@ -1870,6 +1938,198 @@ fn every_wallpaper_stays_within_the_budget_at_the_largest_size() {
         "the busiest menu pass with a wallpaper: {} commands, {} of them the wallpaper's, {} fuel",
         worst.0, worst.1, worst.2
     );
+}
+
+/// The wallpaper around the Title's block is the same above it and under it, and left and right of it, at every
+/// body size, with every screen border and every wallpaper: each motif's mirror images have motifs
+/// (`ornaments::unmirrored`), as many over the block as under it. The bordered Title at 1404 x 1872 drew one row of
+/// marigolds over its block and two under it: the block, 1,305 px tall with its ornaments, stands half a px above
+/// the body's middle, and the half-drop rows and their room were a px lopsided.
+#[test]
+fn the_title_s_wallpaper_is_the_same_above_and_below_the_block() {
+    use crate::render::ornaments::{motif_boxes, unmirrored};
+    for (w, h) in BODIES.into_iter().chain([(1201, 901), (1405, 1873)]) {
+        for border in 0..4u32 {
+            for k in 1..6u32 {
+                let mut r = Rig::new(w, h);
+                r.app.save.settings.set(SettingId::ScreenBorder, border);
+                r.app.save.settings.set(SettingId::Wallpaper, k);
+                r.pass();
+                let kind = r.app.save.settings.wallpaper();
+                let what = format!("{w}x{h} border {border} {kind:?}");
+                let boxes = motif_boxes(&r.h.commands, kind, 170);
+                let off = unmirrored(&boxes, w, h);
+                assert!(off.is_empty(), "{what}: {} with no mirror image, the first {:?}", off.len(), off.first());
+                let b = r.app.block.expect("the Title's block");
+                let above = boxes.iter().filter(|m| m.3 <= b.y).count();
+                let below = boxes.iter().filter(|m| m.1 >= b.bottom()).count();
+                assert_eq!(above, below, "{what}: {above} motifs over the block, {below} under it");
+                if (w, h) == (1404, 1872) {
+                    assert!(above > 0, "{what}: no motif over the block");
+                }
+            }
+        }
+    }
+}
+
+/// A board of five records, each with a replay to watch, on the board Records opens on, from a run's outcome.
+fn five_records(r: &mut Rig) {
+    end_a_run(r);
+    let f = r.app.result.clone().expect("a result");
+    let key = r.app.board;
+    for k in 0..5u32 {
+        let mut o = f.outcome.clone();
+        (o.mode, o.variant, o.standard, o.ranked) = (key.mode, key.variant, key.standard, true);
+        o.score += u64::from(k) * 100;
+        let made = r.app.save.records.insert(&o, &f.stats, 1_797_033_600 + k * 86_400, Some(k as u16));
+        assert!(made.is_some(), "record {k} makes the board");
+    }
+}
+
+/// The busiest menu pass keeps a margin under the kit's 4,096 drawing commands a call with every screen border,
+/// in both languages: on the largest bodies there are (2560 x 2560, and 2560 x 1440 either way), the screens' and
+/// a short window's, each with the wallpaper that draws the most there, on every page of the screens with the most
+/// to draw (the Title and its wordmark, the modes and an intro, every settings page, Records with a full board,
+/// Controls, Help, About, the results, the number pad). Held to the 2,500 the simulator allows a call, 1,596 under
+/// the kit's limit; the worst printed.
+#[test]
+fn the_busiest_menu_pass_with_a_border_keeps_a_margin_under_the_kits_limit() {
+    use game_play::settings::Page;
+    let mut worst = (0, String::new());
+    let bodies =
+        [(2560, 2560), (2560, 1440), (1440, 2560), (1920, 2560), (1860, 2480), (2480, 1860), (1404, 1872), (1200, 900)];
+    for (w, h) in bodies {
+        // (the wallpaper with the most rectangles on this body's Title, with no border to take its margins)
+        let heaviest = (1..6u32)
+            .max_by_key(|&k| {
+                let mut r = Rig::new(w, h);
+                r.app.save.settings.set(SettingId::ScreenBorder, 0);
+                r.app.save.settings.set(SettingId::Wallpaper, k);
+                r.pass();
+                wall_rects(&r.h)
+            })
+            .expect("a wallpaper");
+        for (border, lang) in (0..4u32).flat_map(|b| [(b, 0u32), (b, 1)]) {
+            let mut r = Rig::new(w, h);
+            r.app.save.settings.set(SettingId::Wallpaper, heaviest);
+            r.app.save.settings.set(SettingId::ScreenBorder, border);
+            r.app.save.settings.set(SettingId::Language, lang);
+            r.app.relang();
+            five_records(&mut r);
+            let mut each_page = |r: &mut Rig, what: &str| {
+                for turn in 0..40 {
+                    let n = r.h.commands.len();
+                    assert!(n <= PLAY_COMMANDS, "{w}x{h} border {border} lang {lang} {what} page {turn}: {n} commands");
+                    if n > worst.0 {
+                        worst = (n, format!("{what}, page {}, {w}x{h}, border {border}, lang {lang}", turn + 1));
+                    }
+                    if r.h.hit(ui::NEXT_ID).is_none() {
+                        return;
+                    }
+                    assert_eq!(r.tap(ui::NEXT_ID), 1, "{what}: the pager turns");
+                }
+                panic!("{what}: the pager never reaches the last page");
+            };
+            // (the results the records were made from, then each screen from its first page)
+            assert_eq!(r.screen(), "results");
+            each_page(&mut r, "results");
+            for (screen, page) in [
+                (Screen::Title, Page::Handling),
+                (Screen::ModeSelect, Page::Handling),
+                (Screen::ModeIntro, Page::Handling),
+                (Screen::Records, Page::Handling),
+                (Screen::Settings, Page::Handling),
+                (Screen::SettingsPage, Page::Handling),
+                (Screen::SettingsPage, Page::Rules),
+                (Screen::SettingsPage, Page::Looks),
+                (Screen::SettingsPage, Page::Screen),
+                (Screen::SettingsPage, Page::General),
+                (Screen::Controls, Page::Handling),
+                (Screen::Help, Page::Handling),
+                (Screen::About, Page::Handling),
+            ] {
+                r.app.page = page;
+                r.app.mode = ModeId::Catrina;
+                r.app.go(screen);
+                r.app.pos[screen as usize] = ui::Pos::default();
+                r.pass();
+                each_page(&mut r, &format!("{screen:?} {page:?}"));
+            }
+            // (the number pad, from Handling's first number)
+            r.app.page = Page::Handling;
+            r.app.go(Screen::SettingsPage);
+            r.app.pos[Screen::SettingsPage as usize] = ui::Pos::default();
+            r.pass();
+            r.menu(MenuKey::Act);
+            assert_eq!(r.screen(), "keypad");
+            each_page(&mut r, "keypad");
+        }
+    }
+    println!("the busiest menu pass: {} commands ({})", worst.0, worst.1);
+}
+
+/// Moving the focus never redraws the screen border: with every border, at full depth and in a pass the host may
+/// refresh fast, a key that moves the focus (on the Title, on a settings page, and on to a list's next page)
+/// leaves every rectangle around the block's content as it was (the band, the block's corners and frame, the
+/// wallpaper), so the host refreshes the focus alone.
+#[test]
+fn moving_the_focus_never_redraws_the_border() {
+    use crate::render::layout::Rect;
+    // (every rectangle that lies outside the block's content: the frame's padding in from its edges)
+    let around = |r: &Rig, w: i32, h: i32| -> Vec<Cmd> {
+        let f = r.app.block.expect("a block");
+        let pad = ui::frame_pad(w, h, &ui::Sizes::read(&mut RecHost::new(w, h))).1;
+        let content = Rect::new(f.x + pad, f.y + pad, f.w - 2 * pad, f.h - 2 * pad);
+        r.h.commands
+            .iter()
+            .filter(|c| match **c {
+                Cmd::FillRect { x, y, w, h, .. } | Cmd::OutlineRect { x, y, w, h, .. } => {
+                    !content.overlaps(&Rect::new(x, y, w, h))
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect()
+    };
+    for (w, h) in [(1860, 2480), (2480, 1860), (1200, 900)] {
+        for border in 1..4u32 {
+            for fast in [false, true] {
+                let mut r = Rig::new(w, h);
+                r.app.save.settings.set(SettingId::ScreenBorder, border);
+                r.h.keys_fast = i32::from(fast);
+                r.advance(5_000);
+                r.pass();
+                let mut moves = 0;
+                let mut step = |r: &mut Rig, k: MenuKey, what: &str| {
+                    let before = around(r, w, h);
+                    assert!(band_drawn(r, w, h), "{w}x{h} border {border} {what}: the band");
+                    if fast {
+                        r.app.fast_at = Some(r.h.clock as u32);
+                    }
+                    assert_eq!(r.menu(k), 1, "{what}");
+                    assert_eq!(around(r, w, h), before, "{w}x{h} border {border} fast {fast}: {what}");
+                    moves += 1;
+                };
+                step(&mut r, MenuKey::Down, "the Title's next row");
+                step(&mut r, MenuKey::Down, "the Title's next row");
+                r.focus_on(2);
+                r.menu(MenuKey::Act);
+                r.focus_on(2);
+                r.menu(MenuKey::Act);
+                assert_eq!(r.screen(), "settings-page");
+                r.advance(5_000);
+                r.pass();
+                let last = screens::items(&r.app, &mut r.h).len() - 1;
+                for _ in 0..last {
+                    if r.app.focus() == last {
+                        break;
+                    }
+                    step(&mut r, MenuKey::Down, "Looks' next row");
+                }
+                assert!(moves > 6, "{moves} moves");
+            }
+        }
+    }
 }
 
 /// A pass that may be refreshed fast adds no gray: the results a play pass leaves for in the same call show no
@@ -1925,11 +2185,26 @@ fn grays_wait_for_a_pass_at_full_depth() {
     r.menu(MenuKey::Back);
     assert!(wall_rects(&r.h) > 0, "long after play a key's pass is at full depth");
     assert_eq!(r.h.redraw, None);
-    // None: nothing to wait for, nothing asked.
+    // None: nothing to wait for, nothing asked (on Mode select: the Title's wordmark has shades of its own, which a
+    // pass that may be fast holds back and asks for).
+    assert_eq!(r.screen(), "mode-select");
     r.app.save.settings.set(SettingId::Wallpaper, 0);
     r.app.fast_at = Some(r.h.clock as u32);
-    r.menu(MenuKey::Back);
+    r.menu(MenuKey::Down);
     assert_eq!((wall_rects(&r.h), r.h.redraw), (0, None));
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "title");
+    assert!(shades_of(&r.h).is_empty(), "the wordmark's shades wait for a pass at full depth");
+    assert_eq!(r.h.redraw, Some(screens::GRAYS_WAIT_MS as i32));
+    r.advance(screens::GRAYS_WAIT_MS as i64);
+    r.pass();
+    assert!(!shades_of(&r.h).is_empty());
+    assert_eq!(r.h.redraw, None);
+}
+
+/// The shades of a pass: its fills in the banner's and the borders' grays (0x40, 0x80, 0xC0).
+fn shades_of(h: &RecHost) -> Vec<Cmd> {
+    h.commands.iter().filter(|c| matches!(c, Cmd::FillRect { gray: 0x40 | 0x80 | 0xC0, .. })).cloned().collect()
 }
 
 /// A new result opens on Again, wherever the last results were left: a race that makes the board (Again under a
@@ -2096,11 +2371,15 @@ impl Panel {
 /// own depth), and 100 ms after it a mode opened, its block smaller than Mode select's: the motifs Mode select's
 /// block hid are held back, and a pass asked for adds them. Then keys 1.4 s apart; a capture that times out in a
 /// pass asked for, and another opened 1 s after it; from there keys 300 ms apart to Looks, where the wallpaper
-/// changes in a pass refreshed fast. At the end every gray is drawn and nothing more is asked for.
+/// changes in a pass refreshed fast, and after the pass that draws it, the screen border (to one with shades). At the
+/// end every gray is drawn and nothing more is asked for.
 #[test]
 fn a_pass_the_host_may_refresh_fast_adds_no_gray() {
     use crate::text::Str;
     let mut r = Rig::new(1860, 2480);
+    // (no screen border until Looks, where one is chosen: the band takes the room the motifs of a page as long as
+    // Looks would have)
+    r.app.save.settings.set(SettingId::ScreenBorder, 0);
     r.h.keys_fast = 1;
     from_title_to_play(&mut r);
     r.advance(1_500);
@@ -2185,9 +2464,23 @@ fn a_pass_the_host_may_refresh_fast_adds_no_gray() {
     assert_eq!(p.fast, fast + 1, "the host refreshes the new wallpaper's pass fast");
     assert_eq!(wall_rects(&r.h), 0, "a pass the host may refresh fast draws no new wallpaper");
     assert!(r.h.redraw.is_some());
-    p.wait(&mut r, 10_000);
+    let due = p.due.expect("a pass at full depth asked for");
+    p.until(&mut r, due);
     assert!(wall_rects(&r.h) > 0, "the new wallpaper is drawn at full depth");
-    // At the end: every gray drawn, nothing asked for, and a pass long after draws the same.
+    // A screen border with shades (Catedral's glass and columns), two choices on from None, in passes refreshed
+    // fast (the pass asked for refreshed something): its ink at once, its shades and the motifs it no longer covers
+    // held back for a pass at full depth.
+    let row = r.item(&settings::setting_label(r.app.lang, setting_def(SettingId::ScreenBorder)));
+    let fast = p.fast;
+    p.focus(&mut r, 300, row);
+    p.key(&mut r, 300, keys::RIGHT, "the Verja border");
+    p.key(&mut r, 300, keys::RIGHT, "the Catedral border");
+    assert_eq!(r.app.save.settings.border(), game_play::settings::Border::Catedral);
+    assert!(p.fast >= fast + 3, "the host refreshes those passes fast");
+    assert!(shades_of(&r.h).is_empty(), "a pass the host may refresh fast draws none of the border's shades");
+    assert!(r.h.redraw.is_some());
+    p.wait(&mut r, 10_000);
+    assert!(!shades_of(&r.h).is_empty(), "the border's shades are drawn at full depth");
     p.wait(&mut r, 10_000);
     assert_eq!(p.due, None);
     let settled = grays_of(&r.h.commands);

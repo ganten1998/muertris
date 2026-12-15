@@ -16,29 +16,8 @@
 
 use crate::abi::Host;
 
-/// A quarter of paper.
-pub const PAPER: u8 = 255;
-
-/// The grays of a cell's quarters: upper left, upper right, lower left, lower right (`PAPER` for paper).
-pub const fn quarters(c: char) -> [u8; 4] {
-    const K: u8 = 0;
-    const P: u8 = PAPER;
-    match c {
-        '█' | 'X' => [K, K, K, K],
-        '▀' => [K, K, P, P],
-        '▄' => [P, P, K, K],
-        '▌' => [K, P, K, P],
-        '▐' => [P, K, P, K],
-        '▘' => [K, P, P, P],
-        '▝' => [P, K, P, P],
-        '▖' => [P, P, K, P],
-        '▗' => [P, P, P, K],
-        '▓' => [0x40; 4],
-        '▒' => [0x80; 4],
-        '░' => [0xC0; 4],
-        _ => [P; 4],
-    }
-}
+// (the cells' quarters, the screen borders' too: `render::take`)
+pub use crate::render::take::{quarters, PAPER};
 
 /// Whether a quarter's gray is a shade (neither ink nor paper).
 const fn is_shade(g: u8) -> bool {

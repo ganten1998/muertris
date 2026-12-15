@@ -172,6 +172,7 @@ pub enum SettingId {
     HoldSize = 43,
     HoldPlace = 44,
     Wallpaper = 45,
+    ScreenBorder = 46,
     Pace = 50,
     CleanEvery = 51,
     Pulse = 52,
@@ -230,6 +231,7 @@ impl SettingId {
             43 => HoldSize,
             44 => HoldPlace,
             45 => Wallpaper,
+            46 => ScreenBorder,
             50 => Pace,
             51 => CleanEvery,
             52 => Pulse,
@@ -374,6 +376,8 @@ const WALLPAPERS: Kind = choice(&[
     TextId::C_TALAVERA,
     TextId::C_PETALS,
 ]);
+// (the judge's top three of the border takes, in the judge's order; the owner may make another the default)
+const BORDERS: Kind = choice(&[TextId::C_NO_BORDER, TextId::C_VERJA, TextId::C_CATEDRAL, TextId::C_TRACERIA]);
 const CLEANS: Kind = choice(&[TextId::C_PAUSES_ONLY, TextId::C_EVERY_10, TextId::C_EVERY_20, TextId::C_EVERY_40]);
 const LANGS: Kind = choice(&[TextId::C_ENGLISH, TextId::C_SPANISH]);
 const CURVES: Kind = choice(&[TextId::C_STANDARD, TextId::C_GENTLE, TextId::C_STEEP]);
@@ -388,7 +392,7 @@ const DIG_ROWS: Kind = choice(&[TextId::V_10_ROWS, TextId::V_18_ROWS, TextId::V_
 const PACES: Kind = choice(&[TextId::V_GENTLE_PACE, TextId::V_STANDARD_PACE, TextId::V_FIERCE_PACE]);
 
 /// The number of settings.
-const DEF_COUNT: usize = 52;
+const DEF_COUNT: usize = 53;
 
 static DEFS: [SettingDef; DEF_COUNT] = {
     use Page as P;
@@ -458,6 +462,8 @@ static DEFS: [SettingDef; DEF_COUNT] = {
         def(I::HoldPlace, L, S::Look, HOLD_PLACES, 0, X::S_HOLD_PLACE, X::H_HOLD_PLACE),
         // (the menus' wallpaper, Marigolds by default: DESIGN.md 8.8)
         def(I::Wallpaper, L, S::Look, WALLPAPERS, 1, X::S_WALLPAPER, X::H_WALLPAPER),
+        // (the menus' screen border, Verja by default: DESIGN.md 8.8)
+        def(I::ScreenBorder, L, S::Look, BORDERS, 1, X::S_SCREEN_BORDER, X::H_SCREEN_BORDER),
         // (50 needs a host whose floor for asked-for passes allows it; the app holds the pace to that floor, so 50
         // on a host that holds requests to 100 plays as 100: DESIGN.md 8.5. Any whole pace from 50 to 400 is typed
         // in: the pacer works at every one)
@@ -652,6 +658,19 @@ pub enum Wallpaper {
     Petals,
 }
 
+/// The menus' screen border: none (the menus as in 0.3.0), or an ornate band around the body's edges whose corner
+/// ornament also takes the corners of the centred block's frame (DESIGN.md 8.8). Never in play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Border {
+    None,
+    /// A wrought-iron gate: spear and fleur-de-lis pickets under a scrolled crest (the default).
+    Verja,
+    /// A cathedral nave: lancet windows glazed like the logo's M, ringed columns, rose windows in the corners.
+    Catedral,
+    /// Gothic tracery: a black stone parapet pierced with quatrefoils, pinnacles at the corners.
+    Traceria,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grid {
     None,
@@ -827,6 +846,16 @@ impl Settings {
             4 => Wallpaper::Talavera,
             5 => Wallpaper::Petals,
             _ => Wallpaper::None,
+        }
+    }
+
+    /// The menus' screen border.
+    pub fn border(&self) -> Border {
+        match self.get(SettingId::ScreenBorder) {
+            1 => Border::Verja,
+            2 => Border::Catedral,
+            3 => Border::Traceria,
+            _ => Border::None,
         }
     }
 
@@ -1109,6 +1138,8 @@ mod tests {
         assert_eq!((d.looks().hold_size, d.looks().hold_place), (HoldSize::Standard, HoldPlace::LeftTop));
         assert_eq!(d.looks().hold_size.of_cell(), (3, 5));
         assert_eq!(d.wallpaper(), Wallpaper::Marigolds);
+        // (the menus' screen border: the judge's first pick)
+        assert_eq!(d.border(), Border::Verja);
         assert_eq!(d.general(), General { lang: Lang::En, countdown: true, restart_hold: true });
     }
 
@@ -1140,6 +1171,12 @@ mod tests {
         s.set(SettingId::Wallpaper, 4);
         assert_eq!((s.looks().hold_size, s.looks().hold_place), (HoldSize::BoardCell, HoldPlace::RightAboveNext));
         assert_eq!(s.wallpaper(), Wallpaper::Talavera);
+        for (v, b) in [(0, Border::None), (1, Border::Verja), (2, Border::Catedral), (3, Border::Traceria)] {
+            s.set(SettingId::ScreenBorder, v);
+            assert_eq!(s.border(), b);
+        }
+        s.set(SettingId::ScreenBorder, 9);
+        assert_eq!(s.border(), Border::Traceria, "held to the last choice");
         assert_eq!(s.screen().clean_every_lines, 40);
         assert_eq!(s.general().lang, Lang::Es);
     }
@@ -1152,10 +1189,11 @@ mod tests {
         s.set(SettingId::Ghost, 0);
         s.set(SettingId::CarreraLines, 2);
         s.set(SettingId::Language, 1);
-        // (hold's size and place and the wallpaper are looks)
+        // (hold's size and place, the wallpaper and the screen border are looks)
         s.set(SettingId::HoldSize, 3);
         s.set(SettingId::HoldPlace, 3);
         s.set(SettingId::Wallpaper, 0);
+        s.set(SettingId::ScreenBorder, 2);
         for m in ModeId::ALL {
             assert!(s.is_standard_for(m), "{m:?}");
         }
@@ -1264,6 +1302,7 @@ mod tests {
         assert_eq!(s.looks().skin, Skin::Symbols);
         assert_eq!((s.looks().hold_size, s.looks().hold_place), (HoldSize::Standard, HoldPlace::LeftTop));
         assert_eq!(s.wallpaper(), Wallpaper::Marigolds);
+        assert_eq!(s.border(), Border::Verja);
         // (and written again, the same values come back)
         let mut out = Vec::new();
         s.encode_values(&mut out, true);

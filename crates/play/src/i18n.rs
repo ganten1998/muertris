@@ -179,6 +179,11 @@ strings! {
     H_HOLD_PLACE: "Where the held piece sits beside the board.", "Dónde va la pieza guardada junto al tablero.";
     S_WALLPAPER: "Wallpaper", "Textura de fondo";
     H_WALLPAPER: "A quiet pattern around the menus.", "Un dibujo discreto alrededor de los menús.";
+    S_SCREEN_BORDER: "Screen border", "Borde de pantalla";
+    H_SCREEN_BORDER: "An ornate border around the menus: an iron gate, a cathedral's windows and columns, or stone \
+                      tracery.",
+        "Un borde ornamentado alrededor de los menús: una verja de hierro, las ventanas y columnas de una catedral, \
+         o tracería de piedra.";
     S_PACE: "Screen pace", "Ritmo de pantalla";
     H_PACE: "How often a part of the screen may change. Raise it if moves arrive in bursts. 50 ms needs a Grimoire \
              that allows it; on one that does not, it plays as 100.",
@@ -257,6 +262,11 @@ strings! {
     C_CANDLES: "Candles", "Velas";
     C_TALAVERA: "Talavera tiles", "Azulejos de Talavera";
     C_PETALS: "Petals", "Pétalos";
+    // (the screen borders keep the names of their takes in both languages, as the modes do)
+    C_NO_BORDER: "None", "Ninguno";
+    C_VERJA: "Verja", "Verja";
+    C_CATEDRAL: "Catedral", "Catedral";
+    C_TRACERIA: "Tracería", "Tracería";
     C_PAUSES_ONLY: "At pauses only", "Solo en pausas";
     C_EVERY_10: "Every 10 lines", "Cada 10 líneas";
     C_EVERY_20: "Every 20 lines", "Cada 20 líneas";
