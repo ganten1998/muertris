@@ -63,6 +63,9 @@ pub struct Take {
     pub mids: [Option<Art>; 4],
     /// The block's corner ornament at its four corners, as `corners`.
     pub block_corners: Option<[Art; 4]>,
+    /// The paper each of them closes in, when it closes any in (a ring's hollow): cleared to paper before it, so
+    /// the frame's rules under it do not show through.
+    pub block_hollows: Option<[Art; 4]>,
     /// Whether the band has a shade (a gray a pass that may be refreshed fast holds back).
     pub band_shades: bool,
     /// Whether the block's corner ornament has one.
@@ -422,7 +425,7 @@ pub fn corner_cell(t: &Take, c: i32, reach: i32) -> i32 {
 }
 
 /// The rectangles of the block's corner ornaments on the frame `r`, `cell` their cell (`corner_cell`): mirrored to
-/// the four corners, a third of each outside the frame. Ink is 0.
+/// the four corners, a third of each outside the frame; each after the paper it closes in (`PAPER`). Ink is 0.
 pub fn corner_fills(t: &Take, r: Rect, cell: i32) -> Vec<Fill> {
     let mut out = Vec::new();
     let Some(arts) = &t.block_corners else { return out };
@@ -431,17 +434,30 @@ pub fn corner_fills(t: &Take, r: Rect, cell: i32) -> Vec<Fill> {
     let (left, right) = (r.x - ox, r.right() - bw + ox);
     let (top, foot) = (r.y - oy, r.bottom() - bh + oy);
     for (k, x, y) in [(0, left, top), (1, right, top), (2, left, foot), (3, right, foot)] {
+        if let Some(hollows) = &t.block_hollows {
+            let from = out.len();
+            art_fills(&hollows[k], x, y, cell, &mut out);
+            for f in &mut out[from..] {
+                f.gray = PAPER;
+            }
+        }
         art_fills(&arts[k], x, y, cell, &mut out);
     }
     out
 }
 
-/// Draws the block's corner ornaments on the frame `r` (over its rules, which show through their paper), ink in
-/// `ink`, their shades only with `shades`; returns how many rectangles it drew.
-pub fn draw_corners(host: &mut dyn Host, t: &Take, r: Rect, cell: i32, shades: bool, ink: i32) -> usize {
+/// Draws the block's corner ornaments on the frame `r`, ink in `ink`, the paper they close in in `paper` (a ring
+/// caps the rules' joint, its hollow clear), their shades only with `shades`; returns how many rectangles it drew.
+/// The frame's rules show through the paper around an ornament, and run on into it.
+pub fn draw_corners(host: &mut dyn Host, t: &Take, r: Rect, cell: i32, shades: bool, ink: i32, paper: i32) -> usize {
     let mut n = 0;
     for f in corner_fills(t, r, cell).iter().filter(|f| drawn(f, shades)) {
-        host.fill_rect(f.r.x, f.r.y, f.r.w, f.r.h, if f.gray == 0 { ink } else { f.gray as i32 });
+        let g = match f.gray {
+            PAPER => paper,
+            0 => ink,
+            g => g as i32,
+        };
+        host.fill_rect(f.r.x, f.r.y, f.r.w, f.r.h, g);
         n += 1;
     }
     n
@@ -522,6 +538,12 @@ mod tests {
             for k in 0..4 {
                 same(&format!("{b:?} block corner {k}"), &x[k], &y[k]);
             }
+            assert_eq!(t.block_hollows.is_some(), p.block_hollows.is_some(), "{b:?} block hollows");
+            if let (Some(x), Some(y)) = (&t.block_hollows, &p.block_hollows) {
+                for k in 0..4 {
+                    same(&format!("{b:?} block hollow {k}"), &x[k], &y[k]);
+                }
+            }
             assert_eq!((t.band_shades, t.corner_shades), (p.band_has_shades(), p.corners_have_shades()), "{b:?}");
             let (cw, ch) = t.corner_cells();
             assert_eq!((t.top.rows, t.left.cols), (ch as usize, cw as usize), "{b:?}");
@@ -584,9 +606,10 @@ mod tests {
         assert_eq!(art.mirror_y(), take::Art::from_rows(&by_chars_y));
         assert_eq!(art.mirror_x().mirror_x(), art);
         assert_eq!(art.mirror_y().mirror_y(), art);
-        // (each take's three other corners, and its block corner's, are the first's mirrors)
+        // (each take's three other corners, and its block corner's and their hollows, are the first's mirrors)
         for (b, p, _) in all() {
-            for c in [&p.corners, p.block_corners.as_ref().expect("a block corner")] {
+            let block = [p.block_corners.as_ref(), p.block_hollows.as_ref()];
+            for c in [&p.corners].into_iter().chain(block.into_iter().flatten()) {
                 assert_eq!(c[1].mirror_x(), c[0], "{b:?}");
                 assert_eq!(c[2].mirror_y(), c[0], "{b:?}");
                 assert_eq!(c[3].mirror_x().mirror_y(), c[0], "{b:?}");
@@ -638,9 +661,13 @@ mod tests {
         }
     }
 
-    /// The border as the takes' renderer draws it, cell by cell from the parsed take: the corners, the top and the
-    /// foot (the fill's columns, the units, the fill's columns), the sides likewise, each piece cut to its share;
-    /// then each medallion over its box of paper.
+    /// The border cell by cell from the parsed take, quarter by quarter as the takes' renderer (`borders.py`, the
+    /// judge's slideshow) draws cells: the corners, the top and the foot (the fill's columns, the units, the fill's
+    /// columns), the sides likewise, then each medallion over its box of paper. Each piece is cut to its share, as
+    /// the app cuts it and the renderer does not: the renderer cuts a fill only at the band's ends, so the last
+    /// column of a leading fill runs on under the first unit, where the unit's paper would show it. The same pixels
+    /// while a take's fill matches the edge of its unit, as the three do; a take whose fill does not would look
+    /// otherwise in the slideshow than in the app, and this would not tell.
     fn by_cells(t: &take::Take, w: i32, h: i32, c: i32, shades: bool) -> Canvas {
         let mut cv = Canvas::new(w, h);
         let (cw, ch) = (t.corners[0].cols as i32, t.corners[0].rows as i32);
@@ -793,6 +820,68 @@ mod tests {
             }
         }
         println!("the busiest border: {} rectangles ({})", worst.0, worst.1);
+    }
+
+    /// A block corner ornament that closes paper in, Tracería's ring, clears it before its ink: the frame's rules
+    /// under it do not show through its hollow, and the ring caps their joint. Verja's and Catedral's bosses close
+    /// none in, and the rules show through the paper around them as before.
+    #[test]
+    fn a_ring_s_hollow_is_cleared_over_the_frame() {
+        for (b, p, t) in all() {
+            let ring = &p.block_corners.as_ref().expect("a block corner")[0];
+            assert_eq!(ring.enclosed().has_ink(), b == Border::Traceria, "{b:?}");
+            assert_eq!(t.block_hollows.is_some(), b == Border::Traceria, "{b:?}");
+        }
+        let (_, p, t) = all().into_iter().find(|(b, ..)| *b == Border::Traceria).expect("Tracería");
+        let ring = &p.block_corners.as_ref().expect("its ring")[0];
+        // (its middle row's four cells, and the halves over and under the middle two)
+        assert_eq!(ring.enclosed(), take::Art::from_rows(&["  ▄▄  ", " ████ ", "  ▀▀  "]));
+        for (w, h) in SIZES {
+            // (at the cell the menus draw it at, `ui::Deco::corners`)
+            let u = crate::render::ornaments::frame_unit(w, h);
+            let cell = corner_cell(t, t.base_cell(w, h), crate::render::ornaments::frame_outer(u));
+            let r = Rect::new(w / 4, h / 4, w / 2, h / 2);
+            let fills = corner_fills(t, r, cell);
+            // (the frame's two rules under the ornaments, as `ornaments::frame_with` draws them, then the corners)
+            let mut cv = Canvas::new(w, h);
+            for (inset, th) in [(0, 2 * u), (4 * u, u)] {
+                let o = Rect::new(r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset);
+                for side in [
+                    Rect::new(o.x, o.y, o.w, th),
+                    Rect::new(o.x, o.bottom() - th, o.w, th),
+                    Rect::new(o.x, o.y, th, o.h),
+                    Rect::new(o.right() - th, o.y, th, o.h),
+                ] {
+                    cv.fill(side, 0);
+                }
+            }
+            for f in &fills {
+                cv.fill(f.r, f.gray);
+            }
+            // (each corner's hollow, whole: 12 cells' worth of quarters, all paper)
+            let hollows: Vec<Rect> = fills.iter().filter(|f| f.gray == PAPER).map(|f| f.r).collect();
+            let area: i32 = hollows.iter().map(|r| r.w * r.h).sum();
+            assert_eq!(area, 4 * 12 * cell * cell, "{w}x{h} cell {cell}");
+            for hr in &hollows {
+                for y in hr.y..hr.bottom() {
+                    for x in hr.x..hr.right() {
+                        assert_eq!(cv.px[(y * w + x) as usize], PAPER, "{w}x{h} cell {cell}: a rule at ({x}, {y})");
+                    }
+                }
+            }
+            // (drawn: the hollow in the pass's paper, the ring in its ink)
+            let mut host = crate::abi::RecHost::new(w, h);
+            let n = draw_corners(&mut host, t, r, cell, true, 0, 250);
+            assert_eq!(n, fills.len());
+            let grays: Vec<i32> = host
+                .commands
+                .iter()
+                .filter_map(|c| if let crate::abi::Cmd::FillRect { gray, .. } = *c { Some(gray) } else { None })
+                .collect();
+            assert_eq!(grays.len(), n);
+            assert!(grays.iter().all(|&g| g == 0 || g == 250), "{grays:?}");
+            assert_eq!(grays.iter().filter(|&&g| g == 250).count(), hollows.len());
+        }
     }
 
     /// The block's corner ornament is mirrored to the four corners of the frame, a third of it outside, and no

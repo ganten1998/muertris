@@ -180,6 +180,51 @@ impl Art {
     pub fn has_shades(&self) -> bool {
         self.cells.iter().flatten().any(|&g| g != 0 && g != PAPER)
     }
+
+    /// Whether any quarter is drawn (ink or a shade).
+    pub fn has_ink(&self) -> bool {
+        self.runs.iter().any(|r| !r.is_empty())
+    }
+
+    /// The paper the art closes in, as art: ink in each quarter of paper that no way through paper, quarter to
+    /// quarter side by side, joins to the art's edge (a ring's hollow), paper elsewhere.
+    pub fn enclosed(&self) -> Art {
+        let (qw, qh) = (2 * self.cols, 2 * self.rows);
+        let paper = |x: usize, y: usize| self.at(x / 2, y / 2)[(y % 2) * 2 + x % 2] == PAPER;
+        // (the paper an edge's quarters reach, spread to its neighbours)
+        let mut open = vec![false; qw * qh];
+        let mut todo: Vec<(usize, usize)> = Vec::new();
+        for y in 0..qh {
+            for x in 0..qw {
+                if (x == 0 || y == 0 || x + 1 == qw || y + 1 == qh) && paper(x, y) {
+                    open[y * qw + x] = true;
+                    todo.push((x, y));
+                }
+            }
+        }
+        while let Some((x, y)) = todo.pop() {
+            for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+                if nx < qw && ny < qh && !open[ny * qw + nx] && paper(nx, ny) {
+                    open[ny * qw + nx] = true;
+                    todo.push((nx, ny));
+                }
+            }
+        }
+        let cells = (0..self.rows * self.cols)
+            .map(|k| {
+                let (r, c) = (k / self.cols, k % self.cols);
+                core::array::from_fn(|i| {
+                    let (x, y) = (2 * c + i % 2, 2 * r + i / 2);
+                    if paper(x, y) && !open[y * qw + x] {
+                        0
+                    } else {
+                        PAPER
+                    }
+                })
+            })
+            .collect();
+        Art::of_cells(self.cols, self.rows, cells)
+    }
 }
 
 /// A border's take parsed: its parts, the mirrors made.
@@ -201,6 +246,9 @@ pub struct Take {
     pub mids: [Option<Art>; 4],
     /// The block's corner ornament at its four corners, as `corners`.
     pub block_corners: Option<[Art; 4]>,
+    /// The paper each of them closes in (`Art::enclosed`), when it closes any in: drawn as paper before the ornament,
+    /// so the frame's rules under it do not show through its hollow.
+    pub block_hollows: Option<[Art; 4]>,
 }
 
 /// The four mirrors of a top-left art: as it is, then mirrored for the top right, the bottom left, the bottom right.
@@ -332,6 +380,8 @@ impl Take {
         let bottom_mid = get("bottom-mid").or_else(|| top_mid.as_ref().map(Art::mirror_y));
         let side_mid = get("side-mid");
         let side_mid_r = side_mid.as_ref().map(Art::mirror_x);
+        let block_corners = get("block-corner").map(|a| four(&a));
+        let block_hollows = block_corners.as_ref().map(|c| c.each_ref().map(Art::enclosed)).filter(|h| h[0].has_ink());
         Ok(Take {
             name,
             idea,
@@ -345,7 +395,8 @@ impl Take {
             top_fill,
             left_fill,
             mids: [top_mid, bottom_mid, side_mid, side_mid_r],
-            block_corners: get("block-corner").map(|a| four(&a)),
+            block_corners,
+            block_hollows,
         })
     }
 
@@ -378,10 +429,11 @@ impl Take {
         let mids: Vec<String> =
             self.mids.iter().map(|m| m.as_ref().map_or("None".into(), |a| format!("Some({})", art(a)))).collect();
         let block = self.block_corners.as_ref().map_or("None".into(), |c| format!("Some({})", four(c)));
+        let hollows = self.block_hollows.as_ref().map_or("None".into(), |c| format!("Some({})", four(c)));
         format!(
             "Take {{ border: Border::{border}, name: {:?}, corners: {}, top: {}, bottom: {}, left: {}, right: {}, \
              top_fill: {}, bottom_fill: {}, left_fill: {}, right_fill: {}, mids: [{}], block_corners: {}, \
-             band_shades: {}, corner_shades: {} }}",
+             block_hollows: {}, band_shades: {}, corner_shades: {} }}",
             self.name,
             four(&self.corners),
             art(&self.top),
@@ -394,6 +446,7 @@ impl Take {
             art(&self.right_fill),
             mids.join(", "),
             block,
+            hollows,
             self.band_has_shades(),
             self.corners_have_shades(),
         )

@@ -182,8 +182,9 @@ pub fn motif_step(w: i32, h: i32) -> i32 {
 }
 
 /// A wallpaper over the body `w` x `h` in `gray`, a motif wherever its square keeps clear of every rectangle in
-/// `clear` (the centred block and its frame, the Title's banner) and inside the body. Returns how many rectangles
-/// it drew (at most `WALLPAPER_MOTIFS * MOTIF_RECTS`).
+/// `clear` (the centred block and its frame, the screen border's band) and inside the body, and so do its mirror
+/// images across the body's middles. Returns how many rectangles it drew (at most `WALLPAPER_MOTIFS *
+/// MOTIF_RECTS`).
 pub fn wallpaper(host: &mut dyn Host, kind: Wallpaper, w: i32, h: i32, clear: &[Rect], gray: i32, paper: i32) -> usize {
     if kind == Wallpaper::None {
         return 0;
@@ -194,31 +195,47 @@ pub fn wallpaper(host: &mut dyn Host, kind: Wallpaper, w: i32, h: i32, clear: &[
     // Half-drop rows (each other column half a step lower) for the flowers, candles and petals; the tiles and the
     // strings of flags stand in straight rows.
     let drop = !matches!(kind, Wallpaper::Talavera | Wallpaper::PapelPicado);
-    // The grid is centred on the body (a motif at its middle, the half-drop by the column's distance from it), so
-    // the pattern is the same on both sides of a centred block and above and below it.
+    // The grid is centred on the body: a motif at its middle, and in a half-drop column the rows half a step below
+    // and above it, then a step apart, so they mirror (a step an odd number of px long has no exact half).
     let (mid_x, mid_y) = (w / 2, h / 2);
+    let at = |col: i32, row: i32| {
+        let cy = match (drop && col.rem_euclid(2) == 1, row >= 0) {
+            (true, true) => mid_y + step / 2 + row * step,
+            (true, false) => mid_y - step / 2 + (row + 1) * step,
+            (false, _) => mid_y + row * step,
+        };
+        (mid_x + col * step, cy)
+    };
+    // (what the motif draws, and around it a quarter of a step of room each way, so no motif touches a block; a
+    // flag's string reaches its neighbours', so the strings run on)
+    let (reach, pad) = if kind == Wallpaper::PapelPicado { (step / 2, m) } else { (3 * m, step / 4) };
+    let body = Rect::new(0, 0, w, h);
+    let keeps_clear = |col: i32, row: i32| {
+        let (cx, cy) = at(col, row);
+        let drawn = Rect::new(cx - reach, cy - 3 * m, 2 * reach, 6 * m);
+        let room = Rect::new(drawn.x - pad, drawn.y - step / 4, drawn.w + 2 * pad, drawn.h + 2 * (step / 4));
+        body.holds(&drawn) && !clear.iter().any(|c| c.overlaps(&room))
+    };
     let cols = w / 2 / step + 1;
     let rows = h / 2 / step + 2;
-    let body = Rect::new(0, 0, w, h);
     let mut motifs = 0;
     let mut n = 0;
     'grid: for row in -rows..=rows {
         for col in -cols..=cols {
-            let odd = col.rem_euclid(2) == 1;
-            let cx = mid_x + col * step;
-            let cy = mid_y + row * step + if drop && odd { step / 2 } else { 0 };
-            // (what the motif draws, and around it a quarter of a step of room, so no motif touches a block; a
-            // flag's string reaches its neighbours', so the strings run on)
-            let (reach, pad) = if kind == Wallpaper::PapelPicado { (step / 2, m) } else { (3 * m, step / 4) };
-            let drawn = Rect::new(cx - reach, cy - 3 * m, 2 * reach, 6 * m);
-            let room = Rect::new(drawn.x - pad, drawn.y - step / 4, drawn.w + 2 * pad, drawn.h + step / 2);
-            if !body.holds(&drawn) || clear.iter().any(|c| c.overlaps(&room)) {
+            // A motif is drawn only where its mirror images keep clear too: the same row on the other side, and the
+            // row that mirrors it on the other side of the middle (a half-drop column's counted from its first row
+            // below the middle). The pattern is then the same on all four sides of a centred block, which a block
+            // an odd number of px across, half a px off the body's middle, would otherwise break by a motif on one
+            // side.
+            let flip = if drop && col.rem_euclid(2) == 1 { -row - 1 } else { -row };
+            if ![(col, row), (-col, row), (col, flip), (-col, flip)].into_iter().all(|(c, r)| keeps_clear(c, r)) {
                 continue;
             }
             if motifs >= WALLPAPER_MOTIFS {
                 break 'grid;
             }
             motifs += 1;
+            let (cx, cy) = at(col, row);
             n += motif(host, kind, cx, cy, m, step, (col + row).rem_euclid(2), gray, paper);
         }
     }
@@ -278,6 +295,52 @@ fn motif(
             3
         }
     }
+}
+
+/// A motif's box: (left, top, right, bottom). For the tests.
+#[cfg(test)]
+pub(crate) type MotifBox = (i32, i32, i32, i32);
+
+/// Each motif's box in a pass's commands of a wallpaper of `kind` drawn in `gray` (its rectangles in that gray, a
+/// motif's together). For the tests.
+#[cfg(test)]
+pub(crate) fn motif_boxes(commands: &[crate::abi::Cmd], kind: Wallpaper, gray: i32) -> Vec<MotifBox> {
+    use crate::abi::Cmd;
+    // (the rectangles of a motif in the wallpaper's gray: a marigold's heart and a flag's notch are paper)
+    let per = match kind {
+        Wallpaper::Candles | Wallpaper::Petals => 3,
+        _ => 2,
+    };
+    let grays: Vec<MotifBox> = commands
+        .iter()
+        .filter_map(|c| match *c {
+            Cmd::FillRect { x, y, w, h, gray: g } | Cmd::OutlineRect { x, y, w, h, gray: g, .. } if g == gray => {
+                Some((x, y, x + w, y + h))
+            }
+            _ => None,
+        })
+        .collect();
+    let union = |b: MotifBox, r: &MotifBox| (b.0.min(r.0), b.1.min(r.1), b.2.max(r.2), b.3.max(r.3));
+    grays.chunks(per).map(|m| m.iter().fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), union)).collect()
+}
+
+/// The motifs in `boxes` (`motif_boxes`) whose mirror image across a middle of the body `w` x `h` has no motif:
+/// each with "left and right" or "above and below". A box's middle counts by twice its value, so a half px counts:
+/// a motif or a body an odd number of px across has no exact middle, and its mirror stands a px off. For the tests.
+#[cfg(test)]
+pub(crate) fn unmirrored(boxes: &[MotifBox], w: i32, h: i32) -> Vec<(MotifBox, &'static str)> {
+    let mut out = Vec::new();
+    for &b in boxes {
+        let across = boxes.iter().any(|o| (o.1, o.3) == (b.1, b.3) && (2 * w - (b.0 + b.2) - (o.0 + o.2)).abs() <= 2);
+        let down = boxes.iter().any(|o| (o.0, o.2) == (b.0, b.2) && (2 * h - (b.1 + b.3) - (o.1 + o.3)).abs() <= 2);
+        if !across {
+            out.push((b, "left and right"));
+        }
+        if !down {
+            out.push((b, "above and below"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -373,38 +436,43 @@ mod tests {
         println!("the busiest wallpaper: {worst} rectangles");
     }
 
-    /// The pattern is centred on the body: around a centred block every motif on the left has its mirror image's
-    /// place filled on the right (to a pixel: a motif an odd number of pixels wide has no exact middle).
+    /// The pattern is centred on the body: around a centred block every motif has its mirror images' places filled,
+    /// left and right and above and below, as many rows above the block as under it. Also around a block an odd
+    /// number of px across or tall, which `ui::block` sets half a px off the body's middle (the bordered Title at
+    /// 1404 x 1872, 1,305 px tall with its ornaments, drew a row more under it than over it), inside a screen
+    /// border's band too.
     #[test]
     fn wallpapers_are_centred_on_the_body() {
         use game_play::settings::Wallpaper as W;
-        for (w, h) in [(1920, 2560), (1860, 2480), (1404, 1872), (2480, 1860), (1200, 900)] {
-            let block = Rect::new(w / 4, h / 4, w / 2, h / 2);
-            for kind in [W::Marigolds, W::PapelPicado, W::Candles, W::Talavera, W::Petals] {
-                let mut host = RecHost::new(w, h);
-                wallpaper(&mut host, kind, w, h, &[block], 170, 255);
-                let per = if kind == W::Talavera { 2 } else { MOTIF_RECTS };
-                // (each motif's box, by twice its middle so a half pixel counts)
-                let middles: Vec<(i32, i32)> = host
-                    .commands
-                    .chunks(per)
-                    .map(|motif| {
-                        let (mut x0, mut x1, mut y0) = (i32::MAX, i32::MIN, i32::MAX);
-                        for c in motif {
-                            if let Cmd::FillRect { x, y, w, .. } | Cmd::OutlineRect { x, y, w, .. } = *c {
-                                (x0, x1, y0) = (x0.min(x), x1.max(x + w), y0.min(y));
-                            }
-                        }
-                        (x0 + x1, y0)
-                    })
-                    .collect();
-                assert!(middles.len() >= 2, "{kind:?} {w}x{h}");
-                for &(m2, y) in &middles {
-                    assert!(
-                        middles.iter().any(|&(o2, oy)| oy == y && (2 * w - m2 - o2).abs() <= 2),
-                        "{kind:?} {w}x{h}: the motif at {} (top {y}) has none opposite it",
-                        m2 / 2
-                    );
+        for (w, h) in [(1920, 2560), (1860, 2480), (1404, 1872), (2480, 1860), (1200, 900), (1201, 901), (777, 1111)] {
+            for (bw, bh, band) in [
+                (w / 2, h / 2, 0),
+                (w / 2 + 1, h / 2 + 1, 0),
+                (w / 2 + 1, h / 2 + 1, 80),
+                ((w * 5 / 6) | 1, (h * 7 / 10) | 1, 80),
+                ((w * 5 / 6) & !1, (h * 7 / 10) & !1, 100),
+            ] {
+                // (centred as `ui::block` centres a frame, the band as `ui::wall_clear` keeps it clear)
+                let block = Rect::new((w - bw) / 2, (h - bh) / 2, bw, bh);
+                let clear = [
+                    block,
+                    Rect::new(0, 0, w, band),
+                    Rect::new(0, h - band, w, band),
+                    Rect::new(0, 0, band, h),
+                    Rect::new(w - band, 0, band, h),
+                ];
+                for kind in [W::Marigolds, W::PapelPicado, W::Candles, W::Talavera, W::Petals] {
+                    let mut host = RecHost::new(w, h);
+                    wallpaper(&mut host, kind, w, h, &clear, 170, 255);
+                    let boxes = motif_boxes(&host.commands, kind, 170);
+                    let what = format!("{kind:?} {w}x{h} around {block:?} in a band of {band}");
+                    assert!(boxes.len() >= 2 || bh > h * 2 / 3, "{what}: {} motifs", boxes.len());
+                    let off = unmirrored(&boxes, w, h);
+                    assert!(off.is_empty(), "{what}: {} with no mirror image, the first {:?}", off.len(), off[0]);
+                    // (and as many over the body's middle as under it, the row on the middle aside)
+                    let above = boxes.iter().filter(|b| b.1 + b.3 < h - 2).count();
+                    let below = boxes.iter().filter(|b| b.1 + b.3 > h + 2).count();
+                    assert_eq!(above, below, "{what}: {above} motifs over the middle, {below} under it");
                 }
             }
         }

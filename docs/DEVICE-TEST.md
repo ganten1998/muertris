@@ -120,19 +120,21 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
       Next; Right, below Next) in Settings > Looks: each draws hold where it says, at its size, nothing
       overlapping the board, the statistics, Next or the pause mark, in portrait and landscape.
 - [ ] Wallpaper (Settings > Looks): None, Marigolds, Papel picado, Candles, Talavera tiles, Petals. Each is a
-      light gray pattern around the menus' block, the same on both sides; none on the pause card or in play. Right
-      after a run ends or after a pause from play the wallpaper may come a moment (about 2 s) after the menu, in
-      one more refresh; it never shows as black specks.
+      light gray pattern around the menus' block, the same on both sides and as many rows over it as under it;
+      none on the pause card or in play. Right after a run ends or after a pause from play the wallpaper may come
+      a moment (about 2 s) after the menu, in one more refresh; it never shows as black specks.
 - [ ] Screen border (Settings > Looks): Verja (the default), Catedral, Tracería, None. The border runs along the
       screen's edges on every menu and panel (the Title, the lists, every settings page, an intro, Results,
       Records, Help, About, Controls, a key capture, the number pad), around the wallpaper, with no gap and no
       overlap anywhere along it, the same on both sides; never in play or on the pause card. With a border, the
-      menus' frame has the border's small ornament at its corners in place of the Talavera tiles; with None every
-      menu looks as it did in 0.3.0. Moving the focus never refreshes the border (nothing flashes along the
-      edges). Catedral's glass, columns and corner roses are gray: right after a run ends or after a pause from
-      play they may come a moment (about 2 s) after the menu, as the wallpaper does, and never show as black
-      specks. In portrait and in landscape every block stays centred inside the border; on a small screen a long
-      list may have a page more. Note which border reads best on each device.
+      menus' frame has the border's small ornament at its corners in place of the Talavera tiles (Tracería's a
+      ring with a clear middle, the frame's rules running into it); with None every menu looks as it did in
+      0.3.0. Moving the focus never refreshes the border (nothing flashes along the edges). Catedral's glass,
+      columns and corner roses are gray: right after a run ends or after a pause from play they may come a moment
+      (about 2 s) after the menu, as the wallpaper does, and never show as black specks. In portrait and in
+      landscape every block stays centred inside the border; on a small screen a long list may have a page more,
+      and no page opens on a setting's help line (Screen border's help stands under it). Note which border reads
+      best on each device.
 - [ ] Garbage rows (Cripta) read apart from the pieces in every skin.
 - [ ] Ghost styles (Outline, Dots, Corners) and grids (None, Dots, Lines).
 - [ ] Light on dark (Settings > Looks): play, pause card, the end curtain.

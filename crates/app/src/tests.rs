@@ -1425,6 +1425,31 @@ fn the_title_is_centred_on_the_body() {
     }
 }
 
+/// The wordmark's centre jewel stands on the body's middle at every body size, with every screen border, to half a
+/// px (an odd cell has no exact middle; `brand::LOGO_AXIS`): also where the wordmark is as wide as the block's room
+/// (the Manta's and the Scribe's, either way up), where its swash's last column stands up to half a cell into the
+/// block's padding, never further.
+#[test]
+fn the_logo_s_jewel_is_on_the_body_s_middle() {
+    for (w, h) in BODIES {
+        for border in 0..4u32 {
+            let mut r = Rig::new(w, h);
+            r.app.save.settings.set(SettingId::ScreenBorder, border);
+            r.pass();
+            let (x, _, cell) = r.app.logo_at.expect("the Title drew its wordmark");
+            let jewel = 2 * x + crate::brand::LOGO_AXIS * cell;
+            assert!((jewel - w).abs() <= 1, "{w}x{h} border {border}: the jewel's middle at {}/2", jewel);
+            let frame = r.app.block.expect("the Title's block");
+            let s = ui::Sizes::read(&mut r.h);
+            let (_, pad) = ui::frame_pad(w, h, &s);
+            let (lw, _) = crate::render::banner::size(crate::brand::LOGO, cell);
+            assert!(x >= frame.x + pad, "{w}x{h} border {border}: {x} left of the block's room");
+            let over = x + lw - (frame.right() - pad);
+            assert!(over <= (cell + 1) / 2, "{w}x{h} border {border}: {over} px into the padding at cell {cell}");
+        }
+    }
+}
+
 /// The menus' plain rows and buttons stand in one short centred stack, each label centred: the Title's rows, the
 /// mode list and the settings' pages are drawn as kit buttons (a button's lone label is centred in both themes; a
 /// kit row sets its label at the left beside an icon), all one width per screen, centred on the body.
@@ -1914,6 +1939,38 @@ fn every_wallpaper_stays_within_the_budget_at_the_largest_size() {
         "the busiest menu pass with a wallpaper: {} commands, {} of them the wallpaper's, {} fuel",
         worst.0, worst.1, worst.2
     );
+}
+
+/// The wallpaper around the Title's block is the same above it and under it, and left and right of it, at every
+/// body size, with every screen border and every wallpaper: each motif's mirror images have motifs
+/// (`ornaments::unmirrored`), as many over the block as under it. The bordered Title at 1404 x 1872 drew one row of
+/// marigolds over its block and two under it: the block, 1,305 px tall with its ornaments, stands half a px above
+/// the body's middle, and the half-drop rows and their room were a px lopsided.
+#[test]
+fn the_title_s_wallpaper_is_the_same_above_and_below_the_block() {
+    use crate::render::ornaments::{motif_boxes, unmirrored};
+    for (w, h) in BODIES.into_iter().chain([(1201, 901), (1405, 1873)]) {
+        for border in 0..4u32 {
+            for k in 1..6u32 {
+                let mut r = Rig::new(w, h);
+                r.app.save.settings.set(SettingId::ScreenBorder, border);
+                r.app.save.settings.set(SettingId::Wallpaper, k);
+                r.pass();
+                let kind = r.app.save.settings.wallpaper();
+                let what = format!("{w}x{h} border {border} {kind:?}");
+                let boxes = motif_boxes(&r.h.commands, kind, 170);
+                let off = unmirrored(&boxes, w, h);
+                assert!(off.is_empty(), "{what}: {} with no mirror image, the first {:?}", off.len(), off.first());
+                let b = r.app.block.expect("the Title's block");
+                let above = boxes.iter().filter(|m| m.3 <= b.y).count();
+                let below = boxes.iter().filter(|m| m.1 >= b.bottom()).count();
+                assert_eq!(above, below, "{what}: {above} motifs over the block, {below} under it");
+                if (w, h) == (1404, 1872) {
+                    assert!(above > 0, "{what}: no motif over the block");
+                }
+            }
+        }
+    }
 }
 
 /// A board of five records, each with a replay to watch, on the board Records opens on, from a run's outcome.

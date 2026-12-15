@@ -485,6 +485,8 @@ pub fn height(host: &mut dyn Host, it: &Item, w: i32, s: &Sizes) -> i32 {
 }
 
 /// Lays `items` out in pages from `top` to `bottom` (a pager's room kept at the foot when there is more than one).
+/// A note right under a control (a row, a choice, a number, a field, chips, a button) is about it, as a setting's
+/// help is: the two stand on one page, the page broken before the control where they do not both fit on it.
 pub fn paginate(host: &mut dyn Host, items: &[Item], w: i32, top: i32, bottom: i32, s: &Sizes) -> Pages {
     let heights: Vec<i32> = items.iter().map(|it| height(host, it, w, s)).collect();
     let fits_one = heights.iter().map(|h| h + s.row_gap).sum::<i32>() <= bottom - top + s.row_gap;
@@ -492,7 +494,12 @@ pub fn paginate(host: &mut dyn Host, items: &[Item], w: i32, top: i32, bottom: i
     let mut starts = vec![0];
     let mut used = 0;
     for (i, h) in heights.iter().enumerate() {
-        if used > 0 && used + h > room {
+        let words = |it: &Item| matches!(it.kind, Kind::Note { .. } | Kind::Big);
+        let help = match items.get(i + 1) {
+            Some(next) if !words(&items[i]) && matches!(next.kind, Kind::Note { .. }) => s.row_gap + heights[i + 1],
+            _ => 0,
+        };
+        if used > 0 && used + h + help > room {
             starts.push(i);
             used = 0;
         }
@@ -890,7 +897,7 @@ pub fn draw_block(host: &mut dyn Host, b: &Block, deco: Deco, paper: bool, s: &S
     let corners = deco.corners(b.body, b.unit);
     ornaments::frame_with(host, b.frame, b.unit, s.ink, s.paper, corners.is_none());
     if let Some((t, cell)) = corners {
-        border::draw_corners(host, t, b.frame, cell, deco.corner_shades(b.frame, cell), s.ink);
+        border::draw_corners(host, t, b.frame, cell, deco.corner_shades(b.frame, cell), s.ink, s.paper);
     }
 }
 
@@ -1083,6 +1090,48 @@ mod tests {
         draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
         assert!(h.hit(PREV_ID).is_some());
         assert!(h.hit(p.focus as i32).is_some());
+    }
+
+    /// A note right under a control (a setting's help line) stands on the control's page: where both do not fit,
+    /// the page breaks before the control, so no page opens on the help of a row that ended the page before. A page
+    /// breaks only there: the next row and its help would not have fit on it. Every page height a list may have.
+    #[test]
+    fn a_control_and_the_note_under_it_stand_on_one_page() {
+        let mut h = RecHost::new(1200, 900);
+        let s = Sizes::read(&mut h);
+        // (a settings page: rows and their help, now and then a help of three lines; "Reset this page" at the foot)
+        let mut it = Vec::new();
+        for k in 0..24 {
+            it.push(Item::choice(format!("setting {k}"), "value"));
+            it.push(Item::small(if k % 3 == 0 { "help ".repeat(20) } else { format!("help {k}") }));
+        }
+        it.push(Item::button("Reset this page", false));
+        let n = it.len();
+        for bottom in (400..1600).step_by(7) {
+            let pages = paginate(&mut h, &it, 900, 0, bottom, &s);
+            assert!(pages.count() > 1, "{bottom}");
+            // (the room a page has where a list pages: the pager's kept at the foot)
+            let room = bottom - 110 - s.gap;
+            for p in 0..pages.count() {
+                let used = pages.range(p, n).map(|i| pages.heights[i] + s.row_gap).sum::<i32>() - s.row_gap;
+                assert!(used <= room, "{bottom}: page {p} is {used} px in {room}");
+                if p + 1 == pages.count() {
+                    continue;
+                }
+                let next = pages.starts[p + 1];
+                let note = |i: usize| matches!(it.get(i).map(|x| &x.kind), Some(Kind::Note { .. }));
+                // (but where a row and its help are taller than a page)
+                let alone = |i: usize| pages.heights[i - 1] + s.row_gap + pages.heights[i] > room;
+                assert!(!note(next) || alone(next), "{bottom}: page {} opens on the help of the row before it", p + 1);
+                let pair = pages.heights[next] + if note(next + 1) { s.row_gap + pages.heights[next + 1] } else { 0 };
+                assert!(used + s.row_gap + pair > room, "{bottom}: page {p} broke where the next row and its help fit");
+            }
+        }
+        // (words after words, and a control after a control, break where they stop fitting, as before)
+        let words: Vec<Item> = (0..40).map(|k| Item::note(format!("line {k}"))).collect();
+        let pages = paginate(&mut h, &words, 900, 0, 600, &s);
+        let per = (600 - 110 - s.gap + s.row_gap) / (pages.heights[0] + s.row_gap);
+        assert_eq!(pages.starts[1], per as usize);
     }
 
     /// A field opens with Enter or a tap (on it or on its label), and Left and Right leave it be: no steps.

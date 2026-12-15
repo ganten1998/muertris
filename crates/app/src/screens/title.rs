@@ -82,10 +82,12 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> R
     let b = ui::block(w, h, cw, lh + between + rows_h, &s);
     ui::draw_block(host, &b, deco, false, &s);
     let mut y = b.inner.y;
-    // (its axis, the centre jewel, on the body's middle, where the block's room leaves the half cell it takes:
-    // `brand::LOGO_AXIS`; its shades at full depth, or where the last pass drew them: `screens::draw` keeps where
-    // the banner went)
-    let x = (w / 2 - brand::LOGO_AXIS * cell / 2).clamp(b.inner.x, (b.inner.right() - lw).max(b.inner.x));
+    // (its axis, the centre jewel, on the body's middle: `brand::LOGO_AXIS`. Where the wordmark is as wide as the
+    // block's room, the swash's last column, which reaches a cell further right than the word, may stand up to half
+    // a cell into the block's padding for it; its shades at full depth, or where the last pass drew them:
+    // `screens::draw` keeps where the banner went)
+    let most = (b.inner.right() - lw + (cell + 1) / 2).max(b.inner.x);
+    let x = (w / 2 - brand::LOGO_AXIS * cell / 2).clamp(b.inner.x, most);
     let at = (x, y, cell);
     app.logo_at = Some(at);
     banner::draw(host, brand::LOGO, at.0, at.1, cell, deco.shades(at));
