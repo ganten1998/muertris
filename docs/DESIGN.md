@@ -1684,6 +1684,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 43 | Hold size | Looks | Look | Small (1/2 of a board cell), Standard (3/5), Large (4/5), As the board (a whole cell) | Standard |
 | 44 | Hold place | Looks | Look | Left, top; Left, bottom; Right, above Next; Right, below Next | Left, top |
 | 45 | Wallpaper | Looks | Look | None, Marigolds, Papel picado, Candles, Talavera tiles, Petals (the menus', 8.8) | Marigolds |
+| 46 | Screen border | Looks | Look | None, Verja, Catedral, Tracería (the menus', 8.8) | Verja |
 | 50 | Screen pace | Screen | Screen | 50..400 ms, typed (held to the host's floor: 50 plays as 100 on a host whose floor is 100, 8.5) | 200 |
 | 51 | Screen clean | Screen | Screen | At pauses only, Every 10 lines, Every 20 lines, Every 40 lines | At pauses only |
 | 52 | Keep the board fast | Screen | Screen | toggle (the pulse, 8.5) | on |
@@ -1704,12 +1705,14 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 81 | Taller: rubble | Mode(Taller) | ModeOption | 0..18 rows | 0 |
 | 82 | Taller: undo | Mode(Taller) | ModeOption | toggle | on |
 
-A new setting takes the next free id and one row of `setting_defs()`; the pages, the storage and the clamping
-follow from the table. Hold size and place and the wallpaper (43 to 45, 0.3.0) are Looks: they never move a run to
-the custom board. Block skin 3 was the Calavera skin until 0.3.0; a save that holds it reads as Symbols, the skin
-that took its number. The variant settings (70, 73, 75, 77, 78) remember the variant last chosen on the mode's
-intro page; `Start.variant` is what a run uses, and `is_standard_for` ignores them. Previews and field height are
-Rule settings, so changing them moves a run to the custom board; ghost and every Look are not.
+A new setting takes the next free id and one row of `setting_defs()`; the pages, the storage and the clamping follow
+from the table. Hold size and place, the wallpaper and the screen border (43 to 46, 0.3.0) are Looks: they never
+move a run to the custom board. A save written before the screen border reads every value it holds unchanged and
+takes Verja, the default, for the border (`a_save_from_0_3_0_reads_unchanged_and_the_border_round_trips`). Block
+skin 3 was the Calavera skin until 0.3.0; a save that holds it reads as Symbols, the skin that took its number. The
+variant settings (70, 73, 75, 77, 78) remember the variant last chosen on the mode's intro page; `Start.variant` is
+what a run uses, and `is_standard_for` ignores them. Previews and field height are Rule settings, so changing them
+moves a run to the custom board; ghost and every Look are not.
 
 **Typed settings** (0.3.0). Every setting in milliseconds (DAS, ARR, DCD, lock delay, entry delay, line clear
 delay, Screen pace: `SettingDef::typed()` answers their range) is typed in on the number pad (8.3), any whole
@@ -2061,6 +2064,61 @@ rectangles, so a wallpaper stays under 900 of a pass's 2,500 commands at any bod
 (`every_wallpaper_stays_within_the_budget_at_the_largest_size`, to 2560 x 2560). The menus have it; the pause card
 has none (the board is behind it), and neither has play (8.4).
 
+**The screen border** (Looks 46, `render::border`, 0.3.0: the owner liked Gotico and asked for "more bells and
+whistles on the screen borders"). None, **Verja** (the default: a wrought-iron gate, spear and fleur-de-lis pickets
+on two rails, a scrolled crest at the middle of the top, twisted posts down the sides), **Catedral** (lancet windows
+glazed in the shades over a rail, ringed columns down the sides, rose windows in the corners) and **Tracería** (a
+black stone parapet pierced with quatrefoils, a rose at each edge's middle, pinnacles at the corners): the judge's
+first, second and third of eight takes. Each is a take in the block-character format of the logo
+(`crates/app/src/takes/border-*.txt`; `render::take` reads it and names its problems), baked by the build script
+(`crates/app/build.rs`) into runs of cells, so a pass parses nothing (parsing the takes in the first pass cost more
+than half a call's instructions on the simulator). The band runs along the body's edges on every menu screen and
+panel (the Title, the lists, the intros, every settings page, the results, the records, help, About, Controls, the
+capture, the number pad), over the wallpaper and under the block. Play has none, and neither has the pause card,
+which keeps 0.3.0's frame whole: play's margins are the pacer's zones (8.5).
+
+- **Layout.** The cell is the largest whole number of px that keeps the corner within 6% of the body's short side
+  each way (2 px at least). The corners stand in the body's corners (the other three are the first's mirrors), the
+  units of each edge in a row centred between them, and what the units leave is filled with the fill's columns (rows
+  down the sides), split between both ends, the last one cut where its end's share ends. A medallion stands in the
+  middle of its edge over its box cleared to paper. The drawing is the take's cells exactly at every size, odd ones
+  too (`the_band_is_the_takes_cells_exactly`); the edges tile with no gap and no overlap but under the medallions
+  (`edges_tile_with_no_gap_and_no_overlap`); every block character mirrors as its shape does
+  (`every_block_character_mirrors`). Tracería's rose at the middle of an edge is squeezed between the quatrefoils
+  where the edge holds an even count of them, and its bottom pinnacles hang down, mirrored from the top; Verja's
+  twisted posts read as zigzags, and Catedral's roses as gray buttons: the judge's notes, kept as drawn.
+- **Rectangles.** The runs of one gray along each half-row are merged across the units, and a run the same in the
+  half-rows under it is one rectangle as tall as all of them, so a rail or a post running a whole edge is one
+  rectangle: about 600 to 900 on the screens of 8.4. A band is never more than `BAND_MAX` (1,200) on any body: a
+  window more than twice as long one way as the other takes a larger cell, the least that keeps to it
+  (`a_border_keeps_to_its_share_of_a_pass_on_any_body`). The busiest menu pass with a border (every screen and page,
+  the number pad, five records a board, the wallpaper that draws the most, each border, both languages, at the sizes
+  of 8.4, 2560 x 2560 and 2560 x 1440) is 1,588 commands, the Title at 2560 x 1440 with Catedral: under the
+  simulator's 2,500 and the kit's 4,096 (`the_busiest_menu_pass_with_a_border_keeps_a_margin_under_the_kits_limit`).
+- **Room.** The band stands where the margin was: a block's column and its frame's ornaments keep a gap (GAP) from
+  the border's reach, its medallions' included, or the margin from the body's edge where that is more
+  (`Sizes::edge`). Every block stays centred on the body, and a list pages sooner where it must (Looks at 1200 x 900
+  has 11 pages, 10 without a border). A menu whose tallest page cannot stand inside the band (help on a 1200 x 900
+  window, whose longest page is taller than that window even without a border, as in 0.3.0) is laid out as without
+  one, and the band is drawn only where the block leaves it room (`ui::menu_inset`, `Deco::for_block`). The number
+  pad's keys may go down to 48 px high (64 before), so the pad stands inside the band on a 1200 x 900 window.
+- **The block's corners.** With a border, its `[block-corner]` ornament (Verja's iron boss, Catedral's glazed boss,
+  Tracería's square ring) takes the place of the Talavera tiles at the frame's four corners, mirrored to each, a
+  third of it outside the frame, at the band's cell held so it reaches no further than the frame's marigolds
+  (`frame_outer`); the double rules stay and show through its paper
+  (`block_corners_stand_a_third_outside_the_frame`). With None the frame is 0.3.0's.
+- **Grays and passes.** Catedral's glass, columns and roses and its corner boss are shades: drawn at full depth
+  only, as the wallpaper is. A pass that may be refreshed fast draws the border's ink alone and asks for the pass
+  that adds the shades (below; `a_pass_the_host_may_refresh_fast_adds_no_gray` steps to Catedral on fast passes). A
+  border is laid out once for a body (`border::layout` keeps the last four) and drawn the same in every pass on it,
+  so moving the focus changes none of its pixels and the host's refresh leaves it out
+  (`moving_the_focus_never_redraws_the_border`). The first pass on a body, which lays the border out, takes 5 to 7
+  million instructions on the simulator (less than a quarter of a call); a menu pass after it about 1.5 million (1.1
+  million without a border).
+- **Pictures.** `borders.txt` (written by `make scripts`) pictures each border in turn, None first: the Looks page
+  at its row, the Title, a level climb's results after a top out, the climb's records and the number pad. `make sim`
+  runs it at host-sim's own size; the other sizes of 8.4 come from running it with `--size`.
+
 **Grays at full depth.** A fast refresh shows a gray as black or white, so a pass that may be refreshed fast
 adds no gray: no motif of the wallpaper and no shade of the logo that the last pass did not draw. Grimoire
 refreshes a pass fast while the app animates, within its pause (1.5 s with the pen near) of the app's last fast
@@ -2079,14 +2137,18 @@ select's.
 
 **The logo** (the Title). `brand::LOGO` holds the wordmark as rows of block characters; the cell banner
 (`render::banner`) draws them as pixel cells, each character a cell `c` wide and `2c` high cut in quarters: a full
-block or X fills it, the half blocks and quarter blocks fill their parts, the three shades (light, medium, dark)
-are grays 0xC0, 0x80 and 0x40 and are drawn only at full depth, anything else is paper. Runs merge into
-rectangles row by row and down the two halves (a few hundred at most:
-`the_logo_is_a_few_hundred_rectangles_at_most`), and the drawing is the cells exactly
-(`the_drawing_is_the_cells_exactly`). `banner::fit` takes the largest cell to
-24 px that fits the Title's room; the Title shortens its rows' height first (to 90, then 80 px with half the gaps)
-before it lets the cell go under 10 px. A new wordmark is data: rows in `brand::LOGO`, any width, any number of
-rows. The wordmark in 0.3.0 is a placeholder in solid blocks; the owner chooses the final one from ten takes.
+block or X fills it, the half blocks and quarter blocks fill their parts, the three shades (light, medium, dark) are
+grays 0xC0, 0x80 and 0x40 and are drawn only at full depth, anything else is paper. Runs merge into rectangles row
+by row and down the two halves (a few hundred at most: `the_logo_is_a_few_hundred_rectangles_at_most`), and the
+drawing is the cells exactly (`the_drawing_is_the_cells_exactly`). `banner::fit` takes the largest cell to 24 px
+that fits the Title's room; the Title shortens its rows' height first (to 90, then 80 px with half the gaps) before
+it lets the cell go under 10 px. A new wordmark is data: rows in `brand::LOGO`, any width, any number of rows. The
+wordmark is the owner's pick of ten takes, Gotico (`crates/app/src/takes/logo-gotico.txt`, 15 rows of 70 cells: a
+textura of pixel blocks, its M an arcade of two lancets glazed in the shades, over a swash strung with jewels;
+`the_logo_is_the_gotico_take_exactly`). The word and the swash's centre jewel are centred 34.5 cells from the rows'
+left edge, half a cell left of their middle (the swash runs a column further at its right end), so the Title centres
+the jewel on the body (`brand::LOGO_AXIS`, 69 half cells from the rows' left edge) rather than the rows, as the take
+would stand centred with one blank column at its left: its look is as drawn.
 
 Every menu stands in one centred column (`ui::column`: the body less its margins, at most eleven rows' height,
 about 1300 px), its title and Back at the column's ends. Buttons and rows without a switch are short and

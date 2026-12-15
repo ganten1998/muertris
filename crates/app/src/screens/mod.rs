@@ -5,12 +5,12 @@
 //!
 //! Grays (DESIGN.md 8.8): a fast refresh shows a gray it adds as black or white, so a menu pass that may be
 //! refreshed fast adds none. It draws only the grays the last pass drew that it still has room for (the wallpaper's
-//! motifs, the logo's shades), which are pixels it does not change, and asks for a pass that adds the rest
-//! `GRAYS_WAIT_MS` later. A pass may be refreshed fast when a play pass left for it in the same call (play's passes
-//! are chained), or, on a host that refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`), when
-//! it comes within `GRAYS_WAIT_MS` of a pass that may have been, or of a pass that answered one a menu asked for
-//! (`ask`): the host counts that one, when it refreshed anything, whatever its depth. Past the editor's longest
-//! pause before a clean (1.5 s with the pen near), a pass is refreshed at full depth.
+//! motifs, the logo's shades, the screen border's), which are pixels it does not change, and asks for a pass that
+//! adds the rest `GRAYS_WAIT_MS` later. A pass may be refreshed fast when a play pass left for it in the same call
+//! (play's passes are chained), or, on a host that refreshes a key's pass fast while the app animates
+//! (`metric::KEYS_FAST`), when it comes within `GRAYS_WAIT_MS` of a pass that may have been, or of a pass that
+//! answered one a menu asked for (`ask`): the host counts that one, when it refreshed anything, whatever its depth.
+//! Past the editor's longest pause before a clean (1.5 s with the pen near), a pass is refreshed at full depth.
 
 pub mod about;
 pub mod controls;
@@ -158,7 +158,14 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     if fast {
         app.fast_at = Some(now);
     }
-    let deco = Deco { wallpaper: app.save.settings.wallpaper(), grays: !fast, kept: app.grays };
+    // (the screen border's band on every menu screen; the pause card, over the board, draws its own frame alone)
+    let deco = Deco {
+        wallpaper: app.save.settings.wallpaper(),
+        border: app.save.settings.border(),
+        band: true,
+        grays: !fast,
+        kept: app.grays,
+    };
     // (a screen that leaves for another draws that one in this pass, judged as this one is)
     app.chained = fast;
     app.block = match app.screen {
@@ -202,21 +209,35 @@ pub fn draw_chained(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     draw(app, host, w, h);
 }
 
-/// The grays a pass of the screen open drew with `deco` around its block (`app.block`): the wallpaper on every menu
-/// but the pause card, which shows the board; the logo's shades on the Title, when the logo has any.
+/// The grays a pass of the screen open drew with `deco` around its block (`app.block`): the wallpaper and the
+/// screen border's on every menu but the pause card, which shows the board; the logo's shades on the Title, when
+/// the logo has any.
 fn drawn(app: &App, deco: Deco, w: i32, h: i32) -> ui::Grays {
-    let wall = match (app.screen, app.block) {
-        (Screen::Pause, _) | (_, None) => None,
-        (_, Some(frame)) => deco.wall(frame, ornaments::frame_unit(w, h), (w, h)).map(|(kind, [a, b])| ui::Wall {
-            kind,
-            body: (w, h),
-            clear: a.union(&b),
-        }),
-    };
+    let frame = app.block.filter(|_| app.screen != Screen::Pause);
+    let unit = ornaments::frame_unit(w, h);
+    // (the band where the block left it room, as `ui::draw_block` drew it)
+    let deco = frame.map_or(deco, |f| deco.for_block(f, unit, (w, h)));
+    let wall = frame.and_then(|frame| deco.wall(frame, unit, (w, h))).map(|(kind, [a, b], inset)| ui::Wall {
+        kind,
+        body: (w, h),
+        clear: a.union(&b),
+        inset,
+    });
     let shades = app
         .logo_at
         .filter(|&at| app.screen == Screen::Title && banner::has_shades(crate::brand::LOGO) && deco.shades(at));
-    ui::Grays { wall, shades }
+    // (a border's shades: Catedral's glass and columns)
+    let band = deco
+        .take()
+        .filter(|t| frame.is_some() && deco.band && t.band_shades && deco.band_shades((w, h)))
+        .map(|_| (deco.border, (w, h)));
+    let corners = match (deco.corners((w, h), unit), frame) {
+        (Some((t, cell)), Some(frame)) if t.corner_shades && deco.corner_shades(frame, cell) => {
+            Some((deco.border, frame, cell))
+        }
+        _ => None,
+    };
+    ui::Grays { wall, shades, band, corners }
 }
 
 /// Asks the host for a pass `ms` from now (held to its floor) and keeps when it comes due: the host keeps one

@@ -1,0 +1,444 @@
+# The screen borders: with each, the Looks page, the Title, a top out's results, the records and the number pad.
+# Written by `make scripts` (crates/app/src/bot.rs): a plain player's inputs, replayed on app.wasm.
+draw
+expect status screen=title focus=0
+press 108
+press 108
+press 28
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 106
+press 106
+press 106
+expect status screen=settings-page focus=32
+png looks-none.png
+press 14
+run 400
+press 14
+run 400
+expect status screen=title focus=0
+png title-none.png
+press 28
+run 400
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+expect fast-only
+expect no-queue
+run 100
+run 300
+expect status~ phase=ended
+run 3000
+expect status~ screen=results
+run 2500
+png results-none.png
+press 14
+run 400
+press 14
+run 400
+press 108
+press 28
+run 400
+expect status screen=records focus=0
+press 105
+run 400
+expect status screen=records focus=0
+png records-none.png
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 103
+press 103
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 28
+run 400
+expect status screen=keypad focus=0
+png keypad-none.png
+press 1
+run 400
+press 14
+run 400
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 106
+expect status screen=settings-page focus=32
+png looks-verja.png
+press 14
+run 400
+press 14
+run 400
+expect status screen=title focus=0
+png title-verja.png
+press 28
+run 400
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+expect fast-only
+expect no-queue
+run 100
+run 300
+expect status~ phase=ended
+run 3000
+expect status~ screen=results
+run 2500
+png results-verja.png
+press 14
+run 400
+press 14
+run 400
+press 108
+press 28
+run 400
+expect status screen=records focus=0
+expect status screen=records focus=0
+png records-verja.png
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 103
+press 103
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 28
+run 400
+expect status screen=keypad focus=0
+png keypad-verja.png
+press 1
+run 400
+press 14
+run 400
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 106
+expect status screen=settings-page focus=32
+png looks-catedral.png
+press 14
+run 400
+press 14
+run 400
+expect status screen=title focus=0
+png title-catedral.png
+press 28
+run 400
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+expect fast-only
+expect no-queue
+run 100
+run 300
+expect status~ phase=ended
+run 3000
+expect status~ screen=results
+run 2500
+png results-catedral.png
+press 14
+run 400
+press 14
+run 400
+press 108
+press 28
+run 400
+expect status screen=records focus=0
+expect status screen=records focus=0
+png records-catedral.png
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 103
+press 103
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 28
+run 400
+expect status screen=keypad focus=0
+png keypad-catedral.png
+press 1
+run 400
+press 14
+run 400
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 106
+expect status screen=settings-page focus=32
+png looks-traceria.png
+press 14
+run 400
+press 14
+run 400
+expect status screen=title focus=0
+png title-traceria.png
+press 28
+run 400
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+expect fast-only
+expect no-queue
+run 100
+run 300
+expect status~ phase=ended
+run 3000
+expect status~ screen=results
+run 2500
+png results-traceria.png
+press 14
+run 400
+press 14
+run 400
+press 108
+press 28
+run 400
+expect status screen=records focus=0
+expect status screen=records focus=0
+png records-traceria.png
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 103
+press 103
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 28
+run 400
+expect status screen=keypad focus=0
+png keypad-traceria.png
+press 1
+run 400
+press 14
+run 400
+press 14
+run 400
+press 108
+press 108
+press 108
+press 108
+press 28
+expect closed

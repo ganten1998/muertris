@@ -428,6 +428,57 @@ mod tests {
         assert_eq!(SaveFile::decode(&again.encode()).settings.get(SettingId::Das), 77);
     }
 
+    /// A save written by 0.3.0, which had no screen border, reads unchanged: every setting as it was written (none
+    /// at its default), and the border at its default. Each border then goes through the file and back.
+    #[test]
+    fn a_save_from_0_3_0_reads_unchanged_and_the_border_round_trips() {
+        use crate::settings::{setting_def, Border, Kind};
+        // (every setting of 0.3.0 away from its default, as 0.3.0 wrote the section: each id and value in table
+        // order, then the handling mark)
+        let mut was = Settings::defaults();
+        for d in setting_defs().iter().filter(|d| d.id != SettingId::ScreenBorder) {
+            let v = match d.kind {
+                Kind::Toggle => 1 - d.default,
+                Kind::Choice(labels) => (d.default + 1) % labels.len() as u32,
+                Kind::Number { min, max, .. } => {
+                    if d.default == max {
+                        min
+                    } else {
+                        max
+                    }
+                }
+            };
+            was.set(d.id, v);
+            assert_ne!(was.get(d.id), d.default, "{:?}", d.id);
+        }
+        let mut p = Vec::new();
+        for d in setting_defs().iter().filter(|d| d.id != SettingId::ScreenBorder) {
+            p.push(d.id as u8);
+            put_varint(&mut p, was.get(d.id) as u64);
+        }
+        p.push(HANDLING_MARK);
+        put_varint(&mut p, 1);
+        let mut old = Vec::new();
+        old.extend_from_slice(MAGIC);
+        old.push(VERSION);
+        section(&mut old, TAG_SETTINGS, &p);
+        let back = SaveFile::decode(&old);
+        for d in setting_defs().iter().filter(|d| d.id != SettingId::ScreenBorder) {
+            assert_eq!(back.settings.get(d.id), was.get(d.id), "{:?}", d.id);
+        }
+        let border = setting_def(SettingId::ScreenBorder);
+        assert_eq!(back.settings.get(SettingId::ScreenBorder), border.default);
+        assert_eq!(back.settings.border(), Border::Verja);
+        // (each border through the file and back, the other settings as they were)
+        for (v, b) in [(0, Border::None), (1, Border::Verja), (2, Border::Catedral), (3, Border::Traceria)] {
+            let mut f = back.clone();
+            f.settings.set(SettingId::ScreenBorder, v);
+            let again = SaveFile::decode(&f.encode());
+            assert_eq!(again.settings.border(), b);
+            assert_eq!(again.settings, f.settings);
+        }
+    }
+
     #[test]
     fn replay_ids_are_kept_apart() {
         let mut s = ReplayStore::default();

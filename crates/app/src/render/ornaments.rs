@@ -113,6 +113,12 @@ pub const fn frame_outer(u: i32) -> i32 {
 /// depends on anything but `r` and `u`, so a pass that moves the focus inside leaves the frame's pixels as they
 /// were. Returns how many rectangles it drew.
 pub fn frame(host: &mut dyn Host, r: Rect, u: i32, ink: i32, paper: i32) -> usize {
+    frame_with(host, r, u, ink, paper, true)
+}
+
+/// The ornate frame (`frame`), its corner tiles left out without `tiles`: a screen border's corner ornament takes
+/// the corners (`render::border::draw_corners`), over the rules, which run on into the corners.
+pub fn frame_with(host: &mut dyn Host, r: Rect, u: i32, ink: i32, paper: i32, tiles: bool) -> usize {
     let u = u.max(1);
     if r.w < 24 * u || r.h < 24 * u {
         host.outline_rect(r.x, r.y, r.w, r.h, u, ink);
@@ -144,9 +150,9 @@ pub fn frame(host: &mut dyn Host, r: Rect, u: i32, ink: i32, paper: i32) -> usiz
         n += 4;
     }
     // The corner tiles, on paper that cuts the rules.
-    for (tx, ty) in
-        [(r.x, r.y), (r.right() - tile, r.y), (r.x, r.bottom() - tile), (r.right() - tile, r.bottom() - tile)]
-    {
+    let corners =
+        [(r.x, r.y), (r.right() - tile, r.y), (r.x, r.bottom() - tile), (r.right() - tile, r.bottom() - tile)];
+    for (tx, ty) in corners.into_iter().filter(|_| tiles) {
         host.fill_rect(tx, ty, tile, tile, paper);
         n += 1 + draw_art(host, &TILE, tx, ty, u, ink);
     }

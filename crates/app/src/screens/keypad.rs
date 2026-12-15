@@ -36,6 +36,9 @@ pub const FIELD_ID: i32 = 13;
 pub const KEYS: usize = 13;
 /// The widest a key is.
 const KEY_W: i32 = 300;
+/// The lowest a key is: on a short body (a small window inside a screen border) the keys give up their height
+/// before the pad leaves the room it has.
+const KEY_H_MIN: i32 = 48;
 
 /// A value being typed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,7 +157,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> O
         return app.block;
     };
     let lang = app.lang;
-    let s = Sizes::read(host);
+    let s = Sizes::read(host).inside(deco.inset(w, h));
     let focus = app.pos[Screen::Keypad as usize].focus.min(KEYS - 1);
     let d = setting_def(e.id);
     // The panel: three keys across at most KEY_W each.
@@ -166,7 +169,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> O
     let top = s.line_title + s.gap + s.field_h + s.row_gap + s.line_body + s.gap;
     // (five rows of keys as tall as the kit's rows, shorter on a short body; the help under them when it fits)
     let keys_room = room - top;
-    let key_h = ((keys_room - 4 * s.row_gap) / 5).clamp(64, s.row_h);
+    let key_h = ((keys_room - 4 * s.row_gap) / 5).clamp(KEY_H_MIN, s.row_h);
     let keys_h = 5 * key_h + 4 * s.row_gap;
     let with_help = top + keys_h + s.gap + help_h <= room;
     let ch = top + keys_h + if with_help { s.gap + help_h } else { 0 };

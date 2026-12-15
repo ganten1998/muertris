@@ -708,6 +708,7 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     assert_eq!(b.screen(), Screen::Records);
     b.expect("status~ screen=records");
     out.push(("replays.txt", b.script));
+    out.push(("borders.txt", borders()));
 
     out.push(("gallery.txt", gallery()));
     out.push(("ui.txt", ui()));
@@ -862,6 +863,63 @@ fn ui() -> Vec<String> {
         if place != 0 {
             open_page(&mut b, 2);
         }
+    }
+    b.focus(4);
+    b.press(keys::ENTER);
+    b.expect("closed");
+    b.script
+}
+
+/// The screen borders for the pictures (DESIGN.md 8.8), each in turn (None, then the three, Verja the default):
+/// the Looks page at its row, the Title, a level climb's results after a top out (once the grays held back after
+/// play have come), the climb's records, and the number pad; then Leave. (`make sim` runs it at host-sim's own
+/// size; the owner's pictures at every size of 8.4 come from running it with `--size`.)
+fn borders() -> Vec<String> {
+    let mut b = Bot::new("The screen borders: with each, the Looks page, the Title, a top out's results, the records and the number pad.");
+    b.expect_status();
+    for (k, name) in ["none", "verja", "catedral", "traceria"].iter().enumerate() {
+        open_page(&mut b, 2);
+        choose(&mut b, SettingId::ScreenBorder, k as u32);
+        b.expect_status();
+        b.png(&format!("looks-{name}.png"));
+        back_to_title(&mut b);
+        b.expect_status();
+        b.png(&format!("title-{name}.png"));
+        // (a level climb dropped where each piece appears: a top out, and its place on the records)
+        b.start(ModeId::Vigilia as usize);
+        while b.drop_here() {}
+        b.await_results();
+        b.run(2_500);
+        b.png(&format!("results-{name}.png"));
+        back_to_title(&mut b);
+        b.focus(1);
+        b.press(keys::ENTER);
+        b.run(400);
+        assert_eq!(b.screen(), Screen::Records);
+        b.expect_status();
+        // (Left on the modes to Vigilia's board, the climbs' records: Records keeps the board last shown)
+        for _ in 0..8 {
+            if b.app.board.mode == ModeId::Vigilia {
+                break;
+            }
+            b.press(keys::LEFT);
+            b.run(400);
+        }
+        assert_eq!(b.app.board.mode, ModeId::Vigilia);
+        b.expect_status();
+        b.png(&format!("records-{name}.png"));
+        back_to_title(&mut b);
+        // (Handling's first field, DAS: Enter opens the pad on its value; Esc leaves it as it was)
+        open_page(&mut b, 0);
+        b.press(keys::ENTER);
+        b.run(400);
+        assert_eq!(b.screen(), Screen::Keypad);
+        b.expect_status();
+        b.png(&format!("keypad-{name}.png"));
+        b.press(keys::ESC);
+        b.run(400);
+        assert_eq!(b.screen(), Screen::SettingsPage);
+        back_to_title(&mut b);
     }
     b.focus(4);
     b.press(keys::ENTER);
