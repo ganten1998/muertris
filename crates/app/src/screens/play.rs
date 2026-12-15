@@ -3,8 +3,9 @@
 //! - Keys reach `kit_event` at once; a game action goes to the session at `t = clock.read(clock_ms())`. On a
 //!   Grimoire that refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`) a press returns 1 and
 //!   its pass draws the piece at once (`Plan::Piece`); elsewhere it returns 0 (no pass owed) and the picture
-//!   follows on the passes the screen asks for: `request_redraw(100)` in every pass while the run is live, each
-//!   refreshed fast. Pause and a restart return 1.
+//!   follows on the passes the screen asks for: a frame on (`request_redraw(100)`, or the pace when it is shorter:
+//!   50 on a host whose floor is 50) in every pass while the run is live, each refreshed fast. Pause and a restart
+//!   return 1.
 //! - Each pass runs the session to the clock, builds every zone's target, and draws as the pacer plans
 //!   (`render::pacer`): one zone sent at most, the rest as shown, or a pulse mark.
 //! - Rests (pause, the end of a run, the optional cleaning rest) change nothing and ask for nothing, so the host
@@ -39,8 +40,6 @@ pub const REPEAT_MS: u32 = 2_000;
 pub const REST_MS: u32 = 500;
 /// How long the ended board stays before the results.
 pub const ENDED_MS: u32 = 2_500;
-/// The pass a live run asks for.
-pub const FRAME_MS: i32 = pacer::FRAME_MS as i32;
 /// The pass after one that drew everything: a whole-screen refresh (Ui, 271 ms on the panel) must end first, or
 /// the next passes' small refreshes queue behind it.
 pub const SETTLE_MS: i32 = pacer::SETTLE_MS as i32;
@@ -67,6 +66,9 @@ pub struct Run {
     /// Game time when this clock started: 0 for a new run, the suspended run's time for one resumed.
     pub base: Micros,
     pub pacer: Pacer,
+    /// The pace the passes keep: Screen pace held to the host's floor for asked-for passes
+    /// (`pacer::effective_pace`), as the last play pass read the floor (before one, an older host's 100).
+    pub pace: u32,
     pub shown: Shots,
     pub layout: Option<Layout>,
     /// The next pass draws everything (a screen entered, a new layout, the end).
@@ -97,11 +99,13 @@ pub struct Run {
 
 impl Run {
     pub fn new(driver: Driver, now_ms: u32, base: Micros) -> Run {
+        let pace = pacer::effective_pace(driver.session().start().settings.screen().pace_ms as u32, pacer::FLOOR_MS);
         Run {
             driver,
             clock: GameClock::new(now_ms),
             base,
             pacer: Pacer::default(),
+            pace,
             shown: Shots::default(),
             layout: None,
             first: true,
@@ -409,6 +413,8 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let replay = app.screen == Screen::Replay;
     let now = host.clock_ms() as u32;
     app.keys_fast = host.metric(crate::abi::metric::KEYS_FAST) == 1;
+    // (the least time the host lets the app ask for a pass at: 50 where it allows it, else 100)
+    let floor = pacer::host_floor(host.metric(crate::abi::metric::REDRAW_MIN));
     let lang = app.lang;
     let gap = {
         let Some(run) = (if replay { app.replay.as_mut() } else { app.run.as_mut() }) else {
@@ -485,6 +491,8 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     // A cleaning rest after the clear that passes a multiple of N lines (if no key since has started it).
     run.start_clean_rest(now);
     let prefs = run.settings().screen();
+    // (Screen pace held to the host's floor: 50 on a host that holds requests to 100 plays as 100)
+    run.pace = pacer::effective_pace(prefs.pace_ms as u32, floor);
     let looks = run.settings().looks();
     let rows = run.session().view().visible_rows;
     let lay = layout((w, h), rows, looks.board_scale_pct, &metrics);
@@ -503,7 +511,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         let view = run.session().view();
         shots::target(&view, &looks, lay.stat_lines(), end_word(run))
     };
-    let pace = prefs.pace_ms as u32;
+    let pace = run.pace;
     let keyed = core::mem::take(&mut run.keyed);
     let plan = pacer::plan(
         &run.pacer,
@@ -571,14 +579,14 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
 
 /// The pass a play pass asks for next, if any: the rest's end, the results' moment, the settling pass after one
 /// that draws everything (the pass whose `first` is set, or what is left of its settle), else the next frame while
-/// the run is live.
+/// the run is live (100 ms, or the run's pace when it is shorter: `pacer::frame_ms`).
 fn next_pass(run: &Run, now: u32) -> Option<i32> {
     if let Some(until) = run.rest_until {
-        Some((until.wrapping_sub(now) as i32).max(FRAME_MS))
+        Some((until.wrapping_sub(now) as i32).max(pacer::frame_ms(run.pace) as i32))
     } else if let Some((at, _)) = run.ended {
         Some((ENDED_MS - now.wrapping_sub(at).min(ENDED_MS)) as i32)
     } else if run.live() {
-        Some(if run.first { SETTLE_MS } else { run.pacer.next_ms(now) as i32 })
+        Some(if run.first { SETTLE_MS } else { run.pacer.next_ms(now, run.pace) as i32 })
     } else {
         None
     }
@@ -667,7 +675,7 @@ pub fn paint(host: &mut dyn Host, run: &Run, title: &str, lang: game_play::i18n:
     for z in Zone::ALL {
         shots::draw_zone(host, z, &run.shown, &scene);
     }
-    shots::draw_pulse(host, &l, &run.pacer, run.settings().screen().pace_ms as u32, scene.paint);
+    shots::draw_pulse(host, &l, &run.pacer, run.pace, scene.paint);
     host.hit(PAUSE_ID, l.pause.x, l.pause.y, l.pause.w, l.pause.h);
 }
 

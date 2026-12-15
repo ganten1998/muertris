@@ -1,0 +1,81 @@
+# Screen pace 50 (DESIGN.md 8.5). `make sim` runs this script on three hosts: one whose floor for asked-for passes
+# is 50 (--redraw-min 50: the Supernote port after Grimoire #542), one whose floor is 100 (--redraw-min 100), and an
+# older one, whose metric REDRAW_MIN answers -1 (no option). On the first the run asks for a pass 50 ms on and the
+# loop's 30 ms wake brings it 60 ms on; on the others pace 50 plays as 100 (tools/host-sim/tests/pace.rs runs this
+# script again with the step to 50 left out, and compares). On each, every refresh in play stays Fast, the passes
+# stay within 150 ms of each other, and no part of the play screen goes again within 50 ms of its last send. (The
+# simulator's panel is the Scribe's, 188 ms a fast refresh: at a pace under that the board's refreshes queue in it,
+# so this script does not expect no-queue. A host answers 50 where its own panel keeps up.)
+draw
+# Settings > Screen: Pace (item 0) from 200 down to 50, a step of 50 a press; leaving the page saves it.
+tap 2
+press 108
+press 108
+press 108
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 105
+press 105
+press 105 # to 50
+run 400
+press 14
+press 14
+run 400
+expect status screen=title focus=0
+# A Carrera run played by hand: taps, holds, a soft drop held, hard drops.
+press 28
+run 400
+press 108
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+key 105 down
+run 400
+key 105 up
+press 57
+run 600
+press 45
+key 106 down
+run 400
+key 106 up
+press 57
+run 600
+key 108 down
+run 700
+key 108 up
+press 57
+run 600
+press 105
+run 130
+press 105
+run 170
+press 103
+press 57
+run 600
+key 106 down
+run 500
+key 106 up
+press 57
+run 600
+key 108 down
+run 900
+key 108 up
+run 300
+press 57
+run 600
+expect status~ phase=playing
+expect fast-only
+expect gaps <150
+expect paced 50
+# The pause: the run asks for nothing more, so the host cleans what play refreshed fast.
+press 59
+run 1000
+expect status screen=pause focus=0
+expect no-redraw
+stop

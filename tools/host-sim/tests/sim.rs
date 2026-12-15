@@ -414,6 +414,76 @@ fn a_redraw_is_held_to_100_ms_one_stands_and_the_soonest() {
     assert_eq!(sim.redraw().map(|r| r.asked), Some(300));
 }
 
+/// A host whose floor is 50 (`--redraw-min 50`: the Supernote port after Grimoire #542) answers the kit's metric
+/// REDRAW_MIN (52) with 50 and holds a request to 50 ms, not 100. Asked 50 ms ahead, a pass comes at the first tick
+/// at or after that, the second of the loop's 30 ms waits: every 60 ms, chained, so Fast. A host without the
+/// option answers -1 and holds the request to 100 ms (a pass every 120 ms); one that answers 100 does the same.
+#[test]
+fn a_host_whose_floor_is_50_brings_a_pass_asked_50_ahead_every_60_ms() {
+    let asks = module(
+        r#"(module
+          (import "grimoire" "fill_rect" (func $fill (param i32 i32 i32 i32 i32)))
+          (import "grimoire" "request_redraw" (func $redraw (param i32)))
+          (import "grimoire_kit" "metric" (func $metric (param i32) (result i32)))
+          (memory (export "memory") 1)
+          (global $n (mut i32) (i32.const 0))
+          (func (export "app_draw") (param i32 i32 i32 i32)
+            (global.set $n (i32.add (global.get $n) (i32.const 1)))
+            (i32.store (i32.const 0) (call $metric (i32.const 52)))
+            (call $redraw (i32.const 50))
+            (call $fill (i32.mul (i32.rem_u (global.get $n) (i32.const 50)) (i32.const 20))
+              (i32.const 0) (i32.const 10) (i32.const 10) (i32.const 0))))"#,
+    );
+    for (redraw_min, after, every) in [(50, 50u32, 60u64), (-1, 100, 120), (100, 100, 120), (30, 100, 120)] {
+        let opts = Options { redraw_min, ..Options::new(SIZE) };
+        let mut sim = Sim::load_with(&asks, opts).unwrap();
+        sim.launch();
+        let answer = i32::from_le_bytes(sim.read_memory(0, 4).unwrap().try_into().unwrap());
+        assert_eq!(answer, redraw_min, "the metric answers the host's option");
+        assert_eq!(sim.redraw().map(|r| r.after), Some(after), "host {redraw_min}");
+        sim.run(1_000);
+        let at: Vec<u64> = sim.calls().filter(|c| c.export == "app_draw").map(|c| c.at).collect();
+        let want: Vec<u64> = (0..=1_000 / every).map(|k| k * every).collect();
+        assert_eq!(at, want, "host {redraw_min}");
+        // (after the launch's Full and the first pass's Ui, as a chain starts, every refresh Fast)
+        let modes: Vec<Mode> = sim.refreshes().skip(2).map(|r| r.mode).collect();
+        assert!(!modes.is_empty() && modes.iter().all(|&m| m == Mode::Fast), "host {redraw_min}: {modes:?}");
+    }
+    assert_eq!([50, 75, 100, -1, 0, 49, 101].map(host_sim::redraw_floor), [50, 75, 100, 100, 100, 100, 100]);
+}
+
+/// `expect gaps <MS` and `expect paced MS` read the drawing passes since the mark: their times, and what each says
+/// it sent on its status line.
+#[test]
+fn a_script_holds_the_gaps_between_passes_and_the_pace_of_each_part() {
+    let bytes = module(
+        r#"(module
+          (import "grimoire" "fill_rect" (func $fill (param i32 i32 i32 i32 i32)))
+          (import "grimoire" "request_redraw" (func $redraw (param i32)))
+          (import "grimoire" "status" (func $status (param i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "sent=board")
+          (global $n (mut i32) (i32.const 0))
+          (func (export "app_draw") (param i32 i32 i32 i32)
+            (global.set $n (i32.add (global.get $n) (i32.const 1)))
+            (call $redraw (i32.const 50))
+            (call $status (i32.const 0) (i32.const 10))
+            (call $fill (i32.mul (global.get $n) (i32.const 20)) (i32.const 0) (i32.const 10) (i32.const 10) (i32.const 0))))"#,
+    );
+    let run = |script: &str| {
+        let mut sim = Sim::load_with(&bytes, Options { redraw_min: 50, ..Options::new(SIZE) }).unwrap();
+        sim.launch();
+        script::run(&mut sim, script, out())
+    };
+    assert!(run("mark\nrun 600\nexpect gaps <150\nexpect gaps <61\nexpect paced 50\nexpect paced 60\n").is_ok());
+    let err = run("mark\nrun 600\nexpect gaps <60\n").unwrap_err();
+    assert!(err.contains("came 60 ms after the one before"), "{err}");
+    let err = run("mark\nrun 600\nexpect paced 61\n").unwrap_err();
+    assert!(err.contains("board went at 60 and again at 120"), "{err}");
+    let err = run("expect gaps 150\n").unwrap_err();
+    assert!(err.contains("<MS"), "{err}");
+}
+
 #[test]
 fn requested_passes_come_on_the_loop_s_ticks() {
     // Asked 100 ms ahead, a pass comes at the first tick after: every 120 ms with the loop's 30 ms wait.

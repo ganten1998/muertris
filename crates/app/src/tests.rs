@@ -11,6 +11,7 @@ use crate::abi::{event, Cmd, RecHost};
 use crate::keys::{self, MenuKey};
 use crate::render::board::{EndWord, GARBAGE, GHOST};
 use crate::render::digits::Num;
+use crate::render::pacer;
 use crate::render::shots::{NoticeShot, Shots, Stat};
 use crate::screens::play::{self, Driver, Run, PAUSE_ID};
 use crate::screens::{self, Screen};
@@ -635,43 +636,217 @@ fn a_capture_clears_with_its_own_key_moves_a_key_and_times_out() {
     assert_eq!(r.h.state_sets, sets + 1);
 }
 
+/// A live run asks for a pass a frame on in every pass (100 ms, or the pace when it is shorter) and sends one zone at
+/// a time, each at its pace, on a host whose floor for asked-for passes is 50 (metric `REDRAW_MIN` answers 50) and
+/// on an older one (it answers -1: its floor is 100, so a pace of 50 is a pace of 100 there).
 #[test]
 fn play_asks_for_passes_and_sends_one_zone_at_its_pace() {
-    for pace in [100u32, 200, 400] {
-        let mut r = Rig::new(1860, 2480);
+    for answer in [50, -1] {
+        for pace in [50u32, 100, 200, 400] {
+            let mut r = Rig::new(1860, 2480);
+            r.h.redraw_min = answer;
+            r.app.save.settings.set(SettingId::Pace, pace);
+            // (what the run keeps: the pace held to the host's floor, and a frame of 100 or that pace)
+            let kept = pacer::effective_pace(pace, pacer::host_floor(answer));
+            let frame = pacer::frame_ms(kept) as i32;
+            assert_eq!(frame, if pace == 50 && answer == 50 { 50 } else { 100 });
+            from_title_to_play(&mut r);
+            assert_eq!(r.status_field("sent"), "all", "the first pass draws everything");
+            assert_eq!(r.h.redraw, Some(play::SETTLE_MS), "after a whole pass, the next waits for its refresh");
+            let mut last: std::collections::BTreeMap<String, i64> = Default::default();
+            let mut sends = 0;
+            for k in 0..200 {
+                // (the next pass comes when the last asked for it, as the host brings it)
+                let asked = r.h.redraw.unwrap();
+                r.advance(asked as i64);
+                if k % 7 == 3 {
+                    r.down(keys::LEFT);
+                    r.up(keys::LEFT);
+                }
+                r.pass();
+                let sent = r.status_field("sent");
+                let want = if sent == "all" { play::SETTLE_MS } else { frame };
+                assert_eq!(r.h.redraw, Some(want), "a live run asks for its next pass (host {answer}, pace {pace})");
+                // (and asks before it paints: nothing drawn yet, a small part of the pass's fuel spent; 8.5 rule 1)
+                let (drawn, fuel) = r.h.redraw_asked.unwrap();
+                assert_eq!(drawn, 0, "the request comes before the first drawing command");
+                assert!(fuel * 10 < r.h.fuel, "asked after {fuel} of {} fuel", r.h.fuel);
+                assert_eq!(r.status_field("gap"), asked.to_string());
+                assert!(["all", "board", "notice", "next", "hold", "stats", "pulse", "still"].contains(&sent.as_str()));
+                if !["pulse", "still", "all"].contains(&sent.as_str()) {
+                    sends += 1;
+                    if let Some(&at) = last.get(&sent) {
+                        assert!(r.h.clock - at >= kept as i64, "{sent} sent again within {kept} ms (pace {pace})");
+                    }
+                    last.insert(sent, r.h.clock);
+                }
+            }
+            assert!(sends > 0, "the clock in the stats changes and is sent");
+        }
+    }
+}
+
+/// A pass `host_loop` brought: when, its status line, the request it made and what it drew, and whether a key
+/// was read at that moment and owed it.
+#[derive(Clone, Debug, PartialEq)]
+struct Pass {
+    at: i64,
+    status: String,
+    asked: Option<i32>,
+    commands: Vec<Cmd>,
+    keyed: bool,
+}
+
+/// Grimoire's loop with an app open, as host-sim models it (DESIGN.md 2.5, 9): with no input it wakes 30 ms after
+/// an iteration ends, and a key is read at once; the tick follows either. It draws a pass when a key owed one or
+/// the request standing is due, one pass answering both. One request stands, the soonest, held to the host's
+/// floor (`RecHost`); a pass takes no time here, and the panel holds nothing back. Plays `keys` (ms from now, code,
+/// down) for `ms`.
+fn host_loop(r: &mut Rig, ms: i64, keys: &[(i64, u16, bool)]) -> Vec<Pass> {
+    const POLL_MS: i64 = 30;
+    let start = r.h.clock;
+    let mut due = r.h.redraw.map(|a| start + a as i64);
+    let mut wake = start + POLL_MS;
+    let mut keys = keys.iter().peekable();
+    let mut out = Vec::new();
+    while wake <= start + ms {
+        let mut owed = false;
+        match keys.peek() {
+            Some(&&(at, code, down)) if start + at <= wake => {
+                keys.next();
+                r.h.clock = start + at;
+                owed = if down { r.down(code) } else { r.up(code) } != 0;
+            }
+            _ => r.h.clock = wake,
+        }
+        let now = r.h.clock;
+        let answers = due.is_some_and(|d| d <= now);
+        if owed || answers {
+            r.pass();
+            let asked = r.h.redraw.map(|a| now + a as i64);
+            // (the request this pass answers goes; one not yet due stands, unless this pass asked for a sooner one)
+            due = if answers { asked } else { [due, asked].into_iter().flatten().min() };
+            let status = r.h.status_line.clone();
+            out.push(Pass { at: now, status, asked: r.h.redraw, commands: r.h.commands.clone(), keyed: owed });
+        }
+        wake = now + POLL_MS;
+    }
+    out
+}
+
+/// What each pass sent, from its status line.
+fn sent_of(status: &str) -> &str {
+    status.split(' ').find_map(|f| f.strip_prefix("sent=")).unwrap_or("")
+}
+
+/// Pace 50 on a host whose floor is 50: the run asks for a pass 50 ms on and the loop's 30 ms wake brings it at the
+/// first wake after, 60 ms on, so every pass comes well within the 150 ms that keeps the refreshes fast; no zone
+/// goes again within 50 ms, and a held soft drop sends the board in passes 60 ms apart. Pace 100 on the same host
+/// keeps its frame of 100: passes 120 ms apart, the board at most every 120 ms.
+#[test]
+fn pace_50_on_a_host_whose_floor_is_50_brings_a_pass_every_60_ms() {
+    for (pace, gap) in [(50u32, 60i64), (100, 120)] {
+        let mut r = Rig::new(1920, 2560);
+        r.h.redraw_min = 50;
         r.app.save.settings.set(SettingId::Pace, pace);
         from_title_to_play(&mut r);
-        assert_eq!(r.status_field("sent"), "all", "the first pass draws everything");
-        assert_eq!(r.h.redraw, Some(play::SETTLE_MS), "after a whole pass, the next waits for its refresh");
-        let mut last: std::collections::BTreeMap<String, i64> = Default::default();
-        let mut sends = 0;
-        for k in 0..200 {
-            // (the next pass comes when the last asked for it, as the host brings it)
-            let asked = r.h.redraw.unwrap();
-            r.advance(asked as i64);
-            if k % 7 == 3 {
-                r.down(keys::LEFT);
-                r.up(keys::LEFT);
-            }
-            r.pass();
-            let sent = r.status_field("sent");
-            let want = if sent == "all" { play::SETTLE_MS } else { play::FRAME_MS };
-            assert_eq!(r.h.redraw, Some(want), "a live run asks for its next pass");
-            // (and asks before it paints: nothing drawn yet, a small part of the pass's fuel spent; 8.5 rule 1)
-            let (drawn, fuel) = r.h.redraw_asked.unwrap();
-            assert_eq!(drawn, 0, "the request comes before the first drawing command");
-            assert!(fuel * 10 < r.h.fuel, "asked after {fuel} of {} fuel", r.h.fuel);
-            assert_eq!(r.status_field("gap"), asked.to_string());
-            assert!(["all", "board", "notice", "next", "hold", "stats", "pulse", "still"].contains(&sent.as_str()));
-            if !["pulse", "still", "all"].contains(&sent.as_str()) {
-                sends += 1;
-                if let Some(&at) = last.get(&sent) {
-                    assert!(r.h.clock - at >= pace as i64, "{sent} sent again within {pace} ms");
-                }
-                last.insert(sent, r.h.clock);
+        // (past the countdown and the settle, the soft drop held 2 s and let go)
+        let keys = [(1_500, keys::DOWN, true), (3_500, keys::DOWN, false)];
+        let key_at: Vec<i64> = keys.iter().map(|k| r.h.clock + k.0).collect();
+        let passes = host_loop(&mut r, 5_000, &keys);
+        let live: Vec<&Pass> = passes.iter().skip_while(|p| !p.status.contains("phase=playing")).skip(1).collect();
+        assert!(live.len() >= 3_000 / gap as usize, "pace {pace}: {} passes", live.len());
+        let mut beats = 0;
+        for w in live.windows(2) {
+            let (a, b) = (w[0].at, w[1].at);
+            assert_eq!(w[0].asked, Some(pacer::frame_ms(pace) as i32), "pace {pace}: the request at {a}");
+            assert!(b - a < 150, "pace {pace}: a pass at {b} after one at {a}");
+            // (with no key read between them, a pass comes at the first wake after the frame it asked for)
+            if !key_at.iter().any(|&k| (a..=b).contains(&k)) {
+                assert_eq!(b - a, gap, "pace {pace}: a pass at {b} after one at {a}");
+                beats += 1;
             }
         }
-        assert!(sends > 0, "the clock in the stats changes and is sent");
+        assert!(beats >= 2_500 / gap as usize, "pace {pace}: {beats}");
+        let mut last: std::collections::BTreeMap<&str, i64> = Default::default();
+        let mut board_gaps = Vec::new();
+        for p in &live {
+            let sent = sent_of(&p.status);
+            if ["pulse", "still", "all", "piece"].contains(&sent) {
+                continue;
+            }
+            if let Some(&at) = last.get(sent) {
+                assert!(p.at - at >= pace as i64, "pace {pace}: {sent} at {} after {at}", p.at);
+                if sent == "board" {
+                    board_gaps.push(p.at - at);
+                }
+            }
+            last.insert(sent, p.at);
+        }
+        // (while the piece dropped the board went in passes one after the other: at 50, 60 ms apart)
+        assert!(board_gaps.iter().filter(|&&g| g == gap).count() >= 5, "pace {pace}: {board_gaps:?}");
+    }
+}
+
+/// Screen pace 50 on a host that holds requests to 100 (one whose metric `REDRAW_MIN` answers 100, an older one
+/// that answers -1, and ones whose answers are out of 50..=100) is pace 100: pass for pass the same moments, the
+/// same requests, the same plans and the same drawing, whether the host draws a key's pass at once or not.
+#[test]
+fn pace_50_plays_as_100_on_a_host_whose_floor_is_100() {
+    // (taps and holds, some a few ms after a pass: a key's pass and the asked-for pass after it closer than a frame)
+    let keys: Vec<(i64, u16, bool)> = [
+        (1_210, keys::LEFT),
+        (1_390, keys::UP),
+        (1_455, keys::RIGHT),
+        (1_640, keys::SPACE),
+        (1_700, keys::LEFT),
+        (1_725, keys::LEFT),
+        (2_015, keys::UP),
+        (2_380, keys::SPACE),
+        (2_430, keys::RIGHT),
+        (2_445, keys::RIGHT),
+        (2_910, keys::SPACE),
+        (3_333, keys::LEFT),
+        (3_350, keys::SPACE),
+    ]
+    .iter()
+    .flat_map(|&(at, code)| [(at, code, true), (at + 40, code, false)])
+    .chain([
+        (3_600, keys::RIGHT, true),
+        (4_300, keys::RIGHT, false),
+        (4_500, keys::DOWN, true),
+        (5_400, keys::DOWN, false),
+    ])
+    .collect();
+    let mut keys = keys;
+    keys.sort_by_key(|k| k.0);
+    for answer in [100, -1, 0, 30, 101] {
+        for keys_fast in [-1, 1] {
+            let run = |pace: u32| {
+                let mut r = Rig::new(1920, 2560);
+                r.h.redraw_min = answer;
+                r.h.keys_fast = keys_fast;
+                r.app.save.settings.set(SettingId::Pace, pace);
+                from_title_to_play(&mut r);
+                host_loop(&mut r, 6_000, &keys)
+            };
+            let (at_50, at_100) = (run(50), run(100));
+            assert!(at_50.len() > 40);
+            for (k, (a, b)) in at_50.iter().zip(&at_100).enumerate() {
+                assert_eq!(a, b, "host {answer}, keys fast {keys_fast}: pass {k}");
+            }
+            assert_eq!(at_50.len(), at_100.len());
+            // (asked-for passes a frame of 100 on, as at 100: none sooner than 100 ms after the one before)
+            let asked: Vec<&Pass> = at_50.iter().filter(|p| !p.keyed).collect();
+            assert!(asked.windows(2).all(|w| w[1].at - w[0].at >= 100), "host {answer}");
+            assert!(at_50.iter().all(|p| p.asked.is_none_or(|a| a >= 100)), "host {answer}");
+            // (the runs drew the piece at a key and held a pass that came sooner than a frame after it)
+            let sent: Vec<&str> = at_50.iter().map(|p| sent_of(&p.status)).collect();
+            assert!(sent.contains(&"board") && sent.contains(&"pulse"));
+            if keys_fast == 1 {
+                assert!(sent.contains(&"piece") && sent.contains(&"still"), "{sent:?}");
+            }
+        }
     }
 }
 

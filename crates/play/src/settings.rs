@@ -435,7 +435,9 @@ static DEFS: [SettingDef; DEF_COUNT] = {
         def(I::ShowAttack, L, S::Look, TOGGLE, 0, X::S_SHOW_ATTACK, X::H_SHOW_ATTACK),
         def(I::ShowLevelScore, L, S::Look, TOGGLE, 1, X::S_SHOW_LEVEL_SCORE, X::H_SHOW_LEVEL_SCORE),
         def(I::ShowNotice, L, S::Look, TOGGLE, 1, X::S_SHOW_NOTICE, X::H_SHOW_NOTICE),
-        def(I::Pace, C, S::Screen, num(100, 400, 50, 50, Unit::Ms, None), 200, X::S_PACE, X::H_PACE),
+        // (50 needs a host whose floor for asked-for passes allows it; the app holds the pace to that floor, so 50
+        // on a host that holds requests to 100 plays as 100: DESIGN.md 8.5)
+        def(I::Pace, C, S::Screen, num(50, 400, 50, 50, Unit::Ms, None), 200, X::S_PACE, X::H_PACE),
         def(I::CleanEvery, C, S::Screen, CLEANS, 0, X::S_CLEAN_EVERY, X::H_CLEAN_EVERY),
         def(I::Pulse, C, S::Screen, TOGGLE, 1, X::S_PULSE, X::H_PULSE),
         def(I::Language, G, S::General, LANGS, 0, X::S_LANGUAGE, X::H_LANGUAGE),
@@ -871,6 +873,30 @@ mod tests {
         s.set(SettingId::Kicks, 7);
         assert_eq!(s.get(SettingId::Kicks), 1);
         assert!(!s.is_standard_for(ModeId::Carrera));
+    }
+
+    /// Screen pace goes down to 50 (for a host whose floor allows it: the app holds the pace to the host's floor);
+    /// the paces saved before 0.2.2 (100 to 400) read as they were, and less than 50 is held to 50.
+    #[test]
+    fn the_pace_goes_down_to_50_and_saved_paces_keep_their_value() {
+        let mut s = Settings::defaults();
+        for v in [50, 100, 150, 200, 400] {
+            s.set(SettingId::Pace, v);
+            assert_eq!(s.screen().pace_ms as u32, v);
+        }
+        s.set(SettingId::Pace, 20);
+        assert_eq!(s.get(SettingId::Pace), 50);
+        let d = setting_def(SettingId::Pace);
+        assert_eq!((d.stepped(100, false, false), d.stepped(50, false, false)), (50, 50));
+        assert_eq!(d.stepped(50, true, false), 100);
+        // (a settings section written at pace 100, as the owner's 0.2.1 save holds it, reads as 100)
+        let mut old = Settings::defaults();
+        old.set(SettingId::Pace, 100);
+        let mut bytes = Vec::new();
+        old.encode_values(&mut bytes, true);
+        let mut back = Settings::defaults();
+        assert_eq!(back.decode_values(&mut Reader::new(&bytes)), Some(()));
+        assert_eq!(back.get(SettingId::Pace), 100);
     }
 
     #[test]

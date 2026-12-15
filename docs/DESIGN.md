@@ -162,16 +162,19 @@ From `apphost_tick`, `KitInput`, `app_flush_in` and `display.rs`:
 - **A pass input owes** (a `kit_event` that returned nonzero) is drawn at the next tick. With no finger down it
   is refreshed `Ui` (GL16, about 271 ms, no flash). **Every 30th `Ui` refresh is promoted to `Full`**, a
   whole-screen GC16 flash (`ui_refreshes_since_full >= 30`). Menus live with that, as Grimoire's own screens do.
-- **A pass the app asked for** (`request_redraw`, at least 100 ms later, one request standing, the soonest) is
-  refreshed `Fast` (DU, about 188 ms, grays shown as black or white) when it is **chained**: within the pause
-  (150 ms, or 1.5 s with the pen near) of the app's last fast refresh (`quick_at`, moved only by a pass that
-  changed something), or while a fast refresh is still owed its clean. Otherwise it is a **rested** pass,
-  refreshed `Ui`.
+- **A pass the app asked for** (`request_redraw`, at least the host's floor later, one request standing, the
+  soonest) is refreshed `Fast` (DU, about 188 ms, grays shown as black or white) when it is **chained**: within the
+  pause (150 ms, or 1.5 s with the pen near) of the app's last fast refresh (`quick_at`, moved only by a pass that
+  changed something), or while a fast refresh is still owed its clean. Otherwise it is a **rested** pass, refreshed
+  `Ui`. The floor is 100 ms, and 50 on the Supernote port after Grimoire #542, which answers it as kit metric 52
+  `REDRAW_MIN` (ms; a Grimoire from before answers -1, and holds requests to 100). The loop wakes 30 ms after an
+  iteration ends when no input comes, and the tick only then takes a request that has come due, so a request for
+  100 ms brings its pass 120 ms after the last on a fast host, and one for 50 ms brings it 60 ms after (8.5).
 - **Everything refreshed fast is owed one `Clean`** (GC16 of that rectangle alone: a flash of that part) a pause
   after the last fast refresh or the last chained pass that changed nothing (`apphost_wear_tick`). A pass that
-  changed nothing is chained only within 150 ms of the last pass that changed something, so with passes 100 ms
-  apart, about 250 ms without a change lets the clean out. During play that would flash the board every time a
-  slow piece hangs still for a moment. The pulse (8.5) exists to prevent it.
+  changed nothing is chained only within 150 ms of the last pass that changed something, so with passes 100 to
+  120 ms apart, about 250 ms without a change lets the clean out. During play that would flash the board every time
+  a slow piece hangs still for a moment. The pulse (8.5) exists to prevent it.
 - **Asked-for passes are not paced by the panel.** Input passes wait while the last fast refresh still shows
   (`display_fast_busy`); requested passes do not. Two fast refreshes of overlapping rectangles closer than the
   waveform (DU about 188 ms on the Scribe at room temperature, longer when cold) queue in the e-ink driver
@@ -1668,7 +1671,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 40 | Show attack | Looks | Look | toggle | off |
 | 41 | Show level and score | Looks | Look | toggle | on |
 | 42 | Show clear words | Looks | Look | toggle | on |
-| 50 | Screen pace | Screen | Screen | 100..400 ms, step 50 | 200 |
+| 50 | Screen pace | Screen | Screen | 50..400 ms, step 50 (held to the host's floor: 50 plays as 100 on a host whose floor is 100, 8.5) | 200 |
 | 51 | Screen clean | Screen | Screen | At pauses only, Every 10 lines, Every 20 lines, Every 40 lines | At pauses only |
 | 52 | Keep the board fast | Screen | Screen | toggle (the pulse, 8.5) | on |
 | 60 | Language | General | General | English, Español | English |
@@ -1887,37 +1890,58 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    port holds 180 ms). The ghost and the other zones follow on the asked-for passes below. On an older Grimoire
    keys return 0, as before.
 1. **Play draws on asked-for passes only.** While a run is live (countdown or playing) the app calls
-   `request_redraw(100)` in every pass, and keys return 0. Each pass then comes about 100 ms after the last and
-   is refreshed `Fast`, never `Ui`, so no thirtieth-refresh flash during play. The margin is set by the host:
-   it counts a pass as chained only when its tick starts within 150 ms of the start of the tick of the pass
-   before, the request's 100 ms run from the moment the call is made, and with no input the loop wakes 30 ms
-   after an iteration ends. So the pass **asks first**: once it has run the session and checked the rest, the
-   end and the layout, and before it builds a target or paints anything (`next_pass`), so the request falls due
-   about 100 ms plus the host's own work before `app_draw` (its copy of the screen and white fill) after the
-   tick, and the pass that answers it comes within one more poll. Passes then stay chained while that
-   work stays under about 20 ms and a whole pass under about 120 ms. (Asked at the end of the pass, the whole
-   pass came out of the 50 ms of slack: a pass of about 25 ms or more lost the chain, every refresh went `Ui`
-   and every thirtieth a whole-screen `Full`.) The play status line shows `gap=` (ms between the last two
-   passes; above 150 means the chain is lost), `host-sim` models a device's speed (9) and `make sim` plays
-   `device.txt` and `pause.txt` on two slow devices. A pass the host brings sooner than a frame after the last
-   that drew (12.10) changes nothing, and after a whole pass the app asks for what is left of the settle.
+   `request_redraw` in every pass for a **frame** on: 100 ms, or the run's pace when that is shorter
+   (`pacer::frame_ms`). The run's **pace** is Screen pace held to the host's floor for asked-for passes (2.5), read
+   in every play pass as kit metric 52 `REDRAW_MIN`: an answer from 50 to 100 is the floor, anything else (an older
+   Grimoire's -1) is 100 (`pacer::host_floor`, `effective_pace`). So Screen pace 50 is a frame of 50 only on a host
+   whose floor is 50 (the Supernote port after Grimoire #542), and plays exactly as 100 on any other: the same
+   requests, plans and drawing, pass for pass. Every other pace is a frame of 100, as before. Keys return 0 (rule 0
+   aside), and each pass is refreshed `Fast`, never `Ui`, so no thirtieth-refresh flash during play. The margin is
+   set by the host: it counts a pass as chained only when its tick starts within 150 ms of the start of the tick of
+   the pass before, the request's frame runs from the moment the call is made, and with no input the loop wakes
+   30 ms after an iteration ends. So the pass **asks first**: once it has run the session and checked the rest, the
+   end and the layout, and before it builds a target or paints anything (`next_pass`), so the request falls due a
+   frame plus the host's own work before `app_draw` (its copy of the screen and white fill) after the tick, and the
+   pass that answers it comes at the first wake after that.
+
+   **The cadence.** With `s` the time from the tick's start to the request (the host's work and the pass's own
+   before it asks) and `d` the whole iteration, the next pass comes at the first of the wakes `d + 30`, `d + 60`,
+   ... at or after `s + frame`: from `s + frame` to under `s + frame + 30` ms after the last. On a fast host that is
+   **120 ms at a frame of 100 and 60 ms at a frame of 50** (the fourth and the second wake); on host-sim's slow
+   devices (9) at a frame of 50, 80 ms with 5 ms of host work and 16 ms passes (the second wake falls 5 ms short of
+   the request) and 63 ms with 8 ms and 25 ms. A key read moves the wakes, so a pass can also come as soon as a
+   frame after the last. Passes stay chained while that gap stays under 150 ms: at a frame of 100 while the work
+   before the request stays under about 20 ms, at a frame of 50 under about 70 ms, and at either while a whole pass
+   stays under about 120 ms (past that the wake after the iteration is late by itself). (Asked at the end of the
+   pass, the whole pass came out of the 50 ms of slack at 100: a pass of about 25 ms or more lost the chain, every
+   refresh went `Ui` and every thirtieth a whole-screen `Full`.) The play status line shows `gap=` (ms between the
+   last two passes; above 150 means the chain is lost), `host-sim` models a device's speed and a host's floor (9),
+   and `make sim` plays `device.txt` and `pause.txt` on two slow devices, and `pace.txt` (Screen pace 50) on a host
+   whose floor is 50, one whose floor is 100 and an older one, and with a floor of 50 on the two slow devices. A
+   pass the host brings sooner than a frame after the last that drew (12.10) changes nothing, and after a whole pass
+   the app asks for what is left of the settle.
 2. **Zones, one per pass, paced.** The play screen is cut into zones: **Board** (the field, the piece, the
    ghost, clear rows, the countdown), **Notice**, **Next**, **Hold**, **Stats**, and the **pulse** marks. The
    renderer keeps, for each zone, the content last drawn (`shown`) and when it last changed (`sent_at`). In each
    pass it builds the target content from `session.view()` and draws:
    - at most **one** zone from its target, of those that differ from `shown` and whose `sent_at` is at least
-     **pace** ago (Screen pace, default 200 ms): the Board when it is one of them, else the one sent longest
-     ago (ties in the order Notice, Next, Hold, Stats), so a zone that changes with every piece (Next, at five
-     pieces a second or more) never keeps the Stats from showing;
+     **pace** ago (Screen pace held to the host's floor, rule 1; default 200 ms): the Board when it is one of them,
+     else the one sent longest ago (ties in the order Notice, Next, Hold, Stats), so a zone that changes with every
+     piece (Next, at five pieces a second or more) never keeps the Stats from showing;
    - every other zone from `shown`, so it does not change;
-   - if no zone was sent and the run is live, one **pulse** mark toggles (a 4 x 4 px square under the stats
-     column; `max(2, pace / 100 + 1)` marks taken in turn, so each mark too waits a pace before it changes
-     again).
-   So every pass changes something (it stays chained and nothing is cleaned in play), one pass's changed
-   box lies inside one zone (no union of far-apart changes), and no part of the screen is changed again before
-   its last fast refresh has had `pace` to finish (nothing queues in the driver). The board shows at most every
-   `pace`; the other zones fill the passes between. The first pass of the play screen (entering, resuming,
-   after a size change) draws every zone from its target.
+   - if no zone was sent and the run is live, one **pulse** mark toggles (a 4 x 4 px square under the stats column;
+     `max(2, pace / 100 + 1)` marks taken in turn, so each mark too waits a pace before it changes again: passes
+     come at least a frame apart, and that many frames is at least the pace. At 50 that is two marks, each changing
+     every 100 ms at the soonest, 120 at the cadence of a fast host.)
+   So every pass changes something (it stays chained and nothing is cleaned in play), one pass's changed box lies
+   inside one zone (no union of far-apart changes), and no part of the screen is changed again before its last fast
+   refresh has had `pace` to finish (nothing queues in the driver while the panel's fast refresh of a zone takes no
+   longer than the pace: at 50 that is the host's to vouch for by answering a floor of 50; host-sim's panel is the
+   Scribe's, 188 ms, and queues there, 9). The board shows at most every `pace`; the other zones fill the passes
+   between (at a pace of a frame or less, the board, when it changes in every pass, takes every pass, and the others
+   wait until it holds still). A key's `Plan::Piece` (rule 0) is the same at both frames: the piece at once, the
+   board not counted sent, so its ghost goes on the next asked-for pass that is at least a frame after the piece's.
+   The first pass of the play screen (entering, resuming, after a size change) draws every zone from its target.
 3. **Cleaning happens at rests.** Pause, the end of a run and leaving the play screen stop the pulse and the
    requests; the host then cleans everything the fast refreshes touched (one flash of that part). With "Screen
    clean" every N lines, the app takes a **cleaning rest** after the clear that passes a multiple of N: the game
@@ -2001,10 +2025,11 @@ manifest whose name, id, version, author or repository is not `brand.rs`'s, so t
 over 512 KiB or one that imports anything outside 2.2's list (`game_app::abi::IMPORTS`). Installing is the owner's: copy `dist/muertris/` into the device's
 `grimoire/packages/import/` with Developer mode on (2.8). No session installs anything.
 
-`docs/DEVICE-TEST.md` (L4) is the owner's checklist: install by the import folder; keys and a pad with Shortcuts
-on and off; Esc and the swipe suspend and resume; pace 150 / 200 / 250 on the Scribe and the Manta (moves
-arriving in bursts mean the pace is too low); no flash in play; the clean at pause; ghosting after 40 lines with
-cleaning off; every skin legible; landscape.
+`docs/DEVICE-TEST.md` (L4) is the owner's checklist: install by the import folder; keys and a pad with Shortcuts on
+and off; Esc and the swipe suspend and resume; pace 150 / 200 / 250 on the Scribe and the Manta (moves arriving in
+bursts mean the pace is too low), and 50 on the Manta with a Grimoire whose floor is 50 (on the Scribe 50 plays as
+100); no flash in play; the clean at pause; ghosting after 40 lines with cleaning off; every skin legible;
+landscape.
 
 ---
 
@@ -2016,11 +2041,13 @@ builds, and 2.0.2 is yanked. `wasmi_core`, `wasmi_ir` and `wasmi_collections` ar
 asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and `Config::default()` with
 `consume_fuel(true)`, links fake `grimoire` and `grimoire_kit` imports, and runs scripts.
 
-- **Imports**: every call of 2.2 (and the rest of level 1, so any module Grimoire would open opens here) with
-  their exact signatures. Drawing goes into an 8-bit gray canvas (fills and outlines exact; text as a built-in
-  8 x 8 bitmap font scaled to the height; kit elements as their frames and labels). Metrics as KIT.md's table
-  (Gothic values). `clock_ms` is the script's clock. `state_get`/`state_set` use a file. `request_redraw`
-  follows the host's rule (one standing, the soonest, 100 ms at least).
+- **Imports**: every call of 2.2 (and the rest of level 1, so any module Grimoire would open opens here) with their
+  exact signatures. Drawing goes into an 8-bit gray canvas (fills and outlines exact; text as a built-in 8 x 8
+  bitmap font scaled to the height; kit elements as their frames and labels). Metrics as KIT.md's table (Gothic
+  values). `clock_ms` is the script's clock. `state_get`/`state_set` use a file. `request_redraw` follows the host's
+  rule (one standing, the soonest, at least the host's floor). The floor is 100 ms, and kit metric 52 `REDRAW_MIN`
+  answers -1, as Grimoire at `cd1f52b0`; `--redraw-min N` (`Options::redraw_min`) makes a host that answers N, whose
+  floor is N when N is from 50 to 100 (the Supernote port after Grimoire #542: 50).
 - **Budget**: fuel 30,000,000 per call, with the charges of APPS.md and KIT.md taken per import (text charges
   from the bitmap font's widths); the command, hit and text limits enforced. Every call reports fuel used and
   commands; a script fails when a call passes **50%** of the budget or 2,500 commands.
@@ -2029,17 +2056,21 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
   `Ui` a `Full`), with a panel model: a refresh rectangle is busy for 188 ms (`Fast`), 271 ms (`Ui`), 341 ms
   (`Clean`, `Full`); a refresh overlapping a busy one queues behind it. The log lists every refresh with its
   mode, rectangle, start and how long it waited.
-- **Scripts**: lines of `clock +N`, `key CODE down|up`, `tap ID`, `draw`, `run MS` (asked-for passes as the
-  host would draw them), `png PATH`, `expect ...` (no `Ui`/`Clean`/`Full` refresh while live, no queued
-  refresh, fuel under a share, a status line). Scripts live in `tools/host-sim/scripts/`.
-- **Time in a pass**: by default a call takes no time, as on a very fast host. `--host-ms N` gives the host's
-  own work in a drawing pass before `app_draw` (Grimoire's `kit_keep` copy and the white fill of
-  `apphost_draw`) and `--fuel-per-ms N` the device's speed: a call takes its fuel / N ms, the app's clock
-  (`clock_ms`, `now_ms`) moves through the call with the fuel used so far, `request_redraw` is stamped when it
-  is called, and the loop's next wake is a poll after the iteration ended. The tick keeps its own start as
-  `now` for the chain rule and for a request's due time, as `apphost_tick` does. `make sim` runs the
-  hand-played scripts `device.txt` and `pause.txt` at `--host-ms 5 --fuel-per-ms 40000` and `--host-ms 8
-  --fuel-per-ms 25000` (a play pass of about 0.8M fuel in 25 and 40 ms).
+- **Scripts**: lines of `clock +N`, `key CODE down|up`, `tap ID`, `draw`, `run MS` (asked-for passes as the host
+  would draw them), `png PATH`, `expect ...` (no `Ui`/`Clean`/`Full` refresh while live, no queued refresh, fuel
+  under a share, a status line, passes less than N ms apart (`gaps <N`), no part of the play screen sent again
+  within N ms by the status line's `sent=` (`paced N`)). Scripts live in `tools/host-sim/scripts/`.
+- **Time in a pass**: by default a call takes no time, as on a very fast host. `--host-ms N` gives the host's own
+  work in a drawing pass before `app_draw` (Grimoire's `kit_keep` copy and the white fill of `apphost_draw`) and
+  `--fuel-per-ms N` the device's speed: a call takes its fuel / N ms, the app's clock (`clock_ms`, `now_ms`) moves
+  through the call with the fuel used so far, `request_redraw` is stamped when it is called, and the loop's next
+  wake is a poll after the iteration ended. The tick keeps its own start as `now` for the chain rule and for a
+  request's due time, as `apphost_tick` does. `make sim` runs the hand-played scripts `device.txt` and `pause.txt`
+  at `--host-ms 5 --fuel-per-ms 40000` and `--host-ms 8 --fuel-per-ms 25000` (a play pass of about 0.8M fuel in 25
+  and 40 ms), and `pace.txt` (Screen pace 50) at `--redraw-min 50` and `--redraw-min 100` (and with no option, as
+  every script), and at `--redraw-min 50` on both slow devices; then `tests/pace.rs` (`--ignored`: it needs the app
+  built from the tree) holds pace 50 to pace 100 event for event on the hosts whose floor is 100, and to passes 50
+  to 79 ms apart where it is 50.
 - **Copied from Grimoire**: a few host functions are mirrored line for line so the numbers match: `line_in_reach`,
   `read_mem` and `write_mem` (`rust/src/wasmhost.rs`), `line_charge` and the kit's metric ids and text roles
   (`rust/src/kithost.rs`), and the engine setup and import tables (`rust/src/apphost.rs`, `kithost.rs`
@@ -2062,9 +2093,10 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
    (1.99): its lints are taken when they are seen, not waited for until the pin moves.
 2. `cargo test --workspace` (native: core, handling, play, app with `RecHost`, host-sim, the word check).
 3. `cargo build -p game-app --release --target wasm32-unknown-unknown`; size under 512 KiB.
-4. `host-sim` over every script in `tools/host-sim/scripts/`: a 40-line race, a level climb to level 5, a
-   dig race, a Catrina run past line 100, the menus end to end, a suspend and resume, settings changes, both
-   field heights, every skin, light on dark, each body size of 8.4.
+4. `host-sim` over every script in `tools/host-sim/scripts/`: a 40-line race, a level climb to level 5, a dig race,
+   a Catrina run past line 100, the menus end to end, a suspend and resume, settings changes, both field heights,
+   every skin, light on dark, each body size of 8.4, the slow devices, and Screen pace 50 on hosts whose floor is 50
+   and 100 (9).
 5. `pack` builds `dist/muertris/` and its manifest matches the files.
 
 ---
@@ -2099,9 +2131,9 @@ own issue and branch.
 2. **The event's time.** Put the input's own time (CLOCK_MONOTONIC ms, low 32 bits, the base `clock_ms` uses) in
    KEY's `c`, now always 0 (a kit level 2 meaning). The game would place each input at its real moment
    whatever the host was doing.
-3. **Pace asked-for fast passes by the panel**, as input passes are (`display_fast_busy`): draw a due request
-   when the last fast refresh has ended, so passes never queue behind each other. The app's pace setting could
-   then go to 100 ms.
+3. **Pace asked-for fast passes by the panel**, as input passes are (`display_fast_busy`): draw a due request when
+   the last fast refresh has ended, so passes never queue behind each other. The app's pace setting could then go to
+   its least on any panel (50 ms where the host's floor allows it, 8.5).
 4. **A2 for binary apps.** A manifest hint (`spec.panel: binary`) or a kit call asking for A2 on fast passes of
    an app whose play screen is pure black and white: about 94 ms a refresh instead of DU's 188.
 5. **Hold the clean.** A kit call `clean_hold(on)` that keeps the clean of fast refreshes back while on (the
@@ -2111,12 +2143,11 @@ own issue and branch.
 7. **Esc for apps that ask.** A manifest flag letting an app receive Esc, the two-finger swipe still leaving.
 8. **Audio.** A host call for short sounds, for devices that have a speaker (none of the e-ink ones do).
 9. **The chain counted from the request.** `apphost_tick` counts a requested pass as chained when its tick starts
-   within the pause (150 ms) of the tick of the last requested pass, but the request's time runs from the
-   moment the app calls `request_redraw`, after the host's copy, its white fill and the app's own work in that
-   pass. An app that asks every pass for 100 ms keeps its fast refreshes only while all of that stays under
-   about 20 ms (8.5 rule 1). Counting from the moment the request fell due (or giving an app that asks every
-   pass a pause of its asked time plus the poll and a margin) would make the rule independent of the device's
-   speed.
+   within the pause (150 ms) of the tick of the last requested pass, but the request's time runs from the moment the
+   app calls `request_redraw`, after the host's copy, its white fill and the app's own work in that pass. An app
+   that asks every pass for 100 ms keeps its fast refreshes only while all of that stays under about 20 ms (8.5 rule
+   1; for 50 ms, about 70 ms). Counting from the moment the request fell due (or giving an app that asks every pass
+   a pause of its asked time plus the poll and a margin) would make the rule independent of the device's speed.
 10. **A request made in an input pass is due at once.** `Redraw::due` compares `now.wrapping_sub(asked)` with
    `after`, and the tick passes its own start as `now`; a request made during the pass input owed in that same
    tick is stamped later than `now`, the subtraction wraps, and the request is taken as due in the same tick:

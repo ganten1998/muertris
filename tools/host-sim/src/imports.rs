@@ -27,6 +27,18 @@ pub const SETTING_KEY_MAX: usize = 64;
 pub const VERSION_MAX: usize = 32;
 pub const REDRAW_MIN_MS: i32 = 100;
 pub const REDRAW_MAX_MS: i32 = 86_400_000;
+/// The least floor a host may have for asked-for passes: the Supernote port's (Grimoire #542).
+pub const REDRAW_FLOOR_LEAST_MS: i32 = 50;
+
+/// A host's floor for asked-for passes from what it answers for the kit's metric `REDRAW_MIN` (52): the answer from
+/// 50 to 100 ms; an older Grimoire answers -1 and holds requests to `REDRAW_MIN_MS`, as does anything else.
+pub fn redraw_floor(answer: i32) -> i32 {
+    if (REDRAW_FLOOR_LEAST_MS..=REDRAW_MIN_MS).contains(&answer) {
+        answer
+    } else {
+        REDRAW_MIN_MS
+    }
+}
 pub const LINE_WIDTH_MAX: f32 = 4096.0;
 pub const THICK_REACH: i32 = 1 << 17;
 pub const KIT_THICKNESS_MAX: i32 = 4096;
@@ -123,6 +135,9 @@ pub struct HostState {
     pub status: String,
     pub toast: Option<(String, u32)>,
     pub redraw: Option<Redraw>,
+    /// What the host answers for the kit's metric `REDRAW_MIN` (52): -1 as Grimoire before #542 (its floor is 100
+    /// ms), or the host's floor for asked-for passes, which `request_redraw` holds a request to (`redraw_floor`).
+    pub redraw_min: i32,
     /// The app's clock (`clock_ms`), and the wall clock in ms since the epoch (`now`, `now_ms`, the time and date),
     /// at the start of the call.
     pub clock: u32,
@@ -578,7 +593,8 @@ pub fn grimoire_call(caller: &mut Caller<'_, HostState>, name: &str, args: &[Val
         }
         "request_redraw" => {
             called(caller)?;
-            let after = a.i(0).clamp(REDRAW_MIN_MS, REDRAW_MAX_MS) as u32;
+            let floor = redraw_floor(caller.data().redraw_min);
+            let after = a.i(0).clamp(floor, REDRAW_MAX_MS) as u32;
             // (stamped with the clock when the call is made, as the host's `now_ms()` is, not the call's start)
             let at = clock_now(caller);
             let st = caller.data_mut();
@@ -694,6 +710,11 @@ pub fn kit_call(caller: &mut Caller<'_, HostState>, name: &str, args: &[Val]) ->
             called(caller)?;
             let st = caller.data();
             let bar = if st.status_bar { kit::STATUS_BAR_H } else { 0 };
+            // (the floor for asked-for passes is the host's, as its options say: -1 by default, as Grimoire before
+            // #542 answers)
+            if a.i(0) == kit::M_REDRAW_MIN {
+                return i(st.redraw_min);
+            }
             i(kit::metric(a.i(0), st.body, bar))
         }
         "clock_ms" => {

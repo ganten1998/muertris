@@ -18,6 +18,10 @@
 //!   change is the small box around the piece (a small fast update, which the panel takes at pen speed) and the
 //!   ghost follows on the next frame. The host holds a key's pass while the panel's last fast refresh still shows,
 //!   so these cannot queue.
+//!
+//! The pace is Screen pace held to the host's floor for asked-for passes (`effective_pace`: 50 on a host whose
+//! floor is 100 is 100 in every respect), and a live run asks for its passes a frame apart: 100 ms, or the pace
+//! when that is shorter (`frame_ms`: 50 on a host whose floor is 50), so a zone due at its pace has a pass to go in.
 
 /// The zones, in the order they are sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -72,10 +76,47 @@ pub struct Input {
     pub piece_differs: bool,
 }
 
-/// The pass a live run asks for, and the one after a pass that drew everything: a whole-screen refresh (Ui, 271
-/// ms on the panel) must end first, or the next passes' small refreshes queue behind it.
+/// The pass a live run asks for at a pace of 100 ms or more (a frame), and the one after a pass that drew
+/// everything: a whole-screen refresh (Ui, 271 ms on the panel) must end first, or the next passes' small refreshes
+/// queue behind it.
 pub const FRAME_MS: u32 = 100;
 pub const SETTLE_MS: u32 = 300;
+
+/// The host's floor for asked-for passes (`request_redraw` holds a shorter request to it) on a Grimoire that does
+/// not say, and the most the game takes a host's answer for.
+pub const FLOOR_MS: u32 = 100;
+/// The least floor the game takes a host's answer for: the Supernote port's (Grimoire #542).
+pub const FLOOR_MIN_MS: u32 = 50;
+
+/// The host's floor from what its metric `REDRAW_MIN` (52) answers: the answer from 50 to 100 ms, else 100 (an
+/// older Grimoire answers -1, and its floor is 100).
+pub const fn host_floor(answer: i32) -> u32 {
+    if answer >= FLOOR_MIN_MS as i32 && answer <= FLOOR_MS as i32 {
+        answer as u32
+    } else {
+        FLOOR_MS
+    }
+}
+
+/// The pace play keeps: Screen pace, never under the host's floor. So a pace of 50 on a host that holds requests to
+/// 100 is a pace of 100: the same frames, the same plans, the same pulse.
+pub const fn effective_pace(pace: u32, floor: u32) -> u32 {
+    if pace > floor {
+        pace
+    } else {
+        floor
+    }
+}
+
+/// How long after a pass a live run asks for the next, at an effective `pace`: a frame of 100 ms, or the pace when
+/// it is shorter, so a zone due again at its pace finds a pass to go in.
+pub const fn frame_ms(pace: u32) -> u32 {
+    if pace < FRAME_MS {
+        pace
+    } else {
+        FRAME_MS
+    }
+}
 
 /// What the plan remembers between passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -93,8 +134,9 @@ pub struct Pacer {
     pub drawn_at: Option<u32>,
 }
 
-/// How many pulse marks take turns at a pace: enough that each waits a pace before it changes again, with passes
-/// 100 ms apart.
+/// How many pulse marks take turns at a pace: enough that each waits a pace before it changes again, with passes a
+/// frame apart. At 100 ms and over a frame is 100 and the marks change every (pace / 100 + 1) frames, more than a
+/// pace; at 50 (a frame of 50) the two marks change every other frame, 100 ms, twice the pace.
 pub const fn pulse_marks(pace_ms: u32) -> usize {
     let n = (pace_ms / 100 + 1) as usize;
     if n < 2 {
@@ -120,7 +162,7 @@ pub fn plan(p: &Pacer, i: &Input) -> Plan {
     // A pass the host brings sooner than a frame after the last that changed something changes nothing: its
     // refresh would queue behind that one's. (Grimoire takes a request the app made during a pass that input
     // owed as due in the same tick: DESIGN.md 12.10.)
-    if p.drawn_at.is_some_and(|at| i.now.wrapping_sub(at) < FRAME_MS) {
+    if p.drawn_at.is_some_and(|at| i.now.wrapping_sub(at) < frame_ms(i.pace)) {
         return Plan::Still;
     }
     if p.settling {
@@ -177,12 +219,13 @@ impl Pacer {
         self.marks & (1 << i) != 0
     }
 
-    /// The pass a live run asks for at `now` before it plans: `SETTLE_MS` after a pass that drew everything (what is
-    /// left of it, when the host brought this pass early), else a frame.
-    pub fn next_ms(&self, now: u32) -> u32 {
+    /// The pass a live run asks for at `now` before it plans, at an effective `pace`: `SETTLE_MS` after a pass that
+    /// drew everything (what is left of it, when the host brought this pass early), else a frame (`frame_ms`).
+    pub fn next_ms(&self, now: u32, pace: u32) -> u32 {
+        let frame = frame_ms(pace);
         match self.drawn_at {
-            Some(at) if self.settling => SETTLE_MS.saturating_sub(now.wrapping_sub(at)).max(FRAME_MS),
-            _ => FRAME_MS,
+            Some(at) if self.settling => SETTLE_MS.saturating_sub(now.wrapping_sub(at)).max(frame),
+            _ => frame,
         }
     }
 }
@@ -271,15 +314,15 @@ mod tests {
     fn a_pass_brought_early_changes_nothing_and_asks_for_the_rest() {
         let mut p = Pacer::default();
         p.apply(Plan::All, 1_000, 200);
-        assert_eq!(p.next_ms(1_000), SETTLE_MS);
+        assert_eq!(p.next_ms(1_000, 200), SETTLE_MS);
         assert_eq!(plan(&p, &input(ALL, 1_025)), Plan::Still);
         p.apply(Plan::Still, 1_025, 200);
-        assert_eq!(p.next_ms(1_025), 275);
+        assert_eq!(p.next_ms(1_025, 200), 275);
         // (on time it pulses, as the pass after a whole one does, and the frames go on)
         assert_eq!(plan(&p, &input(ALL, 1_300)), Plan::Pulse(0));
-        assert_eq!(p.next_ms(1_300), FRAME_MS);
+        assert_eq!(p.next_ms(1_300, 200), FRAME_MS);
         p.apply(Plan::Pulse(0), 1_300, 200);
-        assert_eq!(p.next_ms(1_400), FRAME_MS);
+        assert_eq!(p.next_ms(1_400, 200), FRAME_MS);
         // (and a pass sooner than a frame after one that drew is still)
         assert_eq!(plan(&p, &input(ALL, 1_350)), Plan::Still);
         assert_eq!(plan(&p, &input(ALL, 1_400)), Plan::Send(Zone::Board));
@@ -287,11 +330,65 @@ mod tests {
         let mut p = Pacer::default();
         p.apply(Plan::All, u32::MAX - 10, 200);
         assert_eq!(plan(&p, &input(ALL, 20)), Plan::Still);
-        assert_eq!(p.next_ms(20), SETTLE_MS - 31);
+        assert_eq!(p.next_ms(20, 200), SETTLE_MS - 31);
+    }
+
+    /// The host's floor is its metric's answer from 50 to 100 ms, else 100; the pace is held to it, and a frame is
+    /// 100 ms or the pace when that is shorter.
+    #[test]
+    fn the_pace_is_held_to_the_host_s_floor_and_a_frame_to_the_pace() {
+        assert_eq!([50, 75, 100].map(host_floor), [50, 75, 100]);
+        assert_eq!([-1, 0, 30, 49, 101, 1_000].map(host_floor), [FLOOR_MS; 6]);
+        assert_eq!(effective_pace(50, host_floor(50)), 50);
+        assert_eq!(effective_pace(50, host_floor(100)), 100);
+        assert_eq!(effective_pace(50, host_floor(-1)), 100);
+        assert_eq!(effective_pace(200, host_floor(50)), 200);
+        assert_eq!([50, 75, 100, 150, 400].map(frame_ms), [50, 75, 100, 100, 100]);
+        // (pace 50 asks for a pass 50 ms on, after the settle of a whole pass as at any pace)
+        let mut p = Pacer::default();
+        p.apply(Plan::All, 0, 50);
+        assert_eq!(p.next_ms(0, 50), SETTLE_MS);
+        p.apply(Plan::Pulse(0), 300, 50);
+        assert_eq!(p.next_ms(300, 50), 50);
+        assert_eq!(p.next_ms(300, 100), FRAME_MS);
+    }
+
+    /// At a pace of 50 the passes are 50 ms apart: the board goes in each pass it changed, a pass sooner than 50 ms
+    /// after the last that drew changes nothing, and the two pulse marks each change every other pass.
+    #[test]
+    fn at_a_pace_of_50_the_board_goes_every_frame_of_50() {
+        let i50 = |differs, now| input_pace(differs, now, 50);
+        let mut p = Pacer::default();
+        p.apply(Plan::All, 0, 50);
+        p.apply(Plan::Pulse(0), 300, 50);
+        let mut now = 350;
+        for _ in 0..6 {
+            assert_eq!(plan(&p, &i50(ALL, now)), Plan::Send(Zone::Board), "{now}");
+            p.apply(Plan::Send(Zone::Board), now, 50);
+            // (40 ms on: the frame's guard)
+            assert_eq!(plan(&p, &i50(ALL, now + 40)), Plan::Still);
+            now += 50;
+        }
+        // (the other zones go when the board does not differ, each at its pace of 50)
+        assert_eq!(plan(&p, &i50([false, true, true, false, false], now)), Plan::Send(Zone::Notice));
+        p.apply(Plan::Send(Zone::Notice), now, 50);
+        assert_eq!(plan(&p, &i50([false, true, true, false, false], now + 50)), Plan::Send(Zone::Next));
+        assert_eq!(pulse_marks(50), 2);
+        let mut seen = Vec::new();
+        for k in 1..=4u32 {
+            let t = now + 50 + k * 50;
+            let pl = plan(&p, &i50(NONE, t));
+            let Plan::Pulse(m) = pl else { panic!("{pl:?}") };
+            seen.push(m);
+            p.apply(pl, t, 50);
+        }
+        // (mark 0 went at 300: mark 1 is next)
+        assert_eq!(seen, [1, 0, 1, 0]);
     }
 
     #[test]
     fn the_pulse_takes_its_marks_in_turn() {
+        assert_eq!(pulse_marks(50), 2);
         assert_eq!(pulse_marks(100), 2);
         assert_eq!(pulse_marks(150), 2);
         assert_eq!(pulse_marks(200), 3);
@@ -345,7 +442,8 @@ mod tests {
     }
 
     /// Property: over a long run of random changes, every pass changes at most one zone, never a zone within a
-    /// pace of its last send, and a pass that sends none pulses.
+    /// pace of its last send, and a pass that sends none pulses. Passes come a frame apart or a little more, as the
+    /// host brings them: 100 ms, or 50 at a pace of 50.
     #[test]
     fn property_one_zone_never_within_its_pace() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
@@ -355,13 +453,13 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for pace in [100u32, 150, 200, 250, 400] {
+        for pace in [50u32, 100, 150, 200, 250, 400] {
             let mut p = Pacer::default();
             p.apply(Plan::All, 0, pace);
             let mut last = [0u32; ZONES];
             let mut now = 0u32;
             for _ in 0..2_000 {
-                now += 100 + (rnd() % 30) as u32;
+                now += frame_ms(pace) + (rnd() % 30) as u32;
                 let r = rnd();
                 let differs = core::array::from_fn(|k| r >> k & 1 == 1);
                 let pl = plan(&p, &input_pace(differs, now, pace));

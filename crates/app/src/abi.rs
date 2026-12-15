@@ -93,6 +93,10 @@ pub mod metric {
     /// 1 on a Grimoire that refreshes a key's pass fast while the app animates (its passes chained), so a game
     /// can draw a key at once; -1 (an id it does not have) on one that refreshes it as the UI is.
     pub const KEYS_FAST: i32 = 50;
+    /// The least time, in ms, the host lets an app ask for a pass at (`request_redraw` holds a shorter request to
+    /// it): 50 on a Grimoire that allows 50 (the Supernote port, Grimoire #542), 100 elsewhere; -1 (an id it does
+    /// not have) on an older one, whose floor is 100. `render::pacer::host_floor` reads it.
+    pub const REDRAW_MIN: i32 = 52;
 }
 
 /// The kit's text roles (KIT.md, Text).
@@ -535,6 +539,9 @@ pub struct RecHost {
     pub stopped: Option<String>,
     /// What `metric(KEYS_FAST)` answers: 1 on a host that draws keys fast while the app animates, else -1.
     pub keys_fast: i32,
+    /// What `metric(REDRAW_MIN)` answers (-1 by `new`, as an older Grimoire); `request_redraw` holds a request to
+    /// the floor it gives (`pacer::host_floor`: the answer from 50 to 100 ms, else 100), as such a host does.
+    pub redraw_min: i32,
     /// The theme `metric(THEME)` answers: 0 Gothic, 1 Classic.
     pub theme: i32,
 }
@@ -595,7 +602,7 @@ fn icon_charge(side: i64) -> u64 {
 
 impl RecHost {
     pub fn new(w: i32, h: i32) -> RecHost {
-        RecHost { body: (w, h), ..RecHost::default() }
+        RecHost { body: (w, h), redraw_min: -1, ..RecHost::default() }
     }
 
     /// Starts a call of the module: nothing recorded, nothing charged.
@@ -769,7 +776,8 @@ impl Host for RecHost {
     }
     fn request_redraw(&mut self, after_ms: i32) {
         self.charge(CHARGE_CALL);
-        let after = after_ms.clamp(100, 86_400_000);
+        let floor = crate::render::pacer::host_floor(self.redraw_min) as i32;
+        let after = after_ms.clamp(floor, 86_400_000);
         self.redraw = Some(self.redraw.map_or(after, |r| r.min(after)));
         self.redraw_asked.get_or_insert((self.commands.len(), self.fuel));
     }
@@ -854,6 +862,7 @@ impl Host for RecHost {
             metric::GRAY_INK => 0,
             metric::GRAY_PAPER => 255,
             metric::KEYS_FAST => self.keys_fast,
+            metric::REDRAW_MIN => self.redraw_min,
             metric::GRAY_MUTED => 100,
             metric::GRAY_DISABLED => 170,
             metric::GRAY_RULE => 140,

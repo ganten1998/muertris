@@ -17,6 +17,9 @@ pub const M_LINE_SMALL: i32 = 6;
 pub const M_LINE_TITLE: i32 = 7;
 pub const M_LINE_DISPLAY: i32 = 8;
 pub const M_LINE_MONO: i32 = 9;
+/// The least time the host lets an app ask for a pass at (Grimoire #542, after `cd1f52b0`): answered by the host's
+/// options (`HostState::redraw_min`), -1 by default as `cd1f52b0` answers it.
+pub const M_REDRAW_MIN: i32 = 52;
 
 /// Gothic's sizes (KIT.md, Metrics).
 pub const TEXT_BODY: i32 = 44;

@@ -171,8 +171,10 @@ strings! {
     H_SHOW_NOTICE: "Words for quads, twists, streaks, combos and clean boards.",
         "Palabras para cuádruples, giros, rachas, combos y tableros limpios.";
     S_PACE: "Screen pace", "Ritmo de pantalla";
-    H_PACE: "How often a part of the screen may change. Raise it if moves arrive in bursts.",
-        "Cada cuánto puede cambiar una parte de la pantalla. Súbelo si los movimientos llegan a saltos.";
+    H_PACE: "How often a part of the screen may change. Raise it if moves arrive in bursts. 50 ms needs a Grimoire \
+             that allows it; on one that does not, it plays as 100.",
+        "Cada cuánto puede cambiar una parte de la pantalla. Súbelo si los movimientos llegan a saltos. 50 ms \
+         necesita un Grimoire que lo permita; en uno que no, funciona como 100.";
     S_CLEAN_EVERY: "Screen clean", "Limpieza de pantalla";
     H_CLEAN_EVERY: "A short rest during play that clears the marks fast drawing leaves on e-ink.",
         "Un breve descanso al jugar que borra las marcas que deja el dibujo rápido en la tinta electrónica.";

@@ -66,10 +66,17 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
       this device.
 - [ ] Pace 200 (the default).
 - [ ] Pace 250.
+- [ ] Pace 50 (0.2.2) on the Manta with a Grimoire that lets apps ask for passes 50 ms apart (Grimoire #542: kit
+      metric 52 answers 50). Passes come about every 60 ms and the board may change in each: do moves look
+      smoother than at 100, or does the board fall behind the keys (its refreshes queuing) or arrive in bursts?
+      Then 100 or 150 suits this panel better. Note which.
+- [ ] Pace 50 on the Scribe, or on a Grimoire without #542: it plays exactly as 100 (the setting shows 50, the
+      passes come about every 120 ms).
 - [ ] No full-screen flash during play.
 - [ ] The pass gap: with Grimoire's app status readable (the `app.status` query, or its log), the play line shows
-      `gap=` (ms between the last two passes). Note the usual values during play: about 100 to 140 keeps every
-      refresh fast; above 150 the chain is lost and refreshes go Ui (gray flashes, a Full every 30th).
+      `gap=` (ms between the last two passes). Note the usual values during play: at pace 100 and above about 100
+      to 140, at pace 50 on a Grimoire whose floor is 50 about 50 to 90; either keeps every refresh fast. Above
+      150 the chain is lost and refreshes go Ui (gray flashes, a Full every 30th).
 - [ ] Clear words mid-run (Quad, a twist, Streak, Combo, Clean board): black capitals, no gray smear left after
       they clear 1.5 s later; Spanish "CUÁDRUPLE" shows its accent.
 - [ ] Pausing cleans the screen (one clean of the parts that changed) within a second or so.

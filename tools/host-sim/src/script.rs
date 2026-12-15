@@ -31,6 +31,10 @@
 //! expect count MODE N      since the mark, N refreshes of MODE (Fast, Ui, Clean, Full); <=N or >=N for a bound
 //! expect fuel PCT          since the mark, every call used under PCT% of its budget
 //! expect commands N        since the mark, no call drew more than N commands
+//! expect gaps <MS          since the mark, every drawing pass came less than MS ms after the one before (under 150
+//!                          a requested pass stays chained to the last, so fast)
+//! expect paced MS          since the mark, no part of the play screen went again within MS ms of its last send (by
+//!                          the status line's sent=: `all` sends every part; `piece`, `pulse` and `still` none)
 //! ```
 //!
 //! Inputs on lines with no time between them are read as one batch, and the host ticks once after it. Every call
@@ -252,6 +256,44 @@ fn expect(sim: &Sim, words: &[&str], rest: &str, mark: usize) -> Result<(), Stri
                 Some(c) => fail(format!("line {}: {c}", c.line)),
                 None => Ok(()),
             }
+        }
+        "gaps" => {
+            let ms: u64 = rest.strip_prefix('<').and_then(|n| n.trim().parse().ok()).ok_or("<MS, a time in ms")?;
+            let passes: Vec<&CallReport> = calls().filter(|c| c.export == "app_draw").collect();
+            match passes.windows(2).find(|w| w[1].at - w[0].at >= ms) {
+                Some(w) => fail(format!(
+                    "line {}: a pass at {} came {} ms after the one before",
+                    w[1].line,
+                    w[1].at,
+                    w[1].at - w[0].at
+                )),
+                None => Ok(()),
+            }
+        }
+        "paced" => {
+            let ms: u64 = rest.parse().map_err(|_| "a time in ms")?;
+            // (when each part last went, and the last pass that sent every part)
+            let mut last: Vec<(&str, u64)> = Vec::new();
+            let mut all: Option<u64> = None;
+            for c in calls().filter(|c| c.export == "app_draw") {
+                let Some(sent) = c.status.split(' ').find_map(|f| f.strip_prefix("sent=")) else { continue };
+                match sent {
+                    "all" => {
+                        last.clear();
+                        all = Some(c.at);
+                    }
+                    "piece" | "pulse" | "still" => {}
+                    part => {
+                        let before = last.iter().find(|(p, _)| *p == part).map(|&(_, at)| at).or(all);
+                        if let Some(at) = before.filter(|&at| c.at - at < ms) {
+                            return fail(format!("line {}: {part} went at {} and again at {}", c.line, at, c.at));
+                        }
+                        last.retain(|(p, _)| *p != part);
+                        last.push((part, c.at));
+                    }
+                }
+            }
+            Ok(())
         }
         "status" | "status~" | "text~" | "toast~" | "closed" | "open" | "redraw" | "no-redraw" => Ok(()),
         _ => fail("no such expectation".into()),

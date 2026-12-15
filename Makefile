@@ -29,6 +29,10 @@ SIZE_SCRIPTS := menus looks race gallery
 # stays Fast when a pass takes time.
 SLOW_DEVICES := 5:40000 8:25000
 SLOW_SCRIPTS := device pause
+# Screen pace 50 (DESIGN.md 8.5): the pace script again on hosts whose floor for asked-for passes is 50 and 100
+# (the loop over every script runs it on an older host, which answers -1), and on each slow device with a floor of
+# 50; then pace 50 against pace 100 on those hosts, event for event (tools/host-sim/tests/pace.rs).
+REDRAW_MINS := 50 100
 
 .PHONY: check fmt fmt-check clippy test wasm sim pack scripts clean-sim toolchain
 
@@ -78,7 +82,21 @@ sim: wasm
 		$(CARGO) run -q -p host-sim --release -- run $(WASM) $$s --host-ms $$host --fuel-per-ms $$fuel --out $$out/ > $$out.log 2>&1 \
 			|| { tail -20 $$out.log >&2; echo "sim: $$s on the slow device $$dev failed ($$out.log)" >&2; exit 1; }; \
 	done; done
-	@echo "sim: $(words $(SCRIPTS)) scripts passed, $(words $(SIZE_SCRIPTS)) at each of $(words $(SIM_SIZES)) more body sizes, and $(words $(SLOW_SCRIPTS)) on each of $(words $(SLOW_DEVICES)) slow devices"
+	@for min in $(REDRAW_MINS); do \
+		s=tools/host-sim/scripts/pace.txt; out=build/sim/pace-floor-$$min; mkdir -p $$out; \
+		echo "sim: $$s on a host whose floor is $$min ms"; \
+		$(CARGO) run -q -p host-sim --release -- run $(WASM) $$s --redraw-min $$min --out $$out/ > $$out.log 2>&1 \
+			|| { tail -20 $$out.log >&2; echo "sim: $$s on a host whose floor is $$min failed ($$out.log)" >&2; exit 1; }; \
+	done
+	@for dev in $(SLOW_DEVICES); do \
+		host=$${dev%%:*}; fuel=$${dev##*:}; s=tools/host-sim/scripts/pace.txt; out=build/sim/pace-floor-50-slow-$$host-$$fuel; \
+		mkdir -p $$out; echo "sim: $$s on a slow device whose floor is 50 ms (host $$host ms, $$fuel fuel a ms)"; \
+		$(CARGO) run -q -p host-sim --release -- run $(WASM) $$s --redraw-min 50 --host-ms $$host --fuel-per-ms $$fuel --out $$out/ > $$out.log 2>&1 \
+			|| { tail -20 $$out.log >&2; echo "sim: $$s on the slow device $$dev with a floor of 50 failed ($$out.log)" >&2; exit 1; }; \
+	done
+	@echo "sim: pace 50 against pace 100 on each host (tools/host-sim/tests/pace.rs)"
+	@$(CARGO) test -q -p host-sim --release --test pace -- --ignored
+	@echo "sim: $(words $(SCRIPTS)) scripts passed, $(words $(SIZE_SCRIPTS)) at each of $(words $(SIM_SIZES)) more body sizes, $(words $(SLOW_SCRIPTS)) on each of $(words $(SLOW_DEVICES)) slow devices, and the pace script on $(words $(REDRAW_MINS)) more hosts and $(words $(SLOW_DEVICES)) slow ones"
 
 pack: wasm
 	$(CARGO) run -q -p pack --release -- --wasm $(WASM) --out dist

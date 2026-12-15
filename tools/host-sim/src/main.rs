@@ -1,5 +1,5 @@
 //! `host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state]
-//!                [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N]`
+//!                [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N] [--redraw-min N]`
 //! `host-sim imports APP.wasm`
 //!
 //! Loads the app as Grimoire's app host does, launches it and runs a script against it (tools/host-sim/scripts/),
@@ -7,7 +7,10 @@
 //! its mode, rectangle, start and wait, then a summary. `--out` is where `png` lines write (and the state file,
 //! `state.bin`, which a run starts without unless `--keep-state`). `--host-ms` and `--fuel-per-ms` give the passes
 //! a device's time (DESIGN.md 9): the host's own ms in a drawing pass before the app draws, and the fuel the
-//! device runs a millisecond, so a call takes fuel / N ms and the app's clock moves through it.
+//! device runs a millisecond, so a call takes fuel / N ms and the app's clock moves through it. `--redraw-min` is
+//! what the host answers for the kit's metric REDRAW_MIN (52) and so its floor for asked-for passes: 50 for the
+//! Supernote port after Grimoire #542, 100 for the other platforms; without it the host answers -1 and holds
+//! requests to 100 ms, as Grimoire before #542.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,7 +19,7 @@ use host_sim::{script, Options, Sim};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state] [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N]"
+        "usage: host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state] [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N] [--redraw-min N]"
     );
     eprintln!("       host-sim imports APP.wasm");
     ExitCode::from(2)
@@ -77,6 +80,10 @@ fn main() -> ExitCode {
             },
             "--fuel-per-ms" => match rest.next().and_then(|s| s.parse().ok()) {
                 Some(n) => opts.fuel_per_ms = n,
+                None => return usage(),
+            },
+            "--redraw-min" => match rest.next().and_then(|s| s.parse().ok()) {
+                Some(n) => opts.redraw_min = n,
                 None => return usage(),
             },
             "--status-bar" => opts.status_bar = true,

@@ -26,8 +26,8 @@ pub use canvas::Canvas;
 pub use charges::CALL_FUEL;
 pub use geom::Rect;
 pub use imports::{
-    HostState, Redraw, CALL_STATE_MAX, CALL_TEXT_MAX, COMMANDS_MAX, HITS_MAX, MEMORY_MAX, REDRAW_MAX_MS, REDRAW_MIN_MS,
-    STATE_MAX, STATUS_MAX, TABLE_MAX, TEXT_MAX,
+    redraw_floor, HostState, Redraw, CALL_STATE_MAX, CALL_TEXT_MAX, COMMANDS_MAX, HITS_MAX, MEMORY_MAX,
+    REDRAW_FLOOR_LEAST_MS, REDRAW_MAX_MS, REDRAW_MIN_MS, STATE_MAX, STATUS_MAX, TABLE_MAX, TEXT_MAX,
 };
 pub use refresh::{HostModel, Mode, Panel, Refresh};
 
@@ -146,6 +146,8 @@ pub struct CallReport {
     pub result: Option<i32>,
     /// Why the call was stopped, if it was.
     pub error: Option<String>,
+    /// A drawing pass's status line (`status`); empty for the other calls.
+    pub status: String,
 }
 
 impl CallReport {
@@ -209,6 +211,10 @@ pub struct Options {
     /// call takes no time). With both 0 the passes take no time, as on a very fast host.
     pub host_ms: u64,
     pub fuel_per_ms: u64,
+    /// What the host answers for the kit's metric `REDRAW_MIN` (52), and so its floor for asked-for passes
+    /// (`redraw_floor`): -1, as Grimoire before #542, holds requests to 100 ms; 50 is the Supernote port's floor
+    /// after #542, 100 every other platform's.
+    pub redraw_min: i32,
 }
 
 impl Options {
@@ -221,6 +227,7 @@ impl Options {
             settings: Vec::new(),
             host_ms: 0,
             fuel_per_ms: 0,
+            redraw_min: -1,
         }
     }
 }
@@ -333,6 +340,7 @@ fn host_state(opts: &Options, status_bar: bool, clock: u32, wall_ms: i64) -> Hos
         status: String::new(),
         toast: None,
         redraw: None,
+        redraw_min: opts.redraw_min,
         clock,
         wall_ms,
         fuel_per_ms: opts.fuel_per_ms,
@@ -555,7 +563,18 @@ impl Sim {
                 }),
             ),
         };
-        let r = CallReport { export, at, line: self.line, fuel, commands: st.commands.len(), memory, result, error };
+        let status = if export == "app_draw" { st.status.clone() } else { String::new() };
+        let r = CallReport {
+            export,
+            at,
+            line: self.line,
+            fuel,
+            commands: st.commands.len(),
+            memory,
+            result,
+            error,
+            status,
+        };
         if let Some(e) = &r.error {
             self.error.get_or_insert_with(|| format!("The app stopped in {export}: {e}"));
         }
