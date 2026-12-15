@@ -42,8 +42,10 @@ These were made before this document and are not reopened here.
 - **Legal** (LEGAL.md). An original game in its genre. 10 columns, **22 visible rows** by default. Our own mode
   names (Spanish, Día de Muertos) with a plain English description each. Words: section 15.
 - **Looks.** Crisp 1-bit black and white during play (a fast e-ink refresh shows grays as black or white). A
-  restrained Día de Muertos touch: a small calavera mark, plain double rules. Blocks are clean squares with a few
-  skins. Menus are Grimoire's own elements through the package kit.
+  restrained Día de Muertos touch: a small marigold (cempasúchil) mark and plain double rules in play; in the
+  menus an ornate frame (Talavera tiles, papel picado scallops, marigolds) and a quiet wallpaper (8.8). No skulls
+  or bones anywhere: the calavera of 0.1 to 0.2 was a miss (the owner, 0.3.0). Blocks are clean squares with a
+  few skins. Menus are Grimoire's own elements through the package kit.
 - **Sound.** None. Grimoire's app host has no audio call, and the e-ink devices have no speaker for one. A host
   audio call would be a later Grimoire feature (section 12).
 - **Keys.** The standard competitive keyboard layout by default, every action rebindable, two key slots and two
@@ -1408,8 +1410,14 @@ pub fn setting_defs() -> &'static [SettingDef];
 pub fn setting_def(id: SettingId) -> &'static SettingDef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum GhostStyle { Outline, Dots, Corners }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Skin { Tones, Solid, Hollow, Dotted, Calavera }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Skin { Tones, Solid, Hollow, Dotted, Symbols }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Grid { None, Dots, Lines }
+/// Hold's preview cell as a share of a board cell: `of_cell()` is (1, 2), (3, 5), (4, 5), (1, 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum HoldSize { Small, Standard, Large, BoardCell }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldPlace { LeftTop, LeftBottom, RightAboveNext, RightBelowNext }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wallpaper { None, Marigolds, PapelPicado, Candles, Talavera, Petals }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShowStats { pub time: bool, pub lines: bool, pub pps: bool, pub kpp: bool, pub attack: bool, pub level_score: bool, pub notice: bool }
@@ -1423,6 +1431,8 @@ pub struct Looks {
     pub board_scale_pct: u8,
     pub invert: bool,
     pub show: ShowStats,
+    pub hold_size: HoldSize,
+    pub hold_place: HoldPlace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1641,14 +1651,14 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 
 | id | setting | page | scope | kind and range | default |
 |---|---|---|---|---|---|
-| 1 | DAS | Handling | Handling | 50..500 ms, step 1 (big 10) | 300 |
-| 2 | ARR | Handling | Handling | 0..200 ms, step 1 (big 10); 0 "Instant" | 100 |
+| 1 | DAS | Handling | Handling | 50..500 ms, typed | 300 |
+| 2 | ARR | Handling | Handling | 0..200 ms, typed; 0 "Instant" | 100 |
 | 3 | Soft drop factor | Handling | Handling | 1..41 x, 41 "Instant" | 20 |
-| 4 | DCD | Handling | Handling | 0..200 ms, step 1 (big 10) | 0 |
-| 10 | Lock delay | Rules | Rule | 100..2000 ms, step 10 (big 100) | 500 |
+| 4 | DCD | Handling | Handling | 0..200 ms, typed | 0 |
+| 10 | Lock delay | Rules | Rule | 100..2000 ms, typed | 500 |
 | 11 | Move resets | Rules | Rule | 0..31, 31 "No limit" | 15 |
-| 12 | Entry delay | Rules | Rule | 0..500 ms, step 10 | 0 |
-| 13 | Line clear delay | Rules | Rule | 0..1000 ms, step 10 (big 100) | 0 |
+| 12 | Entry delay | Rules | Rule | 0..500 ms, typed | 0 |
+| 13 | Line clear delay | Rules | Rule | 0..1000 ms, typed | 0 |
 | 14 | Hold | Rules | Rule | toggle | on |
 | 15 | Previews | Rules | Rule | 0..6 | 5 |
 | 16 | Initial rotation | Rules | Rule | toggle | off |
@@ -1660,7 +1670,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 22 | Field height | Rules | Rule | 22 rows, 24 rows | 22 |
 | 30 | Ghost piece | Looks | Look | toggle | on |
 | 31 | Ghost style | Looks | Look | Outline, Dots, Corners | Outline |
-| 32 | Block skin | Looks | Look | Tones, Hollow, Dotted, Calavera, Solid | Tones |
+| 32 | Block skin | Looks | Look | Tones, Hollow, Dotted, Symbols, Solid | Tones |
 | 33 | Grid | Looks | Look | None, Dots, Lines | Dots |
 | 34 | Board size | Looks | Look | 60..100 %, step 5 | 100 |
 | 35 | Light on dark | Looks | Look | toggle | off |
@@ -1671,7 +1681,10 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 40 | Show attack | Looks | Look | toggle | off |
 | 41 | Show level and score | Looks | Look | toggle | on |
 | 42 | Show clear words | Looks | Look | toggle | on |
-| 50 | Screen pace | Screen | Screen | 50..400 ms, step 50 (held to the host's floor: 50 plays as 100 on a host whose floor is 100, 8.5) | 200 |
+| 43 | Hold size | Looks | Look | Small (1/2 of a board cell), Standard (3/5), Large (4/5), As the board (a whole cell) | Standard |
+| 44 | Hold place | Looks | Look | Left, top; Left, bottom; Right, above Next; Right, below Next | Left, top |
+| 45 | Wallpaper | Looks | Look | None, Marigolds, Papel picado, Candles, Talavera tiles, Petals (the menus', 8.8) | Marigolds |
+| 50 | Screen pace | Screen | Screen | 50..400 ms, typed (held to the host's floor: 50 plays as 100 on a host whose floor is 100, 8.5) | 200 |
 | 51 | Screen clean | Screen | Screen | At pauses only, Every 10 lines, Every 20 lines, Every 40 lines | At pauses only |
 | 52 | Keep the board fast | Screen | Screen | toggle (the pulse, 8.5) | on |
 | 60 | Language | General | General | English, Español | English |
@@ -1692,9 +1705,18 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 82 | Taller: undo | Mode(Taller) | ModeOption | toggle | on |
 
 A new setting takes the next free id and one row of `setting_defs()`; the pages, the storage and the clamping
-follow from the table. The variant settings (70, 73, 75, 77, 78) remember the variant last chosen on the mode's
+follow from the table. Hold size and place and the wallpaper (43 to 45, 0.3.0) are Looks: they never move a run to
+the custom board. Block skin 3 was the Calavera skin until 0.3.0; a save that holds it reads as Symbols, the skin
+that took its number. The variant settings (70, 73, 75, 77, 78) remember the variant last chosen on the mode's
 intro page; `Start.variant` is what a run uses, and `is_standard_for` ignores them. Previews and field height are
 Rule settings, so changing them moves a run to the custom board; ghost and every Look are not.
+
+**Typed settings** (0.3.0). Every setting in milliseconds (DAS, ARR, DCD, lock delay, entry delay, line clear
+delay, Screen pace: `SettingDef::typed()` answers their range) is typed in on the number pad (8.3), any whole
+number in its range: the owner found stepping them with "-" and "+" a hassle. None needs a step: the engine counts
+in microseconds and the pacer works at every pace from 50 to 400 (its property test runs odd paces such as 73,
+137 and 333). Their table steps are 1 (big 10); the app never steps them. A value means what it meant: a save
+written before 0.3.0 reads unchanged (`settings_saved_before_0_3_0_read_unchanged`).
 
 **Handling defaults for e-ink** (0.2.1). The panel shows a move about 0.3 s after its press, and a tap lasts 50 to
 120 ms. The defaults before 0.2.1 (DAS 133 ms, ARR instant, handling's own `HandlingConfig::default`) suit a fast
@@ -1776,7 +1798,8 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 - `brand.rs`: `NAME = "Muertris"`, `ID = "muertris"`, `VERSION` (from Cargo), `AUTHOR = "ganten1998"`,
   `REPOSITORY = "https://github.com/ganten1998/muertris"`. Nothing else names the game.
 - `keys.rs`: code names for display (keyboard and pad), fixed menu keys, routing.
-- `screens/`: one module per screen (8.3). `render/`: layout, board, skins, ornaments, digits, the pacer.
+- `screens/`: one module per screen (8.3). `render/`: layout, board, skins, ornaments (the marigold, the menus'
+  frame and wallpapers), the cell banner (the Title's wordmark), digits, the pacer.
 - `text.rs`: the app's own strings, English and Spanish (`play` has its own).
 - `persist.rs`: `state_get` at start, `SaveFile`, when to write (8.7).
 
@@ -1791,7 +1814,12 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
   return 1. Modifier bits are ignored.
 - **Menus** use fixed keys, not the bindings: Up / Down move the focus, Left / Right change the focused value
   (Page Up / Page Down by the big step, or turn a page in a list), Enter, keypad Enter and Space act, Backspace
-  goes back; on a pad the D-pad, South acts, East goes back, Start acts. A key in a menu returns 1.
+  goes back; on a pad the D-pad, South acts, East goes back, Start acts. A key in a menu returns 1. On a typed
+  setting's field (7.10) Left and Right do nothing, Enter (or South) opens the number pad, and a digit typed opens
+  it with that digit (`key_char`, with the key's modifiers: a digit with Shift is no digit).
+- **The number pad** (`screens/keypad.rs`): the digits typed (`key_char`: the row of digits and the keypad),
+  Backspace and Delete delete, Enter and keypad Enter set the value, Esc cancels; the arrows or the D-pad move over
+  the keys, Space or South presses the focused key, West deletes, Start sets the value, East cancels.
 - **Esc** is Back where Grimoire passes it to the app (`spec.back_key: app`, 2.3); on an older Grimoire it
   leaves the app.
 - Releases of actions that are not held (a key pressed in a menu and let go in play) are ignored by handling.
@@ -1802,20 +1830,24 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 
 | screen | shows | keys and touch | goes to |
 |---|---|---|---|
-| Title | the calavera, the name (DISPLAY role), a double rule as wide as the rows, the whole centred on the body; rows as short as the menus' buttons and drawn as they are (8.8), centred, each label centred: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
+| Title | the wordmark (`brand::LOGO` drawn by the cell banner, 8.8), a double rule as wide as the rows, the rows: one block in the ornate frame, centred on the body, the wallpaper around; rows as short as the menus' buttons and drawn as they are (8.8), centred, each label centred: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
 | Mode select | eight rows: name and the short description, the board's best under each; paged with `list_page` and `pager` | menu keys; tap | Mode intro |
 | Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start | menu keys; Enter on Start | Play (countdown) |
 | Play | 8.4 | bindings; tap the pause mark | Pause, Results |
-| Pause | a card over the board: Resume, Restart, Quit to menu, the controls in one line | menu keys, Pause again resumes | Play, Mode intro |
+| Pause | a card over the board, centred, in the ornate frame (no wallpaper: the board is behind): Resume, Restart, Quit to menu, the controls in one line | menu keys, Pause again resumes | Play, Mode intro |
 | Results | the end in words, the big number (time, score, grade), statistics, "New best" and its rank, rows: Again (also R and Enter), Watch replay, Records, Menu | menu keys | Play, Replay, Records, Mode select |
 | Records | mode chips, variant chips, Standard / Custom, five records with date; a row opens its replay | menu keys | Replay |
 | Replay | the play screen driven by `ReplayPlayer`, "Replay" in the header, pause and quit | Pause, Backspace | Records or Results |
 | Settings | rows: Handling, Rules, Looks, Screen, Controls, General, About | menu keys | each page |
-| Settings page | rows from `setting_defs()` for the page: a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); "Reset this page" at the foot | menu keys | back |
+| Settings page | rows from `setting_defs()` for the page: a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number in milliseconds is its label and a kit `field` with the value and "ms" ("0 ms (Instant)" for ARR's 0): Enter, South or a tap opens the number pad, a digit typed opens it with that digit; another number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); "Reset this page" at the foot | menu keys, digits | back, Number pad |
+| Number pad | a centred panel: the setting's name, a field with the digits typed and "ms" (empty: the value as it was, muted), the range under it ("From 50 to 500 ms"; "Out of range: 50 to 500 ms" after a refused OK), the keys 1 to 9, Delete, 0, OK in a grid of three, Cancel across the foot, a line on the keys | digits, Backspace, Enter, Esc; arrows or the D-pad, Space or South presses, West deletes, Start sets, East cancels; tap a key, tap the field to empty it | back where it was opened, the value set on OK (refused out of its range: the pad stays) |
 | Controls | one row per PlayAction with four chips: key 1, key 2, pad 1, pad 2 (key names; empty shows "-"); Reset to defaults | Enter or tap a chip: capture | Capture |
-| Capture | "Press a key or button for Rotate right", Clear and Cancel buttons; the next key pressed is bound (any key, Backspace too); pressing the key already in the slot clears it; 6 s of nothing cancels | any key; tap | Controls, with a toast when a key moved from another action |
+| Capture | a centred panel: "Press a key or button for Rotate right", the slot's key now, what the capture does, Clear and Cancel (neither focused: every key binds); the next key pressed is bound (any key, Backspace too); pressing the key already in the slot clears it; 6 s of nothing cancels | any key; tap | Controls, with a toast when a key moved from another action |
 | Help | how to leave (two-finger swipe up, or Esc), the default keys, "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller", "Some Bluetooth keyboards and controllers pair only with Grimoire 2.4 or later", "Shift and Ctrl alone do not reach apps yet: use C and Z", the modes in a sentence each, "No sound: the devices have no speaker for apps" | menu keys | back |
 | About | name, version, license, the repository, the Grimoire version (`kit.version`), the kit level | | back |
+
+Every menu screen and panel is one block centred on the body both ways at every size and orientation (8.8); a
+long list stays paged, its block as tall as its tallest page so the frame stands still as the pages turn.
 
 ### 8.4 The play screen
 
@@ -1823,7 +1855,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 
 ```text
 +---------------------------------------------------------------+
-| (calavera) VIGILIA     double rule                  (II pause) |  header, static
+| (marigold) VIGILIA     double rule                  (II pause) |  header, static
 | HOLD          +--------------------------+  NEXT              |
 | [ piece ]     |                          |  [ piece ]         |
 |               |     the board, 10 x 22   |  [ piece ]         |
@@ -1837,10 +1869,10 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 ```
 
 - Cell size `c = min((H - header - 2 * MARGIN) / visible_rows, (W - 2 * side_min) / 10) * board_size% `,
-  integer pixels; `side_min` is 4.5 preview cells plus MARGIN. Preview cells are `c * 3 / 5` for hold and the
-  first next piece and `c / 2` for the others. On the Scribe in portrait (1860 x 2480) that is a cell of about
-  96 px; in landscape (2480 x 1860) about 76 px; on the Manta (1920 x 2560) about 100 px; on the Nomad
-  (1404 x 1872) about 74 px. Layout tests cover these and a 1200 x 900 desktop body.
+  integer pixels; `side_min` is 4.5 preview cells plus MARGIN. Preview cells are `c * 3 / 5` for the first next
+  piece and `c / 2` for the others; hold's is Hold size's share of `c` (below). On the Scribe in portrait
+  (1860 x 2480) that is a cell of about 96 px; in landscape (2480 x 1860) about 76 px; on the Manta (1920 x 2560)
+  about 100 px; on the Nomad (1404 x 1872) about 74 px. Layout tests cover these and a 1200 x 900 desktop body.
 - **Frame**: a thick-and-thin double rule (3 px and 1 px, 4 px apart) with small lozenge corners, all
   axis-aligned rectangles.
 - **Blocks**: a block is the cell less a 1-pixel gap per 12 pixels of cell (at least 1). Skins, each at most 6
@@ -1848,8 +1880,18 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
   to solid ink, none an outline alone, which is the ghost's look; `board::TONE_RGB` keeps a colour per piece for
   a colour screen, our own palette whose lightness runs in the patterns' order, never the genre's usual scheme),
   **Solid** (one fill), **Hollow** (an outline `c / 8` thick), **Dotted** (an outline and a
-  2 x 2 grid of dots), **Calavera** (a hollow block with two eye squares and a tooth line). Garbage is drawn as
+  2 x 2 grid of dots), **Symbols** (0.3.0, in the fourth place: an outline and inside it a mark of the piece's
+  own, so every piece is told apart in one color and in any light: I three stripes, O a ring, T a plus, S a
+  diamond, Z a triangle, J two checked quarters, L four dots; each in units of a ninth of the block, at most 6
+  rectangles, checked at cells 8, 30, 76 and 101 by `symbols_tell_every_piece_apart`). Garbage is drawn as
   the skin with a diagonal of three small squares, so rubble reads as rubble in every skin.
+- **Hold** (0.3.0, Looks 43 and 44). Its size is a share of the board's cell: Small 1/2, Standard 3/5 (as
+  before), Large 4/5, As the board 1/1, held to a quarter of the narrower side column (so a wide piece fits) and
+  at least 2 px (`Layout.hold_cell`). Its place: **Left, top** (as before: hold, then the statistics), **Left,
+  bottom** (the statistics at the top, hold over the pulse marks at the foot), **Right, above Next** and
+  **Right, below Next** (the statistics take the whole left column; the clear words go under whichever of hold
+  and Next is lower). The layout test lays every size and place out at every body size of this section, 22 and
+  24 rows, board sizes 60 and 100, apart and inside (`every_body_size_lays_out_apart_and_inside`).
 - **Ghost**: **Outline** (a 2 px outline inset 3 px), **Dots** (four dots a cell), **Corners** (four short
   corner marks). Never a faint copy of the piece.
 - **Grid**: None, **Dots** (a 2 x 2 dot at each empty cell's centre), **Lines** (1 px rules between columns
@@ -1865,17 +1907,23 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
   they change during play under fast refreshes; at the digits' size, smaller for a line too wide for the
   column and broken between words below 3 screen pixels a design pixel; cleared 1.5 s after they appear.
 - **Light on dark** swaps ink and paper everywhere on the play screen (the app fills the body black first).
-- **Game over**: a curtain across the board's top (paper between two double rules, the calavera) and "Fin" (or
+- **Game over**: a curtain across the board's top (paper between two double rules, the marigold) and "Fin" (or
   the goal's word); never the board filling row by row.
-- The calavera mark is pixel art drawn with rectangles, on a 12 x 12 design grid (about 12 rectangles).
+- The marigold mark (`ornaments::MARIGOLD`, a cempasúchil seen from above: petals opening out from a ring around
+  its heart) is pixel art drawn with rectangles, on a 12 x 12 design grid (under 32 rectangles), pure black and
+  white. It marks the header, the countdown and the curtain, crowns the menus' frame and is the icon.
+- **No wallpaper in play** (0.3.0). The play screen keeps the plain paper around the board: its margins are 50 px
+  and every column beside the board is a pacer zone (hold, statistics, Next, the notice), each sent on its own
+  small fast refresh, where a gray shows as black or white; a pattern there would flicker into the zones and cost
+  every zone's pass its rectangles. The Día de Muertos touch in play is the marigold mark and the double rules.
 - **The header's name** (the mode's, "REPLAY CARRERA" in a replay) is in the same pixel capitals, five sixths
-  of the calavera's height and centred on it, smaller when it would reach the pause mark. Not the kit's TITLE
+  of the marigold's height and centred on it, smaller when it would reach the pause mark. Not the kit's TITLE
   role: that is a blackletter in Grimoire's gothic theme, which reads badly in capitals at a glance. The
   curtain's end words and the menus' titles keep the kit's roles.
 - **Menus**: a focused row with a switch is ringed, never drawn in the selected style (which fills the row
   black over its switch).
 
-**Budget.** Worst case (a full board in Calavera skin with a dotted grid, six previews, every statistic): under
+**Budget.** Worst case (a full board in Symbols skin with a dotted grid, six previews, every statistic): under
 2,500 commands and under 6,000,000 instructions. `RecHost` tests hold the play screen to that.
 
 ### 8.5 The refresh plan
@@ -1984,6 +2032,54 @@ Kit elements in the theme in use (Gothic or Classic): titles in the DISPLAY role
 118 px), `select`, `chip`, `button`, `card`, `divider`, `pager` under paged lists (`list_page`), the theme's
 MARGIN, GAP and PAD.
 
+**One centred block** (0.3.0). Every menu screen and panel (the Title, every list and settings page, the mode
+intro, results, records, help, About, Controls, the pause card, the capture panel, the number pad) is one block:
+its content in the ornate frame, centred on the body horizontally and vertically at every size and in both
+orientations (`ui::block`, `ui::draw_menu`, `ui::draw_panel`; `every_menu_and_panel_is_one_centred_block` checks
+each screen to 2 px at every body size of 8.4). A menu's block holds its header (the title centred on the block,
+in the DISPLAY role fitted, Back at the right, the divider under them), then its items. A long list stays paged:
+the block is as tall as its tallest page, the pager at its foot, so the frame stands still as the pages turn. The
+content's width is the column below less the frame's padding.
+
+**The frame** (`ornaments::frame`), pure black and white, drawn with rectangles in a design pixel `u` of a
+four-hundredth of the body's short side (2 to 6 px): an outer rule `2u` and an inner rule `u`, `2u` apart; along
+the top and the foot a row of papel picado scallops (teeth 5 units wide and a step 3 wide, 8 apart, a gap at the
+middle) hung from the inner rule; a Talavera tile (9 x 9, a lozenge in a square) on paper at each corner; a
+marigold on a paper square over the middle of the top and of the foot, standing out `5u` (`frame_outer`). The
+content sits `7u` plus GAP inside (`frame_inner`). A few hundred rectangles at the largest panel there is
+(`the_frame_is_pure_inside_and_bounded`).
+
+**Wallpapers** (Looks 45, `ornaments::wallpaper`): None, **Marigolds** (the default: a cross of petals with a
+paper heart), **Papel picado** (strings of cut-paper flags), **Candles** (a stout candle, a flame above its wick),
+**Talavera tiles** (a square with its dot) and **Petals** (a slanted leaf of three squares, leaning one way and the
+other). Each is a grid of small motifs in the kit's disabled gray (170, the lightest it names), centred on the
+body (a motif at its middle, so the pattern is the same on both sides of the block and above and below it), the
+flowers, candles and petals in half-drop columns, the tiles and the strings in straight rows. A motif is drawn
+only inside the body and a quarter of a step clear of the block and its marigolds. The step is an eleventh of
+the short side, or more when the body would hold more than about 200 motifs; at most 300 motifs of at most 3
+rectangles, so a wallpaper stays under 900 of a pass's 2,500 commands at any body size
+(`every_wallpaper_stays_within_the_budget_at_the_largest_size`, to 2560 x 2560). The menus have it; the pause card
+has none (the board is behind it), and neither has play (8.4).
+
+**Grays at full depth.** A fast refresh shows a gray as black or white, so a pass that may be refreshed fast
+draws no wallpaper and no shade of the logo. A pass may be fast when it is drawn in the same call as a play pass
+(a run's end, a pause, a restart: `screens::draw_chained`), or, on a host whose `KEYS_FAST` answers 1, within 2 s
+(`GRAYS_WAIT_MS`) of the last play pass or of the last such menu pass (a menu key there is refreshed as a key in
+play is). Such a pass draws the block and its frame, and asks for a pass in 2 s when its screen owes grays (a
+wallpaper on any menu but the pause card, a shade in the Title's logo); that pass, at full depth, adds them
+(`grays_wait_for_a_pass_at_full_depth`).
+
+**The logo** (the Title). `brand::LOGO` holds the wordmark as rows of block characters; the cell banner
+(`render::banner`) draws them as pixel cells, each character a cell `c` wide and `2c` high cut in quarters: a full
+block or X fills it, the half blocks and quarter blocks fill their parts, the three shades (light, medium, dark)
+are grays 0xC0, 0x80 and 0x40 and are drawn only at full depth, anything else is paper. Runs merge into
+rectangles row by row and down the two halves (a few hundred at most:
+`the_logo_is_a_few_hundred_rectangles_at_most`), and the drawing is the cells exactly
+(`the_drawing_is_the_cells_exactly`). `banner::fit` takes the largest cell to
+24 px that fits the Title's room; the Title shortens its rows' height first (to 90, then 80 px with half the gaps)
+before it lets the cell go under 10 px. A new wordmark is data: rows in `brand::LOGO`, any width, any number of
+rows. The wordmark in 0.3.0 is a placeholder in solid blocks; the owner chooses the final one from ten takes.
+
 Every menu stands in one centred column (`ui::column`: the body less its margins, at most eleven rows' height,
 about 1300 px), its title and Back at the column's ends. Buttons and rows without a switch are short and
 centred (`ui::button_w`: six and a half rows' height, about 770 px, wider only for a label that needs it), one
@@ -1993,13 +2089,19 @@ high: both themes centre a button's lone label, where the kit's `row` sets its l
 so every label in the stack is centred and no menu row has an icon (a record without a replay is drawn disabled).
 The lines under them (a mode's description, the results, the pause card's hint, About) are centred; a line of
 chips without a label is centred; selects, rows with a switch, the controls grid and help's paragraphs use the
-whole column. The focused row is drawn with style 1 (selected). Menus are refreshed as Grimoire's own screens are
-(`Ui`, with its flash every thirtieth).
+whole column. The focused row is drawn with style 1 (selected), and **only the focused button is ever filled**
+(0.3.0): a primary button without the focus (Resume, Start, Again) is drawn plain, since both themes draw the
+primary style as they draw the selected one, and two filled buttons read as two focuses (the owner saw Resume
+stay black on the pause card with the focus on Quit to menu). A screen that opens on its primary button asks for
+it by `Pos::PRIMARY`, and a pause always opens on Resume (`the_focus_alone_is_filled_on_pause_intro_and_results`).
+A typed setting's row is its label at the left and the kit's `field` at the right (two fifths of the row, 300 to
+520 px), ringed when focused. Menus are refreshed as Grimoire's own screens are (`Ui`, with its flash every
+thirtieth).
 
 ### 8.9 Packaging (`tools/pack`)
 
 `pack` (after `cargo build -p game-app --release --target wasm32-unknown-unknown`) writes `dist/<ID>/`:
-`app.wasm`, `icon.ico` (the calavera as 32 x 32 and 64 x 64 32-bit BMP entries, drawn from the same pixel art)
+`app.wasm`, `icon.ico` (the marigold as 32 x 32 and 64 x 64 32-bit BMP entries, drawn from the same pixel art)
 and `package.yaml`:
 
 ```yaml
@@ -2051,7 +2153,9 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
 
 - **Imports**: every call of 2.2 (and the rest of level 1, so any module Grimoire would open opens here) with their
   exact signatures. Drawing goes into an 8-bit gray canvas (fills and outlines exact; text as a built-in 8 x 8
-  bitmap font scaled to the height; kit elements as their frames and labels). Metrics as KIT.md's table (Gothic
+  bitmap font scaled to the height, a kit text vertically centred in its rectangle and a wrapped one centred as a
+  block, as KIT.md says (until 0.3.0 the simulator drew them from the rectangle's top); kit elements as their
+  frames and labels). Metrics as KIT.md's table (Gothic
   values). `clock_ms` is the script's clock. `state_get`/`state_set` use a file. `request_redraw` follows the host's
   rule (one standing, the soonest, at least the host's floor). The floor is 100 ms, and kit metric 52 `REDRAW_MIN`
   answers -1, as Grimoire at `cd1f52b0`; `--redraw-min N` (`Options::redraw_min`) makes a host that answers N, whose
@@ -2104,7 +2208,10 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
 4. `host-sim` over every script in `tools/host-sim/scripts/`: a 40-line race, a level climb to level 5, a dig race,
    a Catrina run past line 100, the menus end to end, a suspend and resume, settings changes, both field heights,
    every skin, light on dark, each body size of 8.4, the slow devices, and Screen pace 50 on hosts whose floor is 50
-   and 100 (9).
+   and 100 (9). `ui.txt` (0.3.0, written by `make scripts` with the play scripts) types on the number pad (a
+   value refused, one set), shows the Title in every wallpaper, plays in Symbols at four hold sizes and places,
+   and checks the focus on the pause card and an intro; it runs at each body size of 8.4 with the menus, looks,
+   race and gallery scripts.
 5. `pack` builds `dist/muertris/` and its manifest matches the files.
 
 ---
@@ -2260,9 +2367,10 @@ Rules for every lane:
 - **Owns** `crates/app/**`, `tools/pack/**`, `Makefile`, `docs/DEVICE-TEST.md`, and `README.md` (a short
   update: what the game is, how to build, how to install by the import folder).
 - **Builds** section 8: the ABI and `Host` trait with `WasmHost` and `RecHost`; the exports; routing; every
-  screen of 8.3; the play screen of 8.4 with layout, frame, skins, ghost styles, grids, pixel digits, the calavera
-  and papel picado; the pacer and pulse of 8.5; lifecycle and saving (8.6, 8.7); menus with the kit (8.8); the
-  app's strings in English and Spanish; `pack` (8.9); the Makefile targets of section 10.
+  screen of 8.3; the play screen of 8.4 with layout, frame, skins, ghost styles, grids, pixel digits, the
+  marigold (the calavera until 0.3.0) and papel picado; the pacer and pulse of 8.5; lifecycle and saving (8.6,
+  8.7); menus with the kit (8.8); the app's strings in English and Spanish; `pack` (8.9); the Makefile targets of
+  section 10.
 - **Tests** natively with `RecHost`: navigation through every screen by keys and taps; key routing (bindings,
   menu keys, ignored releases, restart hold); the pacer's rules; command and fuel budgets of the worst play pass
   and of each menu; layout at each body size of 8.4; persistence moments (no `state_set` while live); `pack`

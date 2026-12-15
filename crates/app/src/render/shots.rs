@@ -299,11 +299,11 @@ pub fn draw_static(host: &mut dyn Host, s: &Scene, title: &str) {
     let m = l.body.0 - l.pause.right();
     let px = (hd.h / 2 / 12).max(2);
     let mark = 12 * px;
-    ornaments::calavera(host, m.max(0), (hd.h - mark) / 2, px, p.ink);
+    ornaments::marigold(host, m.max(0), (hd.h - mark) / 2, px, p.ink);
     let tx = m.max(0) + mark + px * 3;
-    // The mode's name in the pixel capitals of the numbers and clear words, centred on the calavera: the kit's
+    // The mode's name in the pixel capitals of the numbers and clear words, centred on the marigold: the kit's
     // TITLE role is a blackletter in Grimoire's gothic theme, which reads badly in capitals; these read the same in
-    // every theme and stay pure black and white. Capitals five sixths of the calavera's height, smaller when the
+    // every theme and stay pure black and white. Capitals five sixths of the marigold's height, smaller when the
     // name would reach the pause mark.
     let room = (l.pause.x - px * 3 - tx).max(1);
     let tp = (mark * 5 / 6 / digits::HEIGHT).min(room / digits::words_width(title).max(1)).max(1);
@@ -373,7 +373,7 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
             host.kit_text(r.x, r.y, r.w, l.caption_line, text(s.lang, Str::Hold), role::CAPTION, s.tone(flags::LEFT));
             if let Some(pc) = h.piece {
                 let kind = if h.available { Block::Piece(pc as u8) } else { Block::Spent };
-                board::piece(host, pc, r.x, r.y + l.caption_line, l.small, s.looks.skin, kind, p);
+                board::piece(host, pc, r.x, r.y + l.caption_line, l.hold_cell, s.looks.skin, kind, p);
             }
         }
         Zone::Stats => {

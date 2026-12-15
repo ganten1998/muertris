@@ -710,7 +710,155 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     out.push(("replays.txt", b.script));
 
     out.push(("gallery.txt", gallery()));
+    out.push(("ui.txt", ui()));
     out
+}
+
+/// From any menu, Back until the Title.
+fn back_to_title(b: &mut Bot) {
+    for _ in 0..6 {
+        if b.screen() == Screen::Title {
+            return;
+        }
+        b.press(keys::BACKSPACE);
+        b.run(400);
+    }
+    assert_eq!(b.screen(), Screen::Title);
+}
+
+/// From the Title to a settings page (`row` of Settings: 0 Handling, 2 Looks), its first setting focused.
+fn open_page(b: &mut Bot, row: usize) {
+    assert_eq!(b.screen(), Screen::Title);
+    b.focus(2);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Settings);
+    b.focus(row);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::SettingsPage);
+    b.expect("status screen=settings-page focus=0");
+}
+
+/// The focus on a setting of the page open.
+fn focus_setting(b: &mut Bot, id: SettingId) {
+    let label = crate::screens::settings::setting_label(b.app.lang, game_play::settings::setting_def(id));
+    let items = crate::screens::items(&b.app, &mut b.h);
+    let i = items.iter().position(|it| it.label == label).unwrap_or_else(|| panic!("{id:?} is not on the page"));
+    b.focus(i);
+}
+
+/// A choice stepped on (Right) until it is `v`.
+fn choose(b: &mut Bot, id: SettingId, v: u32) {
+    focus_setting(b, id);
+    for _ in 0..8 {
+        if b.app.save.settings.get(id) == v {
+            return;
+        }
+        b.press(keys::RIGHT);
+    }
+    assert_eq!(b.app.save.settings.get(id), v, "{id:?}");
+}
+
+/// The screens of 0.3.0 for the pictures: the number pad (and a value it refuses), the Title in each wallpaper,
+/// and runs in the Symbols skin with hold at each of its places and sizes; then Leave.
+fn ui() -> Vec<String> {
+    let mut b = Bot::new(
+        "The number pad and a value it refuses, the Title in each wallpaper, the Symbols skin with hold at each place.",
+    );
+    b.expect_status();
+    // The number pad: DAS's field, Enter; 20 is under DAS's least (50), so OK is refused; 150 is set.
+    open_page(&mut b, 0);
+    b.png("handling.png");
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Keypad);
+    b.expect_status();
+    b.png("keypad.png");
+    b.press(3);
+    b.press(11);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Keypad);
+    b.expect("text~ Out of range: 50 to 500 ms");
+    b.png("keypad-refused.png");
+    b.press(keys::BACKSPACE);
+    b.press(keys::BACKSPACE);
+    for code in [2, 6, 11] {
+        b.press(code);
+    }
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::SettingsPage);
+    assert_eq!(b.app.save.settings.get(SettingId::Das), 150);
+    b.expect("text~ 150 ms");
+    b.png("handling-typed.png");
+    back_to_title(&mut b);
+    // The Title in each wallpaper (Marigolds is the default; None first).
+    let names = ["none", "marigolds", "papel-picado", "candles", "talavera", "petals"];
+    for (k, name) in names.iter().enumerate() {
+        open_page(&mut b, 2);
+        choose(&mut b, SettingId::Wallpaper, k as u32);
+        if k == 4 {
+            b.png("looks-wallpaper.png");
+        }
+        back_to_title(&mut b);
+        b.expect_status();
+        b.png(&format!("title-{name}.png"));
+    }
+    open_page(&mut b, 2);
+    choose(&mut b, SettingId::Wallpaper, 1);
+    // The Symbols skin, and a run with hold at each place and size: hold a piece, place a few more, a picture.
+    choose(&mut b, SettingId::Skin, 3);
+    let looks =
+        [(0, 1, "small-left-bottom"), (2, 2, "large-right-above"), (3, 3, "cell-right-below"), (1, 0, "left-top")];
+    for (size, place, name) in looks {
+        choose(&mut b, SettingId::HoldSize, size);
+        choose(&mut b, SettingId::HoldPlace, place);
+        back_to_title(&mut b);
+        b.press(keys::ENTER);
+        b.run(400);
+        b.focus(2 * ModeId::Carrera as usize);
+        b.press(keys::ENTER);
+        b.run(400);
+        assert_eq!(b.screen(), Screen::ModeIntro);
+        b.begin();
+        for _ in 0..3 {
+            assert!(b.piece());
+        }
+        b.press(46);
+        b.run(300);
+        for _ in 0..3 {
+            assert!(b.piece());
+        }
+        b.png(&format!("play-symbols-hold-{name}.png"));
+        if place == 0 {
+            b.press(keys::F1);
+            b.run(400);
+            assert_eq!(b.screen(), Screen::Pause);
+            b.press(keys::DOWN);
+            b.run(400);
+            b.expect("status screen=pause focus=1");
+            b.png("pause-focus-restart.png");
+            b.press(keys::DOWN);
+            b.press(keys::ENTER);
+            b.run(400);
+            assert_eq!(b.screen(), Screen::ModeIntro);
+            b.press(keys::UP);
+            b.run(400);
+            b.png("intro-focus-off-start.png");
+        } else {
+            b.quit();
+        }
+        back_to_title(&mut b);
+        if place != 0 {
+            open_page(&mut b, 2);
+        }
+    }
+    b.focus(4);
+    b.press(keys::ENTER);
+    b.expect("closed");
+    b.script
 }
 
 /// The variant chosen on a mode's intro.

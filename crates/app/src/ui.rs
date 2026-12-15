@@ -1,12 +1,19 @@
 //! Menus with the package kit (DESIGN.md 8.8): a screen describes its items, and this module lays them out in
-//! pages under a header, draws them as Grimoire's own elements (rows with switches, selects, chips, buttons, words)
-//! and turns the fixed menu keys and taps into what the screen should do.
+//! pages under a header, draws them as Grimoire's own elements (rows with switches, selects, chips, fields,
+//! buttons, words) and turns the fixed menu keys and taps into what the screen should do.
+//!
+//! Every menu and panel is one block centred on the body both ways (`block`): its header, its page of items and
+//! its pager, inside the ornate frame, with the wallpaper the settings choose around it (`Deco`).
 //!
 //! Hit regions: item `i` is id `i`; a part of it (a "-" or "+" beside a number, one chip of a line) is
 //! `SUB + i * 16 + part`; the header's Back and the pager's arrows have ids of their own.
 
+use game_play::settings::Wallpaper;
+
 use crate::abi::{flags, metric, role, style, Host};
 use crate::keys::MenuKey;
+use crate::render::layout::Rect;
+use crate::render::ornaments;
 
 pub const BACK_ID: i32 = 990;
 pub const PREV_ID: i32 = 991;
@@ -24,33 +31,23 @@ pub enum Kind {
     /// A row that opens or does something, drawn as a short button with its label centred (the Title's rows, the
     /// mode list, the settings' pages, a record); with a switch, a toggle as long as the column, its label at the
     /// left and the switch at the right.
-    Row {
-        switch: Option<bool>,
-    },
+    Row { switch: Option<bool> },
     /// A choice: Enter or a tap steps on, Left and Right step either way.
-    Choice {
-        value: String,
-    },
+    Choice { value: String },
     /// A number, with "-" and "+" beside it: Left and Right a step, Page Up and Page Down the big step.
-    Number {
-        value: String,
-    },
+    Number { value: String },
+    /// A number typed in (every setting in milliseconds): its label at the left and a text field with the value
+    /// at the right. Enter or a tap opens the number pad (`screens::keypad`); a digit typed on it opens the pad
+    /// with that digit.
+    Field { value: String },
     /// A line of chips after its label. `sel`: the chip filled (the value chosen). `cursor`: Left and Right move
     /// among the chips (Enter acts on the one under the cursor) instead of choosing.
-    Chips {
-        chips: Vec<String>,
-        sel: Option<usize>,
-        cursor: bool,
-    },
-    Button {
-        primary: bool,
-    },
+    Chips { chips: Vec<String>, sel: Option<usize>, cursor: bool },
+    /// A button. `primary`: the screen's main action (Resume, Start, Again), where a focus put on the screen's
+    /// primary (`Pos::PRIMARY`) goes; it is drawn as every button is, filled only while it has the focus.
+    Button { primary: bool },
     /// Words, never focused. `role` is the kit's text role; `center` centres its lines in the column.
-    Note {
-        role: i32,
-        muted: bool,
-        center: bool,
-    },
+    Note { role: i32, muted: bool, center: bool },
     /// A big number or word, centred (the results).
     Big,
 }
@@ -74,6 +71,9 @@ impl Item {
     }
     pub fn number(label: impl Into<String>, value: impl Into<String>) -> Item {
         Item { kind: Kind::Number { value: value.into() }, label: label.into(), enabled: true }
+    }
+    pub fn field(label: impl Into<String>, value: impl Into<String>) -> Item {
+        Item { kind: Kind::Field { value: value.into() }, label: label.into(), enabled: true }
     }
     pub fn chips(label: impl Into<String>, chips: Vec<String>, sel: Option<usize>) -> Item {
         Item { kind: Kind::Chips { chips, sel, cursor: false }, label: label.into(), enabled: true }
@@ -125,6 +125,11 @@ pub struct Pos {
     pub browsing: bool,
 }
 
+impl Pos {
+    /// The focus on the screen's primary button (else its last item that can be focused), once it is drawn.
+    pub const PRIMARY: Pos = Pos { focus: usize::MAX, sub: 0, browsing: false };
+}
+
 /// What a key or a tap asks of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ev {
@@ -155,11 +160,17 @@ fn next_focusable(items: &[Item], from: isize, dir: isize) -> Option<usize> {
     None
 }
 
-/// Puts the focus on a focusable item (the nearest after it, else before), for a list that changed.
+/// Puts the focus on a focusable item (the nearest after it, else before), for a list that changed; a focus put
+/// on the primary (`Pos::PRIMARY`) goes to the primary button.
 pub fn settle(items: &[Item], pos: &mut Pos) {
     if pos.browsing {
         pos.focus = pos.focus.min(items.len().saturating_sub(1));
         return;
+    }
+    if pos.focus == usize::MAX {
+        if let Some(p) = items.iter().position(|it| it.enabled && matches!(it.kind, Kind::Button { primary: true })) {
+            pos.focus = p;
+        }
     }
     let f = pos.focus.min(items.len().saturating_sub(1)) as isize;
     pos.focus = next_focusable(items, f, 1).or_else(|| next_focusable(items, f, -1)).unwrap_or(0);
@@ -236,6 +247,7 @@ pub fn key(items: &[Item], pos: &mut Pos, k: MenuKey) -> Ev {
             }
         }
         MenuKey::Act => match &item.kind {
+            // (a field opens the number pad: Act)
             Kind::Chips { cursor: true, .. } => Ev::Part(i, pos.sub),
             Kind::Chips { .. } => Ev::Step(i, 1),
             Kind::Number { .. } => Ev::Step(i, 1),
@@ -308,11 +320,15 @@ pub struct Sizes {
     pub select_h: i32,
     pub chip_h: i32,
     pub button_h: i32,
+    pub field_h: i32,
     pub line_body: i32,
     pub line_small: i32,
     pub line_title: i32,
     pub line_display: i32,
     pub ink: i32,
+    pub paper: i32,
+    /// The wallpaper's gray: the kit's disabled gray, the lightest it names.
+    pub wall: i32,
 }
 
 impl Sizes {
@@ -333,11 +349,14 @@ impl Sizes {
             select_h: m(host, metric::SELECT_H, 88),
             chip_h: m(host, metric::CHIP_H, 88),
             button_h: m(host, metric::BUTTON_H, 96),
+            field_h: m(host, metric::FIELD_H, 112),
             line_body: m(host, metric::LINE_BODY, 52),
             line_small: m(host, metric::LINE_SMALL, 40),
             line_title: m(host, metric::LINE_TITLE, 76),
             line_display: m(host, metric::LINE_DISPLAY, 132),
             ink: host.metric(metric::GRAY_INK).clamp(0, 255),
+            paper: m(host, metric::GRAY_PAPER, 255).clamp(0, 255),
+            wall: m(host, metric::GRAY_DISABLED, 170).clamp(0, 255),
         }
     }
 }
@@ -403,10 +422,11 @@ fn chips_label_w(w: i32) -> i32 {
 }
 
 /// An item's height at width `w`.
-fn height(host: &mut dyn Host, it: &Item, w: i32, s: &Sizes) -> i32 {
+pub fn height(host: &mut dyn Host, it: &Item, w: i32, s: &Sizes) -> i32 {
     match &it.kind {
         Kind::Row { .. } => s.row_h,
         Kind::Choice { .. } | Kind::Number { .. } => s.select_h,
+        Kind::Field { .. } => s.field_h.max(s.select_h),
         Kind::Button { .. } => s.button_h,
         Kind::Big => s.line_display,
         Kind::Chips { chips, cursor, .. } => {
@@ -546,6 +566,21 @@ fn draw_item(
                 ring(host, x, y, w, h, s);
             }
         }
+        Kind::Field { value } => {
+            // (the label at the left, inset as a select's caption is so the focus ring clears it, and a tap on it
+            // as on the field; the field at the right, as tall as the kit's)
+            let fw = field_w(w);
+            let lw = (w - fw - s.gap).max(1);
+            let inset = s.gap.min(lw / 4);
+            host.kit_text(x + inset, y, lw - inset, h, &it.label, role::BODY, flags::FIT);
+            if id >= 0 {
+                host.hit(id, x, y, lw, h);
+            }
+            host.field(id, x + w - fw, y + (h - s.field_h) / 2, fw, s.field_h, value, "");
+            if focused {
+                ring(host, x, y, w, h, s);
+            }
+        }
         Kind::Chips { chips, sel, cursor } => {
             let mut cx = x;
             let mut room = w;
@@ -592,14 +627,9 @@ fn draw_item(
                 ring(host, x, y, w, h, s);
             }
         }
-        Kind::Button { primary } => {
-            let st = if focused {
-                style::SELECTED
-            } else if *primary {
-                style::PRIMARY
-            } else {
-                st
-            };
+        // (the focus alone fills a button: a primary one without the focus is drawn plain, so a screen never shows
+        // two filled buttons, the kit drawing its primary style as it draws the selected one)
+        Kind::Button { .. } => {
             host.button(id, x, y, w, h, &it.label, "", st);
         }
         Kind::Note { role: r, muted, center } => {
@@ -614,34 +644,173 @@ fn draw_item(
     }
 }
 
-/// A whole menu screen: a title, Back, the items in pages, and the pager. Returns the pages it laid out.
-pub fn draw_menu(host: &mut dyn Host, title: &str, back: &str, items: &[Item], pos: &mut Pos, w: i32, h: i32) -> Pages {
+/// A field's width in a row `w` wide: two fifths of it, 300 to 520 px.
+fn field_w(w: i32) -> i32 {
+    (w * 2 / 5).clamp(300.min(w), 520.min(w))
+}
+
+// ---- the centred block, its frame and the wallpaper ----
+
+/// What a menu screen's block is drawn with besides its items: the ornate frame always, and the wallpaper the
+/// settings choose around it when the pass may draw grays (DESIGN.md 8.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Deco {
+    pub wallpaper: Wallpaper,
+    /// Whether the pass may draw grays: false in a pass the host may refresh fast, which shows a gray as black or
+    /// white (`screens::draw` decides, and asks for a pass that adds them later).
+    pub grays: bool,
+}
+
+impl Deco {
+    /// The frame alone.
+    pub const FRAME: Deco = Deco { wallpaper: Wallpaper::None, grays: true };
+}
+
+/// A block centred on the body: its frame's rectangle and the room inside for its content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub frame: Rect,
+    pub inner: Rect,
+    /// The frame's design pixel.
+    pub unit: i32,
+    /// The body it is centred on.
+    pub body: (i32, i32),
+}
+
+/// The frame's design pixel and how far its content sits inside it, for a body `w` x `h`.
+pub fn frame_pad(w: i32, h: i32, s: &Sizes) -> (i32, i32) {
+    let u = ornaments::frame_unit(w, h);
+    (u, ornaments::frame_inner(u) + s.gap)
+}
+
+/// The most room a block's content has on a body `w` x `h`, its width at most `max_w`: the body less its
+/// margins, the frame's ornaments outside it and its padding inside.
+pub fn block_room(w: i32, h: i32, max_w: i32, s: &Sizes) -> (i32, i32) {
+    let (u, pad) = frame_pad(w, h, s);
+    let out = ornaments::frame_outer(u);
+    let rw = (w - 2 * s.margin - 2 * out - 2 * pad).min(max_w);
+    let rh = h - 2 * s.margin - 2 * out - 2 * pad;
+    (rw.max(1), rh.max(1))
+}
+
+/// The block for content `cw` x `ch`, centred on the body both ways (content laid out within `block_room` keeps
+/// the margins and the frame's ornaments inside the body).
+pub fn block(w: i32, h: i32, cw: i32, ch: i32, s: &Sizes) -> Block {
+    let (u, pad) = frame_pad(w, h, s);
+    let (fw, fh) = (cw + 2 * pad, ch + 2 * pad);
+    let frame = Rect::new((w - fw) / 2, ((h - fh) / 2).max(0), fw, fh);
+    let inner = Rect::new(frame.x + pad, frame.y + pad, cw, ch);
+    Block { frame, inner, unit: u, body: (w, h) }
+}
+
+/// The width of the column a menu's block holds: the body's column (`column`) less the frame's padding.
+pub fn block_w(w: i32, h: i32, s: &Sizes) -> i32 {
+    let (_, cw) = column(w, s);
+    let (_, pad) = frame_pad(w, h, s);
+    let (room, _) = block_room(w, h, i32::MAX, s);
+    (cw - 2 * pad).min(room).max(1)
+}
+
+/// Draws a block's frame on paper, and around it and clear of `clear` the wallpaper when the pass may draw grays.
+/// `paper` fills the block first (the pause card's, over the board). Returns whether it left a wallpaper out.
+pub fn draw_block(host: &mut dyn Host, b: &Block, deco: Deco, clear: &[Rect], paper: bool, s: &Sizes) -> bool {
+    let body = b.body;
+    if paper {
+        host.fill_rect(b.frame.x, b.frame.y, b.frame.w, b.frame.h, s.paper);
+    }
+    ornaments::frame(host, b.frame, b.unit, s.ink, s.paper);
+    if deco.wallpaper == Wallpaper::None {
+        return false;
+    }
+    if !deco.grays {
+        return true;
+    }
+    let out = ornaments::frame_outer(b.unit);
+    let mut keep = vec![Rect::new(b.frame.x - out, b.frame.y - out, b.frame.w + 2 * out, b.frame.h + 2 * out)];
+    keep.extend_from_slice(clear);
+    ornaments::wallpaper(host, deco.wallpaper, body.0, body.1, &keep, s.wall, s.paper);
+    false
+}
+
+/// The height of page `p`'s items, their gaps between.
+fn page_h(pages: &Pages, p: usize, n: usize, s: &Sizes) -> i32 {
+    let r = pages.range(p, n);
+    let k = r.len() as i32;
+    r.map(|i| pages.heights[i]).sum::<i32>() + (k - 1).max(0) * s.row_gap
+}
+
+/// The pager's room under a page.
+const PAGER_H: i32 = 90;
+
+/// A whole menu screen as one centred block: the header (the title centred, Back at its right, a rule under),
+/// the items in pages and the pager, in the ornate frame, the wallpaper around. Returns the pages it laid out and
+/// the block's frame.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_menu(
+    host: &mut dyn Host,
+    title: &str,
+    back: &str,
+    items: &[Item],
+    pos: &mut Pos,
+    w: i32,
+    h: i32,
+    deco: Deco,
+) -> (Pages, Rect) {
     let s = Sizes::read(host);
     settle(items, pos);
-    // (the header, the items and the pager in one centred column)
-    let (x, cw) = column(w, &s);
-    let mut y = s.margin;
-    // The header: the title, and Back at its right.
-    let bw = host.measure_width(back, role::BODY) + 2 * 30 + 20;
+    let cw = block_w(w, h, &s);
+    let (_, room) = block_room(w, h, cw, &s);
+    let head_h = s.button_h + s.gap + 10 + s.gap;
+    let pages = paginate(host, items, cw, 0, room - head_h, &s);
+    let paged = pages.count() > 1;
+    let page = pages.page_of(pos.focus);
+    // (a paged list's block is as tall as its tallest page, so the frame stands still as the pages turn)
+    let items_h = if paged {
+        (0..pages.count()).map(|p| page_h(&pages, p, items.len(), &s)).max().unwrap_or(0)
+    } else {
+        page_h(&pages, 0, items.len(), &s)
+    };
+    let pager_h = if paged { s.gap + PAGER_H } else { 0 };
+    let b = block(w, h, cw, head_h + items_h + pager_h, &s);
+    draw_block(host, &b, deco, &[], false, &s);
+    let (x, mut y) = (b.inner.x, b.inner.y);
+    // The header: Back at the right, the title centred on the block (as far from its left as Back's from its
+    // right), a rule under.
+    let bw = (host.measure_width(back, role::BODY) + 2 * 30 + 20).min(cw / 3);
     host.button(BACK_ID, x + cw - bw, y, bw, s.button_h, back, "", style::PLAIN);
-    host.kit_text(x, y, cw - bw - s.gap, s.button_h, title, role::TITLE, flags::LEFT);
+    let tw = (cw - 2 * (bw + s.gap)).max(1);
+    host.kit_text(x + bw + s.gap, y, tw, s.button_h, title, role::TITLE, flags::CENTER | flags::FIT);
     y += s.button_h + s.gap;
     host.divider(x, y, cw);
     y += 10 + s.gap;
-    let bottom = h - s.margin;
-    let pages = paginate(host, items, cw, y, bottom, &s);
     draw_items(host, items, pos, &pages, x, y, cw, &s);
-    if pages.count() > 1 {
-        let page = pages.page_of(pos.focus);
-        host.pager(PREV_ID, NEXT_ID, x, bottom - 90, cw, page as i32, pages.count() as i32);
+    if paged {
+        host.pager(PREV_ID, NEXT_ID, x, b.inner.bottom() - PAGER_H, cw, page as i32, pages.count() as i32);
     }
-    pages
+    (pages, b.frame)
+}
+
+/// A panel: items alone (no header, one page) as one centred block `max_w` wide at most, in the ornate frame,
+/// the wallpaper around. The focus is drawn where `pos` has it (none for a focus past the items). Returns the
+/// block's frame.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_panel(host: &mut dyn Host, items: &[Item], pos: &Pos, w: i32, h: i32, max_w: i32, deco: Deco) -> Rect {
+    let s = Sizes::read(host);
+    let cw = block_w(w, h, &s).min(max_w);
+    let (_, room) = block_room(w, h, cw, &s);
+    let mut pages = paginate(host, items, cw, 0, room, &s);
+    // (a panel is one page: what does not fit is cut at the foot)
+    pages.starts.truncate(1);
+    let b = block(w, h, cw, page_h(&pages, 0, items.len(), &s).min(room), &s);
+    draw_block(host, &b, deco, &[], false, &s);
+    draw_items(host, items, pos, &pages, b.inner.x, b.inner.y, cw, &s);
+    b.frame
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abi::RecHost;
+    use crate::abi::{Cmd, RecHost};
 
     fn items() -> Vec<Item> {
         vec![
@@ -698,11 +867,11 @@ mod tests {
         it.push(Item::row("last"));
         let mut h = RecHost::new(1200, 900);
         let mut p = Pos::default();
-        let pages = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);
+        let (pages, _) = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
         assert!(pages.count() > 2);
         assert_eq!(tap(&it, &mut p, &pages, NEXT_ID), Ev::Moved);
         h.begin_call();
-        let again = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);
+        let (again, _) = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
         assert_eq!(again.page_of(p.focus), 1, "the second page, words alone, is shown");
         // (a key from there goes to the next item that can be focused)
         assert_eq!(key(&it, &mut p, MenuKey::Down), Ev::Moved);
@@ -714,7 +883,7 @@ mod tests {
         let it: Vec<Item> = (0..40).map(|k| Item::row(format!("row {k}"))).collect();
         let mut h = RecHost::new(1200, 900);
         let mut p = Pos::default();
-        let pages = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);
+        let (pages, _) = draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
         assert!(pages.count() > 1);
         assert!(h.hit(NEXT_ID).is_some() && h.hit(PREV_ID).is_none());
         // (every row drawn is inside the body)
@@ -725,8 +894,89 @@ mod tests {
         assert_eq!(p.focus, pages.starts[1]);
         assert!(p.browsing);
         h.begin_call();
-        draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900);
+        draw_menu(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME);
         assert!(h.hit(PREV_ID).is_some());
         assert!(h.hit(p.focus as i32).is_some());
+    }
+
+    /// A field opens with Enter or a tap (on it or on its label), and Left and Right leave it be: no steps.
+    #[test]
+    fn a_field_opens_and_never_steps() {
+        let it = vec![Item::field("DAS", "133 ms"), Item::row("A")];
+        let mut p = Pos::default();
+        settle(&it, &mut p);
+        assert_eq!(key(&it, &mut p, MenuKey::Act), Ev::Act(0));
+        assert_eq!(key(&it, &mut p, MenuKey::Left), Ev::None);
+        assert_eq!(key(&it, &mut p, MenuKey::Right), Ev::None);
+        let pages = Pages { starts: vec![0], heights: vec![0; it.len()] };
+        assert_eq!(tap(&it, &mut p, &pages, 0), Ev::Act(0));
+        // (drawn as the kit's field with the value, and its label a hit region too)
+        let mut h = RecHost::new(1860, 2480);
+        let mut p = Pos::default();
+        draw_menu(&mut h, "T", "Back", &it, &mut p, 1860, 2480, Deco::FRAME);
+        let field = h.commands.iter().find_map(|c| match c {
+            Cmd::Element { kind: "field", label, h: fh, .. } => Some((label.clone(), *fh)),
+            _ => None,
+        });
+        assert_eq!(field, Some(("133 ms".to_string(), 112)));
+        assert_eq!(h.hits.iter().filter(|hit| hit.0 == 0).count(), 2);
+        assert!(!h.commands.iter().any(|c| matches!(c, Cmd::Element { kind: "button", label, .. } if label == "+")));
+    }
+
+    /// The focus on the primary goes to the primary button; a primary button without the focus is drawn plain.
+    #[test]
+    fn only_the_focus_fills_a_button() {
+        let it = vec![Item::button("Resume", true), Item::button("Restart", false), Item::button("Quit", false)];
+        for focus in 0..3 {
+            let mut h = RecHost::new(1404, 1872);
+            let mut p = Pos { focus, ..Pos::default() };
+            draw_menu(&mut h, "T", "Back", &it, &mut p, 1404, 1872, Deco::FRAME);
+            let filled: Vec<&str> = h
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    Cmd::Element { kind: "button", label, style: st, .. }
+                        if *st == style::SELECTED || *st == style::PRIMARY =>
+                    {
+                        Some(label.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(filled, vec![it[focus].label.as_str()], "focus {focus}");
+        }
+        let mut p = Pos::PRIMARY;
+        let it = vec![Item::row("A"), Item::button("Start", true), Item::button("B", false)];
+        settle(&it, &mut p);
+        assert_eq!(p.focus, 1);
+    }
+
+    /// A menu's block is centred both ways, at every body size, on one page and on each page of a long list (its
+    /// frame standing still as they turn), inside the body with its ornaments.
+    #[test]
+    fn menus_are_one_centred_block() {
+        let short: Vec<Item> = (0..4).map(|k| Item::row(format!("row {k}"))).collect();
+        let long: Vec<Item> = (0..40).map(|k| Item::row(format!("row {k}"))).collect();
+        for (w, ht) in [(1860, 2480), (2480, 1860), (1920, 2560), (1404, 1872), (1200, 900)] {
+            for it in [&short, &long] {
+                let mut h = RecHost::new(w, ht);
+                let mut p = Pos::default();
+                let (pages, b) = draw_menu(&mut h, "Title", "Back", it, &mut p, w, ht, Deco::FRAME);
+                let (cx, cy) = (b.x + b.w / 2, b.y + b.h / 2);
+                assert!((cx - w / 2).abs() <= 2 && (cy - ht / 2).abs() <= 2, "{w}x{ht}: {b:?}");
+                let u = ornaments::frame_unit(w, ht);
+                let out = ornaments::frame_outer(u);
+                assert!(b.x - out >= 0 && b.y - out >= 0 && b.right() + out <= w && b.bottom() + out <= ht);
+                for &(_, x, y, hw, hh) in &h.hits {
+                    assert!(b.holds(&Rect::new(x, y, hw, hh)), "{w}x{ht}: a hit outside the block");
+                }
+                if pages.count() > 1 {
+                    assert_eq!(tap(it, &mut p, &pages, NEXT_ID), Ev::Moved);
+                    h.begin_call();
+                    let (_, b2) = draw_menu(&mut h, "Title", "Back", it, &mut p, w, ht, Deco::FRAME);
+                    assert_eq!(b2, b, "{w}x{ht}: the frame moved with the page");
+                }
+            }
+        }
     }
 }

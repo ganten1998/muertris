@@ -10,12 +10,18 @@ and Supernote Manta at least.
 - [ ] Grimoire's Developer mode is on (Settings > System).
 - [ ] Copy `dist/muertris/` into the device's `grimoire/packages/import/` (on a Kindle
       `/mnt/us/grimoire/packages/import/`), open the Package Store, and install Muertris from the import list.
-- [ ] Muertris opens on its Title: calavera, the name, a double rule, the rows. No status bar. The rows, and
-      every menu's buttons and rows (Settings, the mode list, Pause, Results), are short and centred, each label
-      centred in its box, with no icons; rows with a switch and the selects keep the column's width.
+- [ ] Muertris opens on its Title: the wordmark (a placeholder until the owner picks one), a double rule, the
+      rows, all in the ornate frame (Talavera corners, papel picado scallops, a marigold at the top and the foot)
+      and centred on the screen both ways, the marigold wallpaper around it in light gray. No status bar. The
+      rows, and every menu's buttons and rows (Settings, the mode list, Pause, Results), are short and centred,
+      each label centred in its box, with no icons; rows with a switch and the selects keep the column's width.
+- [ ] Every menu and panel is one framed block centred on the screen, in portrait and in landscape: Settings and
+      each of its pages, the mode list, an intro, Results, Records, Help, About, Controls, a key capture, the
+      number pad, the pause card. A long list keeps its pages (the pager at the block's foot) and the frame does
+      not jump as the pages turn.
 - [ ] In play the header shows the mode's name in the game's pixel capitals (the same letters as TIME and the
       clear words), not the theme's blackletter.
-- [ ] The icon in the launcher is the calavera.
+- [ ] The icon in the launcher is the marigold. Nowhere in the game is there a skull or a bone.
 
 ## Keys and controllers
 
@@ -38,6 +44,13 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
       held; switch it back on. The piece may slide on; one press and release of Left (or Pause and Resume) stops
       it. Within 2 s of the lost press that press moves nothing itself (it is taken as a key repeat); later it is
       a new press and moves a column.
+- [ ] Typed milliseconds (0.3.0): on Settings > Handling, DAS, ARR and DCD show a field with "300 ms" and the like,
+      and Left and Right do nothing there. Enter (or South, or a tap) opens the number pad on the setting's
+      value; type 185 on the keyboard and press Enter: DAS reads 185 ms. Type a digit on the page itself: the
+      pad opens with that digit. Type 20 and press Enter: "Out of range: 50 to 500 ms" and the pad stays; Esc
+      leaves the value as it was. With a controller: the D-pad moves over the keys, South presses one, West
+      deletes, Start sets the value, East cancels. By touch: tap the digits and OK; tap the field to empty it.
+      The same on Rules (lock delay, entry delay, line clear delay) and Screen (pace).
 - [ ] Handling at the defaults (0.2.1: DAS 300 ms, ARR 100 ms; an older save takes them once): a quick tap of Left
       or Right moves one column; held until the first step shows, the piece goes a column or two more and stops
       when let go; held on, it walks a column every 0.1 s. Nothing crosses the board from a tap. Note the DAS
@@ -55,6 +68,9 @@ With Settings > Shortcuts **off**:
       screen as it was (board, next, hold, time), and Resume plays on.
 - [ ] The two-finger swipe does the same.
 - [ ] Pause, then leave from the pause screen: the same.
+- [ ] Pause and move the focus to Quit to menu: only Quit to menu is filled black, Resume is drawn plain. Resume,
+      pause again: the card opens on Resume. On an intro, with the focus on an option, Start is plain; on the
+      results, only the focused button is filled.
 - [ ] Sleep the device mid-run and wake it: the run waits on the pause screen, nothing was played while asleep.
 - [ ] Leave from the Title (the Leave row): the app closes; settings changed before are still there next time.
 
@@ -92,7 +108,16 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
 
 ## Looks
 
-- [ ] Every skin (Solid, Hollow, Dotted, Calavera) is legible at the default board size and at the smallest.
+- [ ] Every skin (Tones, Hollow, Dotted, Symbols, Solid) is legible at the default board size and at the
+      smallest. In Symbols each piece shows its own mark (I three stripes, O a ring, T a plus, S a diamond, Z a
+      triangle, J two checked quarters, L four dots): tell them apart at a glance, on the board and in Next.
+- [ ] Hold size (Small, Standard, Large, As the board) and Hold place (Left, top; Left, bottom; Right, above
+      Next; Right, below Next) in Settings > Looks: each draws hold where it says, at its size, nothing
+      overlapping the board, the statistics, Next or the pause mark, in portrait and landscape.
+- [ ] Wallpaper (Settings > Looks): None, Marigolds, Papel picado, Candles, Talavera tiles, Petals. Each is a
+      light gray pattern around the menus' block, the same on both sides; none on the pause card or in play. Right
+      after a run ends or after a pause from play the wallpaper may come a moment (about 2 s) after the menu, in
+      one more refresh; it never shows as black specks.
 - [ ] Garbage rows (Cripta) read apart from the pieces in every skin.
 - [ ] Ghost styles (Outline, Dots, Corners) and grids (None, Dots, Lines).
 - [ ] Light on dark (Settings > Looks): play, pause card, the end curtain.

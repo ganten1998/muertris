@@ -8,7 +8,7 @@ use game_play::settings::{setting_defs, Page};
 
 use crate::abi::Host;
 use crate::screens::records::best_line;
-use crate::screens::settings::{setting_item, setting_step};
+use crate::screens::settings::{setting_item, setting_open, setting_step};
 use crate::screens::{play, Screen};
 use crate::text::{play_or, text, Str};
 use crate::ui::{Ev, Item};
@@ -48,7 +48,7 @@ pub fn select_on(app: &mut App, _host: &mut dyn Host, ev: Ev) -> i32 {
             let Some(m) = ModeId::from_index((i / 2) as u8) else { return 0 };
             app.mode = m;
             // (the intro opens on Start)
-            app.pos[Screen::ModeIntro as usize] = crate::ui::Pos { focus: usize::MAX, ..Default::default() };
+            app.pos[Screen::ModeIntro as usize] = crate::ui::Pos::PRIMARY;
             app.go(Screen::ModeIntro);
             1
         }
@@ -194,6 +194,7 @@ pub fn intro_on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
                 app.dirty = true;
                 1
             }
+            Some(Part::Option(id)) if setting_open(app, *id, ev, Screen::ModeIntro) => 1,
             Some(Part::Option(id)) if setting_step(app, *id, ev) => {
                 app.dirty = true;
                 1

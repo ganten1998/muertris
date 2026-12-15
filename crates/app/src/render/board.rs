@@ -1,5 +1,5 @@
 //! The board and its pieces (DESIGN.md 8.4): the thick-and-thin frame, the cells in a skin, the ghost, the grid,
-//! clearing rows, the countdown mark and the end's curtain. Only axis-aligned `fill_rect` and `outline_rect` in
+//! clearing rows, the countdown's marigold and the end's curtain. Only axis-aligned `fill_rect` and `outline_rect` in
 //! ink or paper, so every pixel is pure black or white under a fast refresh.
 //!
 //! A skin is at most six rectangles a block, a ghost style at most eight a cell, so a full board of the busiest
@@ -61,7 +61,7 @@ pub const TONE_OF: [u8; 7] = [0, 3, 1, 6, 2, 5, 4];
 /// colours' lightness in order, so a colour port and the e-ink skin agree. Our own palette (marigold, turquoise,
 /// nopal green, rosa, indigo, grana red, purple): never the scheme of the genre's best-known games (LEGAL.md).
 pub const TONE_RGB: [u32; 7] = [0xF5B800, 0xE83E8C, 0x1FB5AC, 0x4B1F6F, 0x5E9A3A, 0xB3122E, 0x3D5BC4];
-/// Rubble's colour for a colour screen: bone.
+/// Rubble's colour for a colour screen: a warm stone gray.
 pub const GARBAGE_RGB: u32 = 0x9A9486;
 
 /// The Tones skin's pattern for shade `t` inside a block's square (bx, by, s), the outline `line` thick: from an
@@ -134,7 +134,7 @@ pub fn block(host: &mut dyn Host, x: i32, y: i32, c: i32, kind: Block, skin: Ski
     match skin {
         Skin::Solid => host.fill_rect(bx, by, s, s, p.ink),
         Skin::Hollow => host.outline_rect(bx, by, s, s, (c / 8).max(1), p.ink),
-        Skin::Tones | Skin::Dotted | Skin::Calavera => host.outline_rect(bx, by, s, s, line, p.ink),
+        Skin::Tones | Skin::Dotted | Skin::Symbols => host.outline_rect(bx, by, s, s, line, p.ink),
     }
     if kind == Block::Garbage {
         // (rubble reads as rubble in every skin: a diagonal of three small squares)
@@ -152,16 +152,64 @@ pub fn block(host: &mut dyn Host, x: i32, y: i32, c: i32, kind: Block, skin: Ski
                 host.fill_rect(bx + fx * s / 4 - d / 2, by + fy * s / 4 - d / 2, d, d, p.ink);
             }
         }
-        Skin::Calavera => {
-            // (two eyes and a row of teeth)
-            let e = (s / 6).max(1);
-            let ey = by + s * 3 / 8 - e / 2;
-            host.fill_rect(bx + s * 5 / 16 - e / 2, ey, e, e, p.ink);
-            host.fill_rect(bx + s * 11 / 16 - e / 2, ey, e, e, p.ink);
-            let t = (s / 12).max(1);
-            host.fill_rect(bx + s / 3, by + s * 3 / 4 - t / 2, s / 3, t, p.ink);
+        Skin::Symbols => {
+            if let Block::Piece(i) = kind {
+                symbol(host, bx, by, s, line, i, p);
+            }
         }
         _ => {}
+    }
+}
+
+/// The Symbols skin's mark of each piece (by `Piece as u8`: I O T S Z J L) inside its block's outline: stripes, a
+/// ring, a plus, a diamond, a triangle, checks and dots, each its own shape, so the pieces are told apart without
+/// colour or shade. At most five rectangles (the outline makes six).
+fn symbol(host: &mut dyn Host, bx: i32, by: i32, s: i32, line: i32, piece: u8, p: Paint) {
+    // (a ninth of the block: the marks are drawn in whole units of it, centred)
+    let u = (s / 9).max(1);
+    let (cx, cy) = (bx + s / 2, by + s / 2);
+    match piece % 7 {
+        // I: three stripes across
+        0 => {
+            for k in 1..=3 {
+                host.fill_rect(bx + line, by + k * s / 4 - u / 2, s - 2 * line, u, p.ink);
+            }
+        }
+        // O: a ring
+        1 => {
+            let r = 2 * u;
+            host.outline_rect(cx - r, cy - r, 2 * r, 2 * r, (u * 2 / 3).max(1), p.ink);
+        }
+        // T: a plus
+        2 => {
+            host.fill_rect(cx - 5 * u / 2, cy - u / 2, 5 * u, u, p.ink);
+            host.fill_rect(cx - u / 2, cy - 5 * u / 2, u, 5 * u, p.ink);
+        }
+        // S: a diamond, five bars 1, 3, 5, 3 and 1 units wide
+        3 => {
+            for (k, wide) in [1, 3, 5, 3, 1].into_iter().enumerate() {
+                host.fill_rect(cx - wide * u / 2, cy - 5 * u / 2 + k as i32 * u, wide * u, u, p.ink);
+            }
+        }
+        // Z: a triangle pointing up, three bars 1, 3 and 5 units wide
+        4 => {
+            for (k, wide) in [1, 3, 5].into_iter().enumerate() {
+                host.fill_rect(cx - wide * u / 2, cy - 3 * u / 2 + k as i32 * u, wide * u, u, p.ink);
+            }
+        }
+        // J: checks, the upper left and lower right quarters
+        5 => {
+            let h = s / 2;
+            host.fill_rect(bx, by, h, h, p.ink);
+            host.fill_rect(bx + h, by + h, s - h, s - h, p.ink);
+        }
+        // L: four dots
+        _ => {
+            let d = (s / 8).max(1);
+            for (fx, fy) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+                host.fill_rect(bx + fx * s / 4 - d / 2, by + fy * s / 4 - d / 2, d, d, p.ink);
+            }
+        }
     }
 }
 
@@ -297,19 +345,19 @@ pub fn well(host: &mut dyn Host, l: &Layout, shot: &BoardShot, looks: &BoardLook
         }
     }
     if shot.countdown {
-        // (the calavera in the middle of the well while the run counts down)
+        // (the marigold in the middle of the well while the run counts down)
         let px = (c / 3).max(2);
         let side = 12 * px;
         let (x, y) = (l.well.x + (l.well.w - side) / 2, l.well.y + (l.well.h - side) / 2);
         host.fill_rect(x - px, y - px, side + 2 * px, side + 2 * px, p.paper);
-        ornaments::calavera(host, x, y, px, p.ink);
+        ornaments::marigold(host, x, y, px, p.ink);
     }
     if shot.end.is_some() {
         curtain(host, l, p);
     }
 }
 
-/// The end's curtain across the top of the well: paper between two double rules, the calavera, and under it the
+/// The end's curtain across the top of the well: paper between two double rules, the marigold, and under it the
 /// word (drawn by the play screen, in kit text, in `curtain_word`).
 pub fn curtain(host: &mut dyn Host, l: &Layout, p: Paint) {
     let band = curtain_band(l);
@@ -318,10 +366,10 @@ pub fn curtain(host: &mut dyn Host, l: &Layout, p: Paint) {
     ornaments::rule(host, band.x, band.y + t, band.w, t, p.ink);
     ornaments::rule(host, band.x, band.bottom() - 4 * t, band.w, t, p.ink);
     let px = curtain_px(l);
-    ornaments::calavera(host, band.x + (band.w - 12 * px) / 2, band.y + 6 * t, px, p.ink);
+    ornaments::marigold(host, band.x + (band.w - 12 * px) / 2, band.y + 6 * t, px, p.ink);
 }
 
-/// The curtain's rule thickness and its calavera's design pixel.
+/// The curtain's rule thickness and its marigold's design pixel.
 fn curtain_rule(l: &Layout) -> i32 {
     (l.cell / 16).max(2)
 }
@@ -334,7 +382,7 @@ pub fn curtain_band(l: &Layout) -> Rect {
     Rect::new(l.well.x, l.well.y, l.well.w, (l.well.h / 3).max(1))
 }
 
-/// Where the curtain's word goes: under the calavera, inside the band.
+/// Where the curtain's word goes: under the marigold, inside the band.
 pub fn curtain_word(l: &Layout) -> Rect {
     let band = curtain_band(l);
     let top = 6 * curtain_rule(l) + 12 * curtain_px(l);
@@ -369,7 +417,7 @@ pub fn piece(host: &mut dyn Host, pc: Piece, x: i32, y: i32, cell: i32, skin: Sk
 mod tests {
     use super::*;
     use crate::abi::{Cmd, RecHost};
-    use crate::render::layout::{layout, Metrics};
+    use crate::render::layout::{layout, HoldLook, Metrics};
 
     fn count(f: impl FnOnce(&mut RecHost)) -> usize {
         let mut h = RecHost::new(2000, 2000);
@@ -381,7 +429,7 @@ mod tests {
     #[test]
     fn skins_are_six_rectangles_at_most() {
         let p = Paint::new(false);
-        for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
+        for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Symbols] {
             for kind in (0..7).map(Block::Piece).chain([Block::Garbage, Block::Spent]) {
                 for c in [8, 30, 76, 101] {
                     let n = count(|h| block(h, 0, 0, c, kind, skin, p));
@@ -439,10 +487,52 @@ mod tests {
         assert!(luma(GARBAGE_RGB) > 0);
     }
 
+    /// The ink pixels of a block drawn alone in a cell of `c` at (0, 0).
+    fn ink_of(kind: Block, skin: Skin, c: i32) -> Vec<bool> {
+        let mut h = RecHost::new(200, 200);
+        block(&mut h, 0, 0, c, kind, skin, Paint::new(false));
+        let mut px = vec![false; (c * c) as usize];
+        let mut paint = |x: i32, y: i32, w: i32, hh: i32, on: bool| {
+            for yy in y.max(0)..(y + hh).min(c) {
+                for xx in x.max(0)..(x + w).min(c) {
+                    px[(yy * c + xx) as usize] = on;
+                }
+            }
+        };
+        for cmd in &h.commands {
+            match *cmd {
+                Cmd::FillRect { x, y, w, h, gray } => paint(x, y, w, h, gray == 0),
+                Cmd::OutlineRect { x, y, w, h, thickness: t, .. } => {
+                    paint(x, y, w, t, true);
+                    paint(x, y + h - t, w, t, true);
+                    paint(x, y, t, h, true);
+                    paint(x + w - t, y, t, h, true);
+                }
+                _ => {}
+            }
+        }
+        px
+    }
+
+    /// The Symbols skin gives each piece its own mark, apart from rubble and from the spent hold, at every cell the
+    /// layouts give (8 on the smallest window, 30, 76 and 101 on the panels).
+    #[test]
+    fn symbols_tell_every_piece_apart() {
+        for c in [8, 30, 76, 101] {
+            let mut seen: Vec<Vec<bool>> = vec![ink_of(Block::Garbage, Skin::Symbols, c)];
+            seen.push(ink_of(Block::Spent, Skin::Symbols, c));
+            for i in 0..7 {
+                let px = ink_of(Block::Piece(i), Skin::Symbols, c);
+                assert!(!seen.contains(&px), "cell {c}: piece {i} looks like another, rubble or the spent hold");
+                seen.push(px);
+            }
+        }
+    }
+
     #[test]
     fn garbage_is_marked_in_every_skin() {
         let p = Paint::new(false);
-        for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
+        for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Symbols] {
             let mut a = RecHost::new(200, 200);
             block(&mut a, 0, 0, 96, Block::Piece(0), skin, p);
             let mut b = RecHost::new(200, 200);
@@ -455,7 +545,7 @@ mod tests {
     fn blocks_stay_inside_their_cell_and_are_pure() {
         for invert in [false, true] {
             let p = Paint::new(invert);
-            for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Calavera] {
+            for skin in [Skin::Tones, Skin::Solid, Skin::Hollow, Skin::Dotted, Skin::Symbols] {
                 let mut h = RecHost::new(200, 200);
                 block(&mut h, 10, 10, 96, Block::Garbage, skin, p);
                 for i in 0..7 {
@@ -478,14 +568,14 @@ mod tests {
 
     #[test]
     fn the_worst_board_is_within_budget() {
-        let l = layout((1860, 2480), 22, 100, &Metrics::STANDARD);
+        let l = layout((1860, 2480), 22, 100, HoldLook::STANDARD, &Metrics::STANDARD);
         let mut shot = BoardShot::default();
         for (y, row) in shot.cells.iter_mut().enumerate().take(22) {
             for (x, v) in row.iter_mut().enumerate() {
                 *v = if (x + y) % 5 == 0 { GARBAGE } else { 1 + ((x + y) % 7) as u8 };
             }
         }
-        let looks = BoardLooks { skin: Skin::Calavera, ghost: GhostStyle::Corners, grid: Grid::Dots };
+        let looks = BoardLooks { skin: Skin::Symbols, ghost: GhostStyle::Corners, grid: Grid::Dots };
         let mut h = RecHost::new(1860, 2480);
         well(&mut h, &l, &shot, &looks, Paint::new(false));
         assert!(h.commands.len() <= 220 * 6, "{}", h.commands.len());

@@ -16,6 +16,7 @@ pub const LEFT: u16 = 105;
 pub const RIGHT: u16 = 106;
 pub const DOWN: u16 = 108;
 pub const PAGE_DOWN: u16 = 109;
+pub const DELETE: u16 = 111;
 
 // A controller's buttons (codes 288 to 767; the hat decodes to the D-pad codes).
 pub const PAD_SOUTH: u16 = 304;
@@ -109,7 +110,7 @@ pub fn name(code: u16) -> Option<&'static str> {
         DOWN => "Down",
         PAGE_DOWN => "Page Down",
         110 => "Insert",
-        111 => "Delete",
+        DELETE => "Delete",
         119 => "Pause",
         125 => "Meta",
         126 => "Right Meta",

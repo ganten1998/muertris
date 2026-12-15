@@ -1,13 +1,15 @@
 //! Settings (DESIGN.md 7.10, 8.3): the pages, and each page made from `setting_defs()`: a toggle is a row with a
 //! switch, a choice a select that steps, a number a select with "-" and "+" (Left and Right a step, Page Up and
-//! Page Down the big step). Each setting's help is under it. The save is written on leaving a page.
+//! Page Down the big step), and a number in milliseconds a field typed in on the number pad (`keypad`: Enter or a
+//! tap opens it, a digit typed on the field opens it with that digit). Each setting's help is under it. The save
+//! is written on leaving a page.
 
 use game_play::i18n::{self, Lang};
 use game_play::settings::{page_label, setting_def, setting_defs, unit_label, Kind, Page, SettingDef, SettingId};
 
 use crate::abi::Host;
 use crate::render::digits::Num;
-use crate::screens::Screen;
+use crate::screens::{keypad, Screen};
 use crate::text::{play_or, text, Str};
 use crate::ui::{Ev, Item, Pos};
 use crate::App;
@@ -86,6 +88,18 @@ pub fn value_words(lang: Lang, d: &SettingDef, v: u32) -> String {
     }
 }
 
+/// A typed setting's value in its field: the number and "ms", and the word a special value has ("0 ms
+/// (Instant)").
+pub fn field_words(lang: Lang, d: &SettingDef, v: u32) -> String {
+    let ms = unit_label(game_play::settings::Unit::Ms).map_or("ms", |t| i18n::text(lang, t));
+    let words = value_words(lang, d, v);
+    if words.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("{v} {ms}")
+    } else {
+        format!("{v} {ms} ({words})")
+    }
+}
+
 /// The item for a setting, with its value now.
 pub fn setting_item(app: &App, d: &SettingDef) -> Item {
     let lang = app.lang;
@@ -94,13 +108,27 @@ pub fn setting_item(app: &App, d: &SettingDef) -> Item {
     match d.kind {
         Kind::Toggle => Item::toggle(label, v != 0),
         Kind::Choice(_) => Item::choice(label, value_words(lang, d, v)),
+        Kind::Number { .. } if d.typed().is_some() => Item::field(label, field_words(lang, d, v)),
         Kind::Number { .. } => Item::number(label, value_words(lang, d, v)),
     }
 }
 
-/// A menu event on a setting's item: steps its value. True when it changed.
+/// A menu event on a typed setting's field: Act opens the number pad, from `from`. True when it did.
+pub fn setting_open(app: &mut App, id: SettingId, ev: Ev, from: Screen) -> bool {
+    if setting_def(id).typed().is_none() || !matches!(ev, Ev::Act(_)) {
+        return false;
+    }
+    keypad::open(app, id, from);
+    true
+}
+
+/// A menu event on a setting's item: steps its value (a typed one never steps: it is typed). True when it
+/// changed.
 pub fn setting_step(app: &mut App, id: SettingId, ev: Ev) -> bool {
     let d = setting_def(id);
+    if d.typed().is_some() {
+        return false;
+    }
     let v = app.save.settings.get(id);
     let to = match (d.kind, ev) {
         (Kind::Toggle, Ev::Act(_) | Ev::Step(..)) => d.stepped(v, true, false),
@@ -174,6 +202,7 @@ pub fn page_on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
             1
         }
         Ev::Act(i) | Ev::Step(i, _) | Ev::Big(i, _) | Ev::Part(i, _) => match parts.get(i) {
+            Some(Part::Setting(id)) if setting_open(app, *id, ev, Screen::SettingsPage) => 1,
             Some(Part::Setting(id)) if setting_step(app, *id, ev) => {
                 app.dirty = true;
                 1
@@ -188,6 +217,17 @@ pub fn page_on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
         },
         _ => 0,
     }
+}
+
+/// A key on a settings page before the menu keys: a digit typed on a typed setting's field opens the number pad
+/// with that digit.
+pub fn page_digit(app: &mut App, host: &mut dyn Host, code: u16) -> Option<i32> {
+    let parts = parts(app);
+    let Some(Part::Setting(id)) = parts.get(app.focus()).copied() else { return None };
+    setting_def(id).typed()?;
+    let d = keypad::digit_of(host, code, app.mods)?;
+    keypad::open_typing(app, id, Screen::SettingsPage, d);
+    Some(1)
 }
 
 /// Leaving a page that changed: the save written (no run is live in a menu).
@@ -222,15 +262,42 @@ mod tests {
     #[test]
     fn steps_follow_the_kind() {
         let mut app = App::new();
+        // (a setting in milliseconds is typed, never stepped)
         let das = app.save.settings.get(SettingId::Das);
-        assert!(setting_step(&mut app, SettingId::Das, Ev::Step(0, 1)));
-        assert!(app.save.settings.get(SettingId::Das) > das);
-        assert!(setting_step(&mut app, SettingId::Das, Ev::Big(0, -1)));
+        assert!(!setting_step(&mut app, SettingId::Das, Ev::Step(0, 1)));
+        assert!(!setting_step(&mut app, SettingId::Das, Ev::Big(0, -1)));
+        assert_eq!(app.save.settings.get(SettingId::Das), das);
+        let sdf = app.save.settings.get(SettingId::Sdf);
+        assert!(setting_step(&mut app, SettingId::Sdf, Ev::Step(0, 1)));
+        assert!(app.save.settings.get(SettingId::Sdf) > sdf);
+        assert!(setting_step(&mut app, SettingId::Sdf, Ev::Big(0, -1)));
         let ghost = app.save.settings.get(SettingId::Ghost);
         assert!(setting_step(&mut app, SettingId::Ghost, Ev::Act(0)));
         assert_ne!(app.save.settings.get(SettingId::Ghost), ghost);
         // (the language changes the app's at once)
         assert!(setting_step(&mut app, SettingId::Language, Ev::Act(0)));
         assert_eq!(app.lang, Lang::Es);
+    }
+
+    #[test]
+    fn typed_settings_are_fields_with_their_milliseconds() {
+        let mut app = App::new();
+        app.page = Page::Handling;
+        let items = page_items(&app);
+        let fields: Vec<String> = items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                crate::ui::Kind::Field { value } => Some(value.clone()),
+                _ => None,
+            })
+            .collect();
+        // (DAS, ARR and DCD, at their defaults)
+        assert_eq!(fields, ["300 ms", "100 ms", "0 ms"]);
+        assert!(!items.iter().any(|i| matches!(&i.kind, crate::ui::Kind::Number { value } if value.ends_with("ms"))));
+        // (ARR 0 says what 0 is; any whole value shows as it is)
+        let arr = setting_def(SettingId::Arr);
+        assert_eq!(field_words(Lang::En, arr, 0), "0 ms (Instant)");
+        assert_eq!(field_words(Lang::En, arr, 37), "37 ms");
+        assert_eq!(field_words(Lang::Es, setting_def(SettingId::LockDelay), 1234), "1234 ms");
     }
 }

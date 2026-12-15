@@ -6,18 +6,21 @@
 use game_play::i18n;
 use game_play::settings::{Bindings, PlayAction};
 
-use crate::abi::{flags, role, style, Host};
+use crate::abi::{role, Host};
 use crate::keys;
+use crate::render::layout::Rect;
 use crate::screens::Screen;
 use crate::text::{text, Str};
-use crate::ui::{Ev, Item, Sizes};
+use crate::ui::{self, Deco, Ev, Item, Kind, Pos};
 use crate::App;
 
 /// How long the capture waits for a key.
 pub const CAPTURE_MS: u32 = 6_000;
-/// The capture's Cancel and Clear.
-pub const CANCEL_ID: i32 = 1;
-pub const CLEAR_ID: i32 = 2;
+/// The capture's Clear and Cancel (its items 3 and 4, under its three lines).
+pub const CLEAR_ID: i32 = 3;
+pub const CANCEL_ID: i32 = 4;
+/// The widest the capture's panel is.
+const CAPTURE_W: i32 = 1_000;
 
 /// A slot waiting for its key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,34 +90,40 @@ fn done(app: &mut App) {
     app.go(Screen::Controls);
 }
 
-/// The capture: what it waits for, and Cancel. It asks for a pass when its time runs out.
-pub fn capture_draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
+/// The capture's panel: what it waits for, the slot's key now, what the capture does, Clear and Cancel.
+fn capture_items(app: &App, c: Capture) -> Vec<Item> {
+    let lang = app.lang;
+    let head = format!("{} {}", text(lang, Str::PressFor), action_name(lang, c.action));
+    let now_bound = app.save.settings.bindings.slots[c.action as usize][c.slot];
+    let line = format!("{}: {}", slot_name(lang, c.slot), keys::label(now_bound));
+    vec![
+        Item { kind: Kind::Note { role: role::TITLE, muted: false, center: true }, label: head, enabled: true },
+        Item::note(line).centred(),
+        Item::small(text(lang, Str::CaptureHelp)).centred(),
+        Item::button(text(lang, Str::Clear), false),
+        Item::button(text(lang, Str::Cancel), false),
+    ]
+}
+
+/// The capture: a centred panel. Every key binds, so no button has the focus. It asks for a pass when its time
+/// runs out.
+pub fn capture_draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> Option<Rect> {
     let Some(c) = app.capture else {
         app.go(Screen::Controls);
-        return crate::screens::draw(app, host, w, h);
+        crate::screens::draw(app, host, w, h);
+        return app.block;
     };
     let now = host.clock_ms() as u32;
     let gone = now.wrapping_sub(c.since);
     if gone >= CAPTURE_MS {
         done(app);
-        return crate::screens::draw(app, host, w, h);
+        crate::screens::draw(app, host, w, h);
+        return app.block;
     }
     host.request_redraw((CAPTURE_MS - gone) as i32);
-    let s = Sizes::read(host);
-    let lang = app.lang;
-    let cw = w - 2 * s.margin;
-    let mut y = h / 4;
-    let head = format!("{} {}", text(lang, Str::PressFor), action_name(lang, c.action));
-    y += host.kit_text(s.margin, y, cw, 0, &head, role::TITLE, flags::CENTER | flags::WRAP) + s.gap;
-    let now_bound = app.save.settings.bindings.slots[c.action as usize][c.slot];
-    let line = format!("{}: {}", slot_name(lang, c.slot), keys::label(now_bound));
-    y += host.kit_text(s.margin, y, cw, 0, &line, role::BODY, flags::CENTER) + s.gap;
-    y += host.kit_text(s.margin, y, cw, 0, text(lang, Str::CaptureHelp), role::SMALL, flags::CENTER | flags::WRAP)
-        + 2 * s.gap;
-    let bw = ((cw - s.gap) / 2).min(500);
-    let x0 = (w - 2 * bw - s.gap) / 2;
-    host.button(CLEAR_ID, x0, y, bw, s.button_h, text(lang, Str::Clear), "", style::PLAIN);
-    host.button(CANCEL_ID, x0 + bw + s.gap, y, bw, s.button_h, text(lang, Str::Cancel), "", style::PLAIN);
+    let items = capture_items(app, c);
+    let none = Pos { focus: items.len(), ..Pos::default() };
+    Some(ui::draw_panel(host, &items, &none, w, h, CAPTURE_W, deco))
 }
 
 /// A key while capturing: the slot takes it (or lets it go, for the key it holds). Releases are ignored, so the

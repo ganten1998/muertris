@@ -169,6 +169,9 @@ pub enum SettingId {
     ShowAttack = 40,
     ShowLevelScore = 41,
     ShowNotice = 42,
+    HoldSize = 43,
+    HoldPlace = 44,
+    Wallpaper = 45,
     Pace = 50,
     CleanEvery = 51,
     Pulse = 52,
@@ -224,6 +227,9 @@ impl SettingId {
             40 => ShowAttack,
             41 => ShowLevelScore,
             42 => ShowNotice,
+            43 => HoldSize,
+            44 => HoldPlace,
+            45 => Wallpaper,
             50 => Pace,
             51 => CleanEvery,
             52 => Pulse,
@@ -354,8 +360,20 @@ const TWISTS: Kind = choice(&[TextId::C_T_PIECE, TextId::C_ALL_PIECES, TextId::O
 const HEIGHTS: Kind = choice(&[TextId::C_22_ROWS, TextId::C_24_ROWS]);
 const GHOSTS: Kind = choice(&[TextId::C_OUTLINE, TextId::C_DOTS, TextId::C_CORNERS]);
 // (0 was Solid, the old default: a save at the default takes the new one; Solid moved to the end)
-const SKINS: Kind = choice(&[TextId::C_TONES, TextId::C_HOLLOW, TextId::C_DOTTED, TextId::C_CALAVERA, TextId::C_SOLID]);
+// (the fourth was Calavera until 0.3.0: a save holding it reads as Symbols, which took its number)
+const SKINS: Kind = choice(&[TextId::C_TONES, TextId::C_HOLLOW, TextId::C_DOTTED, TextId::C_SYMBOLS, TextId::C_SOLID]);
 const GRIDS: Kind = choice(&[TextId::C_NONE, TextId::C_DOTS, TextId::C_LINES]);
+const HOLD_SIZES: Kind = choice(&[TextId::C_SMALL, TextId::C_STANDARD, TextId::C_LARGE, TextId::C_BOARD_CELL]);
+const HOLD_PLACES: Kind =
+    choice(&[TextId::C_LEFT_TOP, TextId::C_LEFT_BOTTOM, TextId::C_RIGHT_ABOVE_NEXT, TextId::C_RIGHT_BELOW_NEXT]);
+const WALLPAPERS: Kind = choice(&[
+    TextId::C_NONE,
+    TextId::C_MARIGOLDS,
+    TextId::C_PAPEL_PICADO,
+    TextId::C_CANDLES,
+    TextId::C_TALAVERA,
+    TextId::C_PETALS,
+]);
 const CLEANS: Kind = choice(&[TextId::C_PAUSES_ONLY, TextId::C_EVERY_10, TextId::C_EVERY_20, TextId::C_EVERY_40]);
 const LANGS: Kind = choice(&[TextId::C_ENGLISH, TextId::C_SPANISH]);
 const CURVES: Kind = choice(&[TextId::C_STANDARD, TextId::C_GENTLE, TextId::C_STEEP]);
@@ -370,7 +388,7 @@ const DIG_ROWS: Kind = choice(&[TextId::V_10_ROWS, TextId::V_18_ROWS, TextId::V_
 const PACES: Kind = choice(&[TextId::V_GENTLE_PACE, TextId::V_STANDARD_PACE, TextId::V_FIERCE_PACE]);
 
 /// The number of settings.
-const DEF_COUNT: usize = 49;
+const DEF_COUNT: usize = 52;
 
 static DEFS: [SettingDef; DEF_COUNT] = {
     use Page as P;
@@ -401,7 +419,7 @@ static DEFS: [SettingDef; DEF_COUNT] = {
         ),
         def(I::Sdf, H, S::Handling, num(1, 41, 1, 5, Unit::Times, Some((41, X::INSTANT))), 20, X::S_SDF, X::H_SDF),
         def(I::Dcd, H, S::Handling, num(0, 200, 1, 10, Unit::Ms, None), 0, X::S_DCD, X::H_DCD),
-        def(I::LockDelay, R, S::Rule, num(100, 2000, 10, 100, Unit::Ms, None), 500, X::S_LOCK_DELAY, X::H_LOCK_DELAY),
+        def(I::LockDelay, R, S::Rule, num(100, 2000, 1, 10, Unit::Ms, None), 500, X::S_LOCK_DELAY, X::H_LOCK_DELAY),
         def(
             I::MoveResets,
             R,
@@ -411,8 +429,8 @@ static DEFS: [SettingDef; DEF_COUNT] = {
             X::S_MOVE_RESETS,
             X::H_MOVE_RESETS,
         ),
-        def(I::EntryDelay, R, S::Rule, num(0, 500, 10, 100, Unit::Ms, None), 0, X::S_ENTRY_DELAY, X::H_ENTRY_DELAY),
-        def(I::ClearDelay, R, S::Rule, num(0, 1000, 10, 100, Unit::Ms, None), 0, X::S_CLEAR_DELAY, X::H_CLEAR_DELAY),
+        def(I::EntryDelay, R, S::Rule, num(0, 500, 1, 10, Unit::Ms, None), 0, X::S_ENTRY_DELAY, X::H_ENTRY_DELAY),
+        def(I::ClearDelay, R, S::Rule, num(0, 1000, 1, 10, Unit::Ms, None), 0, X::S_CLEAR_DELAY, X::H_CLEAR_DELAY),
         def(I::Hold, R, S::Rule, TOGGLE, 1, X::S_HOLD, X::H_HOLD),
         def(I::Previews, R, S::Rule, num(0, 6, 1, 1, Unit::None, None), 5, X::S_PREVIEWS, X::H_PREVIEWS),
         def(I::InitialRotation, R, S::Rule, TOGGLE, 0, X::S_INITIAL_ROTATION, X::H_INITIAL_ROTATION),
@@ -435,9 +453,15 @@ static DEFS: [SettingDef; DEF_COUNT] = {
         def(I::ShowAttack, L, S::Look, TOGGLE, 0, X::S_SHOW_ATTACK, X::H_SHOW_ATTACK),
         def(I::ShowLevelScore, L, S::Look, TOGGLE, 1, X::S_SHOW_LEVEL_SCORE, X::H_SHOW_LEVEL_SCORE),
         def(I::ShowNotice, L, S::Look, TOGGLE, 1, X::S_SHOW_NOTICE, X::H_SHOW_NOTICE),
+        // (hold's preview: 3/5 of a board cell by default, as before 0.3.0; at the top of the left column)
+        def(I::HoldSize, L, S::Look, HOLD_SIZES, 1, X::S_HOLD_SIZE, X::H_HOLD_SIZE),
+        def(I::HoldPlace, L, S::Look, HOLD_PLACES, 0, X::S_HOLD_PLACE, X::H_HOLD_PLACE),
+        // (the menus' wallpaper, Marigolds by default: DESIGN.md 8.8)
+        def(I::Wallpaper, L, S::Look, WALLPAPERS, 1, X::S_WALLPAPER, X::H_WALLPAPER),
         // (50 needs a host whose floor for asked-for passes allows it; the app holds the pace to that floor, so 50
-        // on a host that holds requests to 100 plays as 100: DESIGN.md 8.5)
-        def(I::Pace, C, S::Screen, num(50, 400, 50, 50, Unit::Ms, None), 200, X::S_PACE, X::H_PACE),
+        // on a host that holds requests to 100 plays as 100: DESIGN.md 8.5. Any whole pace from 50 to 400 is typed
+        // in: the pacer works at every one)
+        def(I::Pace, C, S::Screen, num(50, 400, 1, 10, Unit::Ms, None), 200, X::S_PACE, X::H_PACE),
         def(I::CleanEvery, C, S::Screen, CLEANS, 0, X::S_CLEAN_EVERY, X::H_CLEAN_EVERY),
         def(I::Pulse, C, S::Screen, TOGGLE, 1, X::S_PULSE, X::H_PULSE),
         def(I::Language, G, S::General, LANGS, 0, X::S_LANGUAGE, X::H_LANGUAGE),
@@ -497,6 +521,16 @@ impl SettingDef {
     /// The value moved into this setting's range.
     pub fn clamp(&self, v: u32) -> u32 {
         self.kind.clamp(v)
+    }
+
+    /// The range of a setting the menus take typed in (a text field and the number pad, DESIGN.md 8.3) rather than
+    /// stepped: every setting in milliseconds. Any whole number in the range is taken; none needs steps (the
+    /// engine counts in microseconds, and the pacer works at every pace from 50 to 400).
+    pub fn typed(&self) -> Option<(u32, u32)> {
+        match self.kind {
+            Kind::Number { min, max, unit: Unit::Ms, .. } => Some((min, max)),
+            _ => None,
+        }
     }
 
     /// The next value from `v` for a menu: a toggle flips; a choice steps to the next or the previous label and
@@ -564,7 +598,58 @@ pub enum Skin {
     Solid,
     Hollow,
     Dotted,
-    Calavera,
+    /// Each piece its own symbol or pattern in an outline: stripes, a ring, a plus, a diamond, a triangle, checks,
+    /// dots. It took the fourth choice, Calavera's until 0.3.0.
+    Symbols,
+}
+
+/// How large hold's preview is: a share of a board cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldSize {
+    /// 1/2 of a cell, as the later next pieces.
+    Small,
+    /// 3/5, as the first next piece (the default, and the size before 0.3.0).
+    Standard,
+    /// 4/5.
+    Large,
+    /// A whole cell, as far as the column holds four.
+    BoardCell,
+}
+
+impl HoldSize {
+    /// The share of a cell, as (numerator, denominator).
+    pub const fn of_cell(self) -> (i32, i32) {
+        match self {
+            HoldSize::Small => (1, 2),
+            HoldSize::Standard => (3, 5),
+            HoldSize::Large => (4, 5),
+            HoldSize::BoardCell => (1, 1),
+        }
+    }
+}
+
+/// Where hold sits beside the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldPlace {
+    /// At the top of the left column, the statistics under it (the default, and the place before 0.3.0).
+    LeftTop,
+    /// At the foot of the left column, over the pulse marks; the statistics above it.
+    LeftBottom,
+    /// At the top of the right column, the next pieces under it.
+    RightAboveNext,
+    /// In the right column under the next pieces, the clear words under it.
+    RightBelowNext,
+}
+
+/// The menus' wallpaper: none, or a quiet pattern in the margins around the centred block (DESIGN.md 8.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wallpaper {
+    None,
+    Marigolds,
+    PapelPicado,
+    Candles,
+    Talavera,
+    Petals,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,6 +679,8 @@ pub struct Looks {
     pub board_scale_pct: u8,
     pub invert: bool,
     pub show: ShowStats,
+    pub hold_size: HoldSize,
+    pub hold_place: HoldPlace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -695,7 +782,7 @@ impl Settings {
             skin: match self.get(SettingId::Skin) {
                 1 => Skin::Hollow,
                 2 => Skin::Dotted,
-                3 => Skin::Calavera,
+                3 => Skin::Symbols,
                 4 => Skin::Solid,
                 _ => Skin::Tones,
             },
@@ -716,6 +803,30 @@ impl Settings {
                 level_score: self.on(SettingId::ShowLevelScore),
                 notice: self.on(SettingId::ShowNotice),
             },
+            hold_size: match self.get(SettingId::HoldSize) {
+                0 => HoldSize::Small,
+                2 => HoldSize::Large,
+                3 => HoldSize::BoardCell,
+                _ => HoldSize::Standard,
+            },
+            hold_place: match self.get(SettingId::HoldPlace) {
+                1 => HoldPlace::LeftBottom,
+                2 => HoldPlace::RightAboveNext,
+                3 => HoldPlace::RightBelowNext,
+                _ => HoldPlace::LeftTop,
+            },
+        }
+    }
+
+    /// The menus' wallpaper.
+    pub fn wallpaper(&self) -> Wallpaper {
+        match self.get(SettingId::Wallpaper) {
+            1 => Wallpaper::Marigolds,
+            2 => Wallpaper::PapelPicado,
+            3 => Wallpaper::Candles,
+            4 => Wallpaper::Talavera,
+            5 => Wallpaper::Petals,
+            _ => Wallpaper::None,
         }
     }
 
@@ -876,19 +987,19 @@ mod tests {
     }
 
     /// Screen pace goes down to 50 (for a host whose floor allows it: the app holds the pace to the host's floor);
-    /// the paces saved before 0.2.2 (100 to 400) read as they were, and less than 50 is held to 50.
+    /// the paces saved before 0.2.2 (100 to 400) read as they were, and less than 50 is held to 50. Since 0.3.0 it
+    /// is typed in, and any whole pace from 50 to 400 is kept as typed.
     #[test]
     fn the_pace_goes_down_to_50_and_saved_paces_keep_their_value() {
         let mut s = Settings::defaults();
-        for v in [50, 100, 150, 200, 400] {
+        for v in [50, 73, 100, 137, 150, 200, 399, 400] {
             s.set(SettingId::Pace, v);
             assert_eq!(s.screen().pace_ms as u32, v);
         }
         s.set(SettingId::Pace, 20);
         assert_eq!(s.get(SettingId::Pace), 50);
         let d = setting_def(SettingId::Pace);
-        assert_eq!((d.stepped(100, false, false), d.stepped(50, false, false)), (50, 50));
-        assert_eq!(d.stepped(50, true, false), 100);
+        assert_eq!(d.typed(), Some((50, 400)));
         // (a settings section written at pace 100, as the owner's 0.2.1 save holds it, reads as 100)
         let mut old = Settings::defaults();
         old.set(SettingId::Pace, 100);
@@ -994,6 +1105,10 @@ mod tests {
         assert_eq!(d.looks().ghost, Some(GhostStyle::Outline));
         assert_eq!(d.looks().previews, 5);
         assert_eq!(d.screen(), ScreenPrefs { pace_ms: 200, clean_every_lines: 0, pulse: true });
+        // (hold as before 0.3.0: 3/5 of a cell at the top of the left column; the menus' wallpaper Marigolds)
+        assert_eq!((d.looks().hold_size, d.looks().hold_place), (HoldSize::Standard, HoldPlace::LeftTop));
+        assert_eq!(d.looks().hold_size.of_cell(), (3, 5));
+        assert_eq!(d.wallpaper(), Wallpaper::Marigolds);
         assert_eq!(d.general(), General { lang: Lang::En, countdown: true, restart_hold: true });
     }
 
@@ -1019,7 +1134,12 @@ mod tests {
         s.set(SettingId::CleanEvery, 3);
         s.set(SettingId::Language, 1);
         assert_eq!(s.looks().ghost, None);
-        assert_eq!(s.looks().skin, Skin::Calavera);
+        assert_eq!(s.looks().skin, Skin::Symbols);
+        s.set(SettingId::HoldSize, 3);
+        s.set(SettingId::HoldPlace, 2);
+        s.set(SettingId::Wallpaper, 4);
+        assert_eq!((s.looks().hold_size, s.looks().hold_place), (HoldSize::BoardCell, HoldPlace::RightAboveNext));
+        assert_eq!(s.wallpaper(), Wallpaper::Talavera);
         assert_eq!(s.screen().clean_every_lines, 40);
         assert_eq!(s.general().lang, Lang::Es);
     }
@@ -1032,6 +1152,10 @@ mod tests {
         s.set(SettingId::Ghost, 0);
         s.set(SettingId::CarreraLines, 2);
         s.set(SettingId::Language, 1);
+        // (hold's size and place and the wallpaper are looks)
+        s.set(SettingId::HoldSize, 3);
+        s.set(SettingId::HoldPlace, 3);
+        s.set(SettingId::Wallpaper, 0);
         for m in ModeId::ALL {
             assert!(s.is_standard_for(m), "{m:?}");
         }
@@ -1077,6 +1201,75 @@ mod tests {
         let hold = setting_def(SettingId::Hold);
         assert_eq!(hold.stepped(1, true, false), 0);
         assert_eq!(hold.stepped(0, false, true), 1);
+    }
+
+    /// Every setting in milliseconds is typed in, and keeps any whole value of its range as typed, through the
+    /// save's form too; the others are stepped.
+    #[test]
+    fn every_ms_setting_is_typed_and_keeps_any_whole_value() {
+        let typed: Vec<SettingId> = setting_defs().iter().filter(|d| d.typed().is_some()).map(|d| d.id).collect();
+        assert_eq!(
+            typed,
+            [
+                SettingId::Das,
+                SettingId::Arr,
+                SettingId::Dcd,
+                SettingId::LockDelay,
+                SettingId::EntryDelay,
+                SettingId::ClearDelay,
+                SettingId::Pace
+            ]
+        );
+        for &id in &typed {
+            let (lo, hi) = setting_def(id).typed().unwrap();
+            for v in [lo, lo + 1, (lo + hi) / 2 + 3, hi - 1, hi] {
+                let mut s = Settings::defaults();
+                s.set(id, v);
+                assert_eq!(s.get(id), v, "{id:?}");
+                let mut out = Vec::new();
+                s.encode_values(&mut out, true);
+                let mut back = Settings::defaults();
+                back.decode_values(&mut Reader::new(&out)).unwrap();
+                assert_eq!(back.get(id), v, "{id:?}");
+            }
+        }
+        assert_eq!(setting_def(SettingId::Sdf).typed(), None);
+        assert_eq!(setting_def(SettingId::Skin).typed(), None);
+    }
+
+    /// A settings section saved by 0.2.2 reads as it was written: every value the same, the fourth skin (then
+    /// Calavera) now Symbols, and the new looks at their defaults.
+    #[test]
+    fn settings_saved_before_0_3_0_read_unchanged() {
+        // (ids and values as 0.2.2 wrote them: DAS 250, ARR 0, SDF 41, DCD 10, lock delay 700, entry delay 120,
+        // clear delay 300, skin 3, pace 150, language 1)
+        let bytes = [10, 1, 250, 1, 2, 0, 3, 41, 4, 10, 10, 188, 5, 12, 120, 13, 172, 2, 32, 3, 50, 150, 1, 60, 1];
+        let mut s = Settings::defaults();
+        assert_eq!(s.decode_values(&mut Reader::new(&bytes)), Some(()));
+        let want = [
+            (SettingId::Das, 250),
+            (SettingId::Arr, 0),
+            (SettingId::Sdf, 41),
+            (SettingId::Dcd, 10),
+            (SettingId::LockDelay, 700),
+            (SettingId::EntryDelay, 120),
+            (SettingId::ClearDelay, 300),
+            (SettingId::Skin, 3),
+            (SettingId::Pace, 150),
+            (SettingId::Language, 1),
+        ];
+        for (id, v) in want {
+            assert_eq!(s.get(id), v, "{id:?}");
+        }
+        assert_eq!(s.looks().skin, Skin::Symbols);
+        assert_eq!((s.looks().hold_size, s.looks().hold_place), (HoldSize::Standard, HoldPlace::LeftTop));
+        assert_eq!(s.wallpaper(), Wallpaper::Marigolds);
+        // (and written again, the same values come back)
+        let mut out = Vec::new();
+        s.encode_values(&mut out, true);
+        let mut back = Settings::defaults();
+        back.decode_values(&mut Reader::new(&out)).unwrap();
+        assert_eq!(back, s);
     }
 
     #[test]

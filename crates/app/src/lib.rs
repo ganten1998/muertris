@@ -18,7 +18,9 @@ use game_play::save::SaveFile;
 use game_play::settings::Page;
 
 use abi::{event, Host};
+use render::layout::Rect;
 use screens::controls::Capture;
+use screens::keypad::Entry;
 use screens::play::Run;
 use screens::results::Finished;
 use screens::Screen;
@@ -60,8 +62,19 @@ pub struct App {
     pub dirty: bool,
     /// Where About goes back to.
     pub about_from: Screen,
-    /// The host refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`), read at each play pass.
+    /// The host refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`), read at each pass.
     pub keys_fast: bool,
+    /// A setting being typed on the number pad.
+    pub keypad: Option<Entry>,
+    /// The modifiers of the key being handled (`kit_event`'s `a`), for the character it types.
+    pub mods: i32,
+    /// When the last pass that may have been refreshed fast was drawn (the app's clock): every play pass, and a
+    /// menu's soon after one (`screens::GRAYS_WAIT_MS`).
+    pub fast_at: Option<u32>,
+    /// The pass being drawn follows a play pass in the same call (`screens::draw_chained`).
+    pub chained: bool,
+    /// The centred block the last pass of a menu drew (its frame), for tests.
+    pub block: Option<Rect>,
 }
 
 impl Default for App {
@@ -93,6 +106,11 @@ impl App {
             dirty: false,
             about_from: Screen::Settings,
             keys_fast: false,
+            keypad: None,
+            mods: 0,
+            fast_at: None,
+            chained: false,
+            block: None,
         }
     }
 
@@ -116,6 +134,8 @@ impl App {
         match s {
             // (the Title opens on its first row: Continue when a run is kept, else Play)
             Screen::Title => self.pos[Screen::Title as usize] = ui::Pos::default(),
+            // (a pause opens on Resume, never on the row the last pause was left on: Enter there resumes)
+            Screen::Pause => self.pos[Screen::Pause as usize] = ui::Pos::PRIMARY,
             Screen::Play => {
                 if let Some(r) = &mut self.run {
                     r.first = true;
@@ -145,9 +165,12 @@ impl App {
     /// An event (`kit_event`): nonzero when the picture changed and a pass is owed.
     pub fn event(&mut self, host: &mut dyn Host, kind: i32, id: i32, a: i32, b: i32, c: i32) -> i32 {
         self.load(host);
-        let _ = (a, c);
+        let _ = c;
         match kind {
-            event::KEY => screens::key(self, host, id.clamp(0, u16::MAX as i32) as u16, b != 0),
+            event::KEY => {
+                self.mods = a;
+                screens::key(self, host, id.clamp(0, u16::MAX as i32) as u16, b != 0)
+            }
             event::TAP => screens::tap(self, host, id),
             _ => 0,
         }

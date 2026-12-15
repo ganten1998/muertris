@@ -2,10 +2,18 @@
 //!
 //! Menus use the fixed menu keys (`keys::menu_key`), never the bindings; play uses the bindings. A key in a menu
 //! returns 1 (a pass is owed); a key in play returns 0 but for Pause and a restart.
+//!
+//! Grays (DESIGN.md 8.8): a fast refresh shows a gray as black or white, so a menu pass that may be refreshed fast
+//! draws none (the wallpaper, the logo's shades) and asks for a pass that adds them `GRAYS_WAIT_MS` later. A pass
+//! may be refreshed fast when a play pass left for it in the same call (play's passes are chained), or, on a host
+//! that refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`), when it comes within
+//! `GRAYS_WAIT_MS` of a pass that may have been: past the editor's longest pause before a clean (1.5 s with the
+//! pen near), a pass is refreshed at full depth.
 
 pub mod about;
 pub mod controls;
 pub mod help;
+pub mod keypad;
 pub mod modes;
 pub mod pause;
 pub mod play;
@@ -14,11 +22,17 @@ pub mod results;
 pub mod settings;
 pub mod title;
 
-use crate::abi::Host;
+use game_play::settings::Wallpaper;
+
+use crate::abi::{metric, Host};
 use crate::keys::{menu_key, MenuKey};
+use crate::render::banner;
 use crate::text::{text, Str};
-use crate::ui::{self, Ev, Item};
+use crate::ui::{self, Deco, Ev, Item};
 use crate::App;
+
+/// How long after a pass that may have been refreshed fast a menu waits to draw its grays.
+pub const GRAYS_WAIT_MS: u32 = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -37,10 +51,11 @@ pub enum Screen {
     Capture,
     Help,
     About,
+    Keypad,
 }
 
 impl Screen {
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
 
     /// The screen's name in the status line tests read.
     pub fn name(self) -> &'static str {
@@ -59,6 +74,7 @@ impl Screen {
             Screen::Capture => "capture",
             Screen::Help => "help",
             Screen::About => "about",
+            Screen::Keypad => "keypad",
         }
     }
 }
@@ -122,20 +138,57 @@ fn on(app: &mut App, host: &mut dyn Host, ev: Ev, items: &[Item]) -> i32 {
 
 /// A drawing pass of the screen open.
 pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
-    match app.screen {
-        Screen::Title => title::draw(app, host, w, h),
-        Screen::Play | Screen::Replay => return play::draw(app, host, w, h),
+    let chained = core::mem::take(&mut app.chained);
+    if matches!(app.screen, Screen::Play | Screen::Replay) {
+        return play::draw(app, host, w, h);
+    }
+    let now = host.clock_ms() as u32;
+    app.keys_fast = host.metric(metric::KEYS_FAST) == 1;
+    let fast = chained || (app.keys_fast && app.fast_at.is_some_and(|t| now.wrapping_sub(t) < GRAYS_WAIT_MS));
+    if fast {
+        app.fast_at = Some(now);
+    }
+    let deco = Deco { wallpaper: app.save.settings.wallpaper(), grays: !fast };
+    app.block = match app.screen {
+        Screen::Title => Some(title::draw(app, host, w, h, deco)),
+        Screen::Play | Screen::Replay => None,
         Screen::Pause => pause::draw(app, host, w, h),
-        Screen::Capture => controls::capture_draw(app, host, w, h),
+        Screen::Capture => controls::capture_draw(app, host, w, h, deco),
+        Screen::Keypad => keypad::draw(app, host, w, h, deco),
         _ => {
             let items = items(app, host);
             let t = title(app);
             let back = text(app.lang, Str::Back);
             let s = app.screen as usize;
-            app.pages = ui::draw_menu(host, &t, back, &items, &mut app.pos[s], w, h);
+            let (pages, block) = ui::draw_menu(host, &t, back, &items, &mut app.pos[s], w, h, deco);
+            app.pages = pages;
+            Some(block)
         }
+    };
+    // (a screen that left a screen for another drew that one, and said so)
+    if matches!(app.screen, Screen::Play | Screen::Replay) {
+        return;
+    }
+    if fast && owes_grays(app) {
+        host.request_redraw(GRAYS_WAIT_MS as i32);
     }
     host.status(&format!("screen={} focus={}", app.screen.name(), app.focus()));
+}
+
+/// A pass of the screen a play pass left for, in the same call: refreshed as play's are, so it may be fast.
+pub fn draw_chained(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
+    app.chained = true;
+    draw(app, host, w, h);
+}
+
+/// Whether the screen open has grays a fast pass leaves out: a wallpaper (every menu but the pause card, which
+/// shows the board), the logo's shades.
+fn owes_grays(app: &App) -> bool {
+    match app.screen {
+        Screen::Play | Screen::Replay | Screen::Pause => false,
+        Screen::Title => app.save.settings.wallpaper() != Wallpaper::None || banner::has_shades(crate::brand::LOGO),
+        _ => app.save.settings.wallpaper() != Wallpaper::None,
+    }
 }
 
 /// A key (`kit_event` KEY): `down` pressed, else let go.
@@ -144,6 +197,7 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
         Screen::Play => return play::key(app, host, code, down),
         Screen::Replay => return play::replay_key(app, host, code, down),
         Screen::Capture => return controls::capture_key(app, host, code, down),
+        Screen::Keypad => return keypad::key(app, host, code, down),
         _ => {}
     }
     // (a menu acts on presses; a release, or a key pressed in play and let go here, does nothing)
@@ -161,6 +215,9 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
 /// from the results.
 fn before_menu(app: &mut App, host: &mut dyn Host, code: u16) -> Option<i32> {
     use game_play::settings::PlayAction;
+    if app.screen == Screen::SettingsPage && menu_key(code).is_none() {
+        return settings::page_digit(app, host, code);
+    }
     let bound = app.save.settings.bindings.lookup(code);
     match (app.screen, bound) {
         (Screen::Pause, Some(PlayAction::Pause)) => {
@@ -191,6 +248,7 @@ pub fn tap(app: &mut App, host: &mut dyn Host, id: i32) -> i32 {
     match app.screen {
         Screen::Play | Screen::Replay => play::tap(app, host, id),
         Screen::Capture => controls::capture_tap(app, host, id),
+        Screen::Keypad => keypad::tap(app, host, id),
         Screen::Title => title::tap(app, host, id),
         _ => {
             let items = items(app, host);

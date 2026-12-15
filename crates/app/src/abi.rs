@@ -35,6 +35,7 @@ pub const IMPORTS: &[(&str, &str)] = &[
     ("grimoire_kit", "icon_button"),
     ("grimoire_kit", "row"),
     ("grimoire_kit", "chip"),
+    ("grimoire_kit", "field"),
     ("grimoire_kit", "select"),
     ("grimoire_kit", "checkbox"),
     ("grimoire_kit", "card"),
@@ -184,6 +185,9 @@ pub trait Host {
         -> i32;
     /// Returns its width.
     fn chip(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, selected: bool) -> i32;
+    /// A text field (no icon): its text, or its hint when the text is empty, and the mark that clears it. Returns
+    /// its height.
+    fn field(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, text: &str, hint: &str) -> i32;
     /// Returns its height.
     fn select(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, caption: &str, value: &str) -> i32;
     /// Returns its height.
@@ -262,6 +266,20 @@ mod ffi {
             switch: i32,
         ) -> i32;
         pub fn chip(id: i32, x: i32, y: i32, w: i32, h: i32, lp: i32, ll: i32, selected: i32) -> i32;
+        pub fn field(
+            id: i32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            ip: i32,
+            il: i32,
+            tp: i32,
+            tl: i32,
+            hp: i32,
+            hl: i32,
+            flags: i32,
+        ) -> i32;
         pub fn select(id: i32, x: i32, y: i32, w: i32, h: i32, cp: i32, cl: i32, vp: i32, vl: i32) -> i32;
         pub fn checkbox(id: i32, x: i32, y: i32, w: i32, h: i32, lp: i32, ll: i32, checked: i32) -> i32;
         pub fn card(x: i32, y: i32, w: i32, h: i32, style: i32);
@@ -395,6 +413,10 @@ mod wasm_host {
             let (lp, ll) = s(label);
             unsafe { ffi::chip(id, x, y, w, h, lp, ll, selected as i32) }
         }
+        fn field(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, text: &str, hint: &str) -> i32 {
+            let ((tp, tl), (hp, hl)) = (s(text), s(hint));
+            unsafe { ffi::field(id, x, y, w, h, 0, 0, tp, tl, hp, hl, 0) }
+        }
         fn select(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, caption: &str, value: &str) -> i32 {
             let ((cp, cl), (vp, vl)) = (s(caption), s(value));
             unsafe { ffi::select(id, x, y, w, h, cp, cl, vp, vl) }
@@ -478,7 +500,8 @@ pub enum Cmd {
         role: i32,
         flags: i32,
     },
-    /// A kit element (button, row, chip, select, checkbox, card, divider, icon, frame, pager), by name.
+    /// A kit element (button, row, chip, field, select, checkbox, card, divider, icon, frame, pager), by name.
+    /// `style` is a button's or a row's style, a chip's 1 when selected, a filled frame's 1; else 0.
     Element {
         kind: &'static str,
         id: i32,
@@ -487,6 +510,7 @@ pub enum Cmd {
         w: i32,
         h: i32,
         label: String,
+        style: i32,
     },
     Fill {
         x: i32,
@@ -699,10 +723,22 @@ impl RecHost {
         (s.len() as i64 * px as i64 * 55 / 100) as i32
     }
 
-    fn element(&mut self, kind: &'static str, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, charge: u64) {
+    #[allow(clippy::too_many_arguments)]
+    fn element(
+        &mut self,
+        kind: &'static str,
+        id: i32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        label: &str,
+        style: i32,
+        charge: u64,
+    ) {
         self.charge(CHARGE_CALL + charge);
         self.hit_region(id, x, y, w, h);
-        self.draw(Cmd::Element { kind, id, x, y, w, h, label: label.to_string() });
+        self.draw(Cmd::Element { kind, id, x, y, w, h, label: label.to_string(), style });
     }
 
     /// A width given 0 or less: the rest of the body from `x`.
@@ -922,7 +958,7 @@ impl Host for RecHost {
         self.charge(CHARGE_CALL + CHARGE_MEASURE * s.len() as u64);
         RecHost::width_of(s, RecHost::role_px(role).0)
     }
-    fn button(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, icon: &str, _style: i32) -> i32 {
+    fn button(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, icon: &str, style: i32) -> i32 {
         self.read_text(label.len());
         let h = if h > 0 { h } else { 96 };
         let w = if w > 0 {
@@ -936,17 +972,17 @@ impl Host for RecHost {
             let (iw, ih) = self.inside(x, y, w, h);
             n += icon_charge(iw.min(ih) as i64);
         }
-        self.element("button", id, x, y, w, h, label, n);
+        self.element("button", id, x, y, w, h, label, style, n);
         w
     }
-    fn icon_button(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, icon: &str, _style: i32) -> i32 {
+    fn icon_button(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, icon: &str, style: i32) -> i32 {
         let h = if h > 0 { h } else { 96 };
         let w = if w > 0 { w } else { h };
         let (iw, ih) = self.inside(x, y, w, h);
         let n = CHARGE_BYTE * icon.len() as u64
             + 3 * self.shape_charge(x, y, w, h, CHARGE_CORNER)
             + icon_charge(iw.min(ih) as i64);
-        self.element("icon_button", id, x, y, w, h, icon, n);
+        self.element("icon_button", id, x, y, w, h, icon, style, n);
         w
     }
     fn row(
@@ -958,7 +994,7 @@ impl Host for RecHost {
         h: i32,
         icon: &str,
         label: &str,
-        _style: i32,
+        style: i32,
         switch: i32,
     ) -> i32 {
         self.read_text(label.len());
@@ -972,16 +1008,30 @@ impl Host for RecHost {
         if switch >= 0 {
             n += CHARGE_SWITCH;
         }
-        self.element("row", id, x, y, w, h, label, n);
+        self.element("row", id, x, y, w, h, label, style, n);
         h
     }
-    fn chip(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, _selected: bool) -> i32 {
+    fn chip(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, selected: bool) -> i32 {
         self.read_text(label.len());
         let h = if h > 0 { h } else { 88 };
         let w = if w > 0 { w } else { (RecHost::width_of(label, 44) + 78).max(170) };
         let n = label_charge(label.len(), false) + 2 * self.shape_charge(x, y, w, h, self.round_end(x, y, w, h));
-        self.element("chip", id, x, y, w, h, label, n);
+        self.element("chip", id, x, y, w, h, label, i32::from(selected), n);
         w
+    }
+    fn field(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, text: &str, hint: &str) -> i32 {
+        self.read_text(text.len());
+        self.read_text(hint.len());
+        let h = if h > 0 { h } else { 112 };
+        let w = self.rest_w(x, w);
+        // (as the kit's: two frames with round ends, the texts on one line, the clearing mark of 64 px)
+        let n = label_charge(text.len(), false)
+            + label_charge(hint.len(), false)
+            + 2 * self.shape_charge(x, y, w, h, self.round_end(x, y, w, h))
+            + icon_charge(CHARGE_SMALL_ICON_PX as i64);
+        let shown = if text.is_empty() { hint } else { text };
+        self.element("field", id, x, y, w, h, shown, 0, n);
+        h
     }
     fn select(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, caption: &str, value: &str) -> i32 {
         self.read_text(caption.len());
@@ -992,10 +1042,10 @@ impl Host for RecHost {
             + label_charge(value.len(), false)
             + 2 * self.shape_charge(x, y, w, h, self.round_end(x, y, w, h))
             + icon_charge(CHARGE_SMALL_ICON_PX as i64);
-        self.element("select", id, x, y, w, h, &format!("{caption}: {value}"), n);
+        self.element("select", id, x, y, w, h, &format!("{caption}: {value}"), 0, n);
         h
     }
-    fn checkbox(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, _checked: bool) -> i32 {
+    fn checkbox(&mut self, id: i32, x: i32, y: i32, w: i32, h: i32, label: &str, checked: bool) -> i32 {
         self.read_text(label.len());
         let h = if h > 0 { h } else { 90 };
         let w = self.rest_w(x, w);
@@ -1003,25 +1053,25 @@ impl Host for RecHost {
             + self.shape_charge(x, y, w, h, 0)
             + 2 * (64 * 64 / 32 + 64 * 64 * 2)
             + icon_charge(64);
-        self.element("checkbox", id, x, y, w, h, label, n);
+        self.element("checkbox", id, x, y, w, h, label, i32::from(checked), n);
         h
     }
-    fn card(&mut self, x: i32, y: i32, w: i32, h: i32, _style: i32) {
+    fn card(&mut self, x: i32, y: i32, w: i32, h: i32, style: i32) {
         let h = if h > 0 { h } else { 118 };
         let w = self.rest_w(x, w);
         let n = self.shape_charge(x, y, w, h, CHARGE_CORNER);
-        self.element("card", -1, x, y, w, h, "", n);
+        self.element("card", -1, x, y, w, h, "", style, n);
     }
     fn divider(&mut self, x: i32, y: i32, w: i32) {
         let w = self.rest_w(x, w);
         let n = self.shape_charge(x, y, w, 10, 0);
-        self.element("divider", -1, x, y, w, 10, "", n);
+        self.element("divider", -1, x, y, w, 10, "", 0, n);
     }
     fn icon(&mut self, x: i32, y: i32, w: i32, h: i32, name: &str, _tone: i32) {
         let (w, h) = (if w > 0 { w } else { 60 }, if h > 0 { h } else { 60 });
         let (iw, ih) = self.inside(x, y, w, h);
         self.charge(CHARGE_CALL + CHARGE_BYTE * name.len() as u64 + icon_charge(iw.min(ih) as i64));
-        self.draw(Cmd::Element { kind: "icon", id: -1, x, y, w, h, label: name.to_string() });
+        self.draw(Cmd::Element { kind: "icon", id: -1, x, y, w, h, label: name.to_string(), style: 0 });
     }
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, gray: i32) {
         let w = self.rest_w(x, w);
@@ -1035,7 +1085,7 @@ impl Host for RecHost {
         let (iw, ih) = self.inside(x, y, w, h.max(0));
         let edge = 16i64.clamp(0, (iw.min(ih) / 2) as i64).max(if filled { 0 } else { t as i64 }) + 2;
         let n = self.shape_charge(x, y, w, h.max(0), edge);
-        self.element("frame", -1, x, y, w, h, "", n);
+        self.element("frame", -1, x, y, w, h, "", i32::from(filled), n);
     }
     fn clip(&mut self, x: i32, y: i32, w: i32, h: i32) {
         self.charge(CHARGE_CALL);
@@ -1080,13 +1130,26 @@ impl Host for RecHost {
         if page + 1 < pages {
             self.hit_region(next_id, x + w - 130, y, 130, 90);
         }
-        self.draw(Cmd::Element { kind: "pager", id: -1, x, y, w, h: 90, label: format!("{}/{}", page + 1, pages) });
+        let label = format!("{}/{}", page + 1, pages);
+        self.draw(Cmd::Element { kind: "pager", id: -1, x, y, w, h: 90, label, style: 0 });
         90
     }
     fn key_char(&mut self, code: i32, mods: i32) -> i32 {
         self.charge(CHARGE_CALL);
-        let _ = (code, mods);
-        0
+        // (the digits of Grimoire's hardware keyboard, the US layout: the top row and the keypad; with Ctrl, Alt
+        // or Meta held, or on any other key, nothing this stand-in needs)
+        if mods & (1 | 4 | 8) != 0 || mods & 2 != 0 {
+            return 0;
+        }
+        let c = match code {
+            2..=10 => b'1' + (code - 2) as u8,
+            11 | 82 => b'0',
+            71..=73 => b'7' + (code - 71) as u8,
+            75..=77 => b'4' + (code - 75) as u8,
+            79..=81 => b'1' + (code - 79) as u8,
+            _ => return 0,
+        };
+        c as i32
     }
 }
 

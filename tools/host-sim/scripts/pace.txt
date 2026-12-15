@@ -2,12 +2,14 @@
 # is 50 (--redraw-min 50: the Supernote port after Grimoire #542), one whose floor is 100 (--redraw-min 100), and an
 # older one, whose metric REDRAW_MIN answers -1 (no option). On the first the run asks for a pass 50 ms on and the
 # loop's 30 ms wake brings it 60 ms on; on the others pace 50 plays as 100 (tools/host-sim/tests/pace.rs runs this
-# script again with the step to 50 left out, and compares). On each, every refresh in play stays Fast, the passes
+# script again with the steps to 50 left out, and compares). On each, every refresh in play stays Fast, the passes
 # stay within 150 ms of each other, and no part of the play screen goes again within 50 ms of its last send. (The
 # simulator's panel is the Scribe's, 188 ms a fast refresh: at a pace under that the board's refreshes queue in it,
 # so this script does not expect no-queue. A host answers 50 where its own panel keeps up.)
 draw
-# Settings > Screen: Pace (item 0) from 200 down to 50, a step of 50 a press; leaving the page saves it.
+# Settings > Screen: Pace (item 0), typed on the number pad: 100 (Enter opens the pad, 1 0 0, Enter sets it),
+# then 50 (a digit typed on the page opens the pad with it: 5 0, Enter); leaving the page saves it. The lines that
+# type 50 are the steps to 50 that tests/pace.rs leaves out.
 tap 2
 press 108
 press 108
@@ -15,10 +17,18 @@ press 108
 press 28
 run 400
 expect status screen=settings-page focus=0
-press 105
-press 105
-press 105 # to 50
+press 28
+press 2
+press 11
+press 11
+press 28
 run 400
+expect status screen=settings-page focus=0
+press 6 # to 50
+press 11 # to 50
+press 28 # to 50
+run 400
+expect status screen=settings-page focus=0
 press 14
 press 14
 run 400

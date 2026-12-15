@@ -14,9 +14,10 @@ use crate::render::digits::Num;
 use crate::render::pacer;
 use crate::render::shots::{NoticeShot, Shots, Stat};
 use crate::screens::play::{self, Driver, Run, PAUSE_ID};
-use crate::screens::{self, Screen};
+use crate::screens::{self, keypad, settings, Screen};
 use crate::ui::{self, BACK_ID};
 use crate::App;
+use game_play::settings::setting_def;
 
 /// The body sizes of DESIGN.md 8.4: Kindle Scribe both ways, Supernote, a small Kindle, a small window.
 const BODIES: [(i32, i32); 5] = [(1860, 2480), (2480, 1860), (1920, 2560), (1404, 1872), (1200, 900)];
@@ -201,6 +202,14 @@ fn every_screen_is_reached_by_keys() {
         r.menu(MenuKey::Act);
         assert_eq!(r.screen(), "settings-page");
         seen.insert(r.screen().to_string());
+        if row == 0 {
+            // (Handling opens on DAS, a field: Enter opens the number pad, Esc leaves it)
+            r.menu(MenuKey::Act);
+            assert_eq!(r.screen(), "keypad");
+            seen.insert(r.screen().to_string());
+            assert_eq!(r.press(keys::ESC), 1);
+            assert_eq!(r.screen(), "settings-page");
+        }
         // (walk the whole page, past its pager)
         while r.menu(MenuKey::Down) == 1 {}
         r.menu(MenuKey::Back);
@@ -273,9 +282,11 @@ fn every_screen_is_reached_by_keys() {
         "capture",
         "help",
         "about",
+        "keypad",
     ] {
         assert!(seen.contains(s), "{s} was never reached");
     }
+    assert_eq!(Screen::COUNT, 15, "every screen is in the list above but the replay's");
 }
 
 /// Ends the run in play as a quit would, then opens its results as a finished run does.
@@ -329,14 +340,24 @@ fn every_screen_is_reached_by_taps() {
     assert_eq!(r.screen(), "mode-intro");
     r.tap(BACK_ID);
     r.tap(BACK_ID);
-    // Settings > Handling, a number's "+", back.
+    // Settings > Handling: DAS's field opens the pad, whose keys type 185 and set it; a number's "+"; back.
     r.tap(2);
     assert_eq!(r.screen(), "settings");
     r.tap(0);
     assert_eq!(r.screen(), "settings-page");
-    let das = r.app.save.settings.get(SettingId::Das);
-    r.tap(ui::sub_id(0, 2));
-    assert!(r.app.save.settings.get(SettingId::Das) > das);
+    r.tap(0);
+    assert_eq!(r.screen(), "keypad");
+    for key in [0, 7, 4] {
+        r.tap(key);
+    }
+    r.tap(keypad::OK_ID);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 185);
+    let sdf_label = settings::setting_label(r.app.lang, setting_def(SettingId::Sdf));
+    let sdf = r.item(&sdf_label);
+    let before = r.app.save.settings.get(SettingId::Sdf);
+    r.tap(ui::sub_id(sdf, 2));
+    assert!(r.app.save.settings.get(SettingId::Sdf) > before);
     let sets = r.h.state_sets;
     r.tap(BACK_ID);
     assert_eq!(r.h.state_sets, sets + 1, "leaving a changed page writes the save");
@@ -582,19 +603,28 @@ fn menus_ignore_releases_and_unbound_keys() {
     assert_eq!(r.screen(), "settings");
     assert_eq!(r.press(keys::PAD_EAST), 1);
     assert_eq!(r.screen(), "title");
-    // Settings > Handling: Left and Right step a number, Page Up and Page Down the big step.
+    // Settings > Handling: Left and Right leave a field be (it is typed); they step a number, Page Up and Page Down
+    // the big step.
     r.focus_on(2);
     r.menu(MenuKey::Act);
     r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "settings-page");
     let das = r.app.save.settings.get(SettingId::Das);
+    assert_eq!(r.menu(MenuKey::Right), 0);
+    assert_eq!(r.menu(MenuKey::Left), 0);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), das);
+    let sdf_label = settings::setting_label(r.app.lang, setting_def(SettingId::Sdf));
+    let sdf = r.item(&sdf_label);
+    r.focus_on(sdf);
+    let before = r.app.save.settings.get(SettingId::Sdf);
     r.menu(MenuKey::Right);
-    let one = r.app.save.settings.get(SettingId::Das);
-    assert!(one > das);
+    let one = r.app.save.settings.get(SettingId::Sdf);
+    assert!(one > before);
     r.menu(MenuKey::PageDown);
-    assert!(r.app.save.settings.get(SettingId::Das) > one);
+    assert!(r.app.save.settings.get(SettingId::Sdf) > one);
     r.menu(MenuKey::PageUp);
     r.menu(MenuKey::Left);
-    assert_eq!(r.app.save.settings.get(SettingId::Das), das);
+    assert_eq!(r.app.save.settings.get(SettingId::Sdf), before);
 }
 
 #[test]
@@ -642,14 +672,14 @@ fn a_capture_clears_with_its_own_key_moves_a_key_and_times_out() {
 #[test]
 fn play_asks_for_passes_and_sends_one_zone_at_its_pace() {
     for answer in [50, -1] {
-        for pace in [50u32, 100, 200, 400] {
+        for pace in [50u32, 73, 100, 137, 200, 400] {
             let mut r = Rig::new(1860, 2480);
             r.h.redraw_min = answer;
             r.app.save.settings.set(SettingId::Pace, pace);
             // (what the run keeps: the pace held to the host's floor, and a frame of 100 or that pace)
             let kept = pacer::effective_pace(pace, pacer::host_floor(answer));
             let frame = pacer::frame_ms(kept) as i32;
-            assert_eq!(frame, if pace == 50 && answer == 50 { 50 } else { 100 });
+            assert_eq!(frame, if answer == 50 { pace.min(100) as i32 } else { 100 });
             from_title_to_play(&mut r);
             assert_eq!(r.status_field("sent"), "all", "the first pass draws everything");
             assert_eq!(r.h.redraw, Some(play::SETTLE_MS), "after a whole pass, the next waits for its refresh");
@@ -1409,7 +1439,8 @@ fn menu_rows_are_short_centred_buttons() {
                     widths.push(*ew);
                 }
             }
-            assert!(widths.len() >= 3, "{w}x{h} {screen}: {widths:?}");
+            // (two at least: the small window's mode list holds two modes a page in its frame)
+            assert!(widths.len() >= 2, "{w}x{h} {screen}: {widths:?}");
             assert!(widths.iter().all(|&bw| bw == widths[0]), "{w}x{h} {screen}: one width a screen, {widths:?}");
             assert!(widths[0] <= 1_000.min(w - 100), "{w}x{h} {screen}: {} is not short", widths[0]);
         }
@@ -1428,4 +1459,451 @@ fn a_focused_toggle_is_ringed_not_filled() {
     let kinds: Vec<&str> =
         h.commands.iter().filter_map(|c| if let Cmd::Element { kind, .. } = c { Some(*kind) } else { None }).collect();
     assert_eq!(kinds, ["row", "frame", "row"], "the focused toggle's ring follows it");
+}
+
+// ---- 0.3.0: typed milliseconds and the number pad, centred framed menus, wallpapers and grays, the focus ----
+
+/// Opens Settings > Handling from the Title, its first item (DAS, a field) focused.
+fn to_handling(r: &mut Rig) {
+    assert_eq!(r.screen(), "title");
+    r.focus_on(2);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "settings");
+    r.focus_on(0);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.focus(), 0);
+}
+
+/// The digits typed on a keyboard's row of digits: '1' is code 2, '9' is 10 and '0' is 11.
+fn type_digits(r: &mut Rig, digits: &str) {
+    for d in digits.bytes().map(|c| c - b'0') {
+        let code = if d == 0 { 11 } else { 1 + d as u16 };
+        assert_eq!(r.press(code), 1, "{}: digit {d}", r.screen());
+    }
+}
+
+fn typed(r: &Rig) -> String {
+    r.app.keypad.as_ref().map(|e| e.digits.clone()).unwrap_or_default()
+}
+
+#[test]
+fn ms_fields_are_typed_on_a_paired_keyboard() {
+    let mut r = Rig::new(1860, 2480);
+    to_handling(&mut r);
+    // The field shows the value with its unit; Enter opens the pad on it, whose digits the first digit replaces.
+    assert!(r.h.texts().contains(&"300 ms"));
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "keypad");
+    assert_eq!(typed(&r), "300");
+    // (DAS is 50 to 500 ms: three digits at most)
+    type_digits(&mut r, "1234");
+    assert_eq!(typed(&r), "123");
+    assert!(r.h.texts().contains(&"123 ms"));
+    assert_eq!(r.press(keys::BACKSPACE), 1);
+    type_digits(&mut r, "7");
+    assert_eq!(r.press(keys::ENTER), 1);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 127);
+    assert!(r.h.texts().contains(&"127 ms"));
+    // A digit typed on the focused field opens the pad with that digit; Esc cancels and changes nothing.
+    type_digits(&mut r, "2");
+    assert_eq!(r.screen(), "keypad");
+    assert_eq!(typed(&r), "2");
+    type_digits(&mut r, "64");
+    assert_eq!(r.press(keys::ESC), 1);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 127);
+    // The keypad's digits and its Enter type too (KP 2, KP 0, KP 0); a digit with a modifier types nothing.
+    r.menu(MenuKey::Act);
+    assert_eq!(r.event(event::KEY, 3, 1, 1), 0);
+    assert_eq!(typed(&r), "127");
+    for code in [80, 82, 82] {
+        r.press(code);
+    }
+    assert_eq!(r.press(keys::KP_ENTER), 1);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 200);
+    // Any whole value in range, no steps: ARR 37, then the page left writes the save, and it reads back the same.
+    let arr = r.item(&settings::setting_label(r.app.lang, setting_def(SettingId::Arr)));
+    r.focus_on(arr);
+    r.menu(MenuKey::Act);
+    type_digits(&mut r, "37");
+    r.press(keys::ENTER);
+    assert_eq!(r.app.save.settings.get(SettingId::Arr), 37);
+    r.menu(MenuKey::Back);
+    assert_eq!(r.screen(), "settings");
+    let saved = r.app.save.settings.clone();
+    let mut again = App::new();
+    r.h.begin_call();
+    again.draw(&mut r.h, 1860, 2480);
+    assert_eq!(again.save.settings, saved, "the values typed are the values saved");
+    assert_eq!((again.save.settings.get(SettingId::Das), again.save.settings.get(SettingId::Arr)), (200, 37));
+}
+
+#[test]
+fn the_number_pad_works_by_touch_and_by_controller() {
+    let mut r = Rig::new(1404, 1872);
+    to_handling(&mut r);
+    // Touch: the field opens the pad; a tap on its field empties it; the keys type; OK sets the value.
+    r.tap(0);
+    assert_eq!(r.screen(), "keypad");
+    r.tap(keypad::FIELD_ID);
+    assert_eq!(typed(&r), "");
+    for key in [1, 4] {
+        r.tap(key);
+    }
+    r.tap(keypad::ZERO_ID);
+    r.tap(keypad::DELETE_ID);
+    r.tap(keypad::ZERO_ID);
+    assert_eq!(typed(&r), "250");
+    r.tap(keypad::OK_ID);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 250);
+    // Cancel by touch changes nothing.
+    r.tap(0);
+    r.tap(0);
+    r.tap(keypad::CANCEL_ID);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 250);
+    // A controller: A on the field opens the pad on its "1", the D-pad moves, A presses, Start sets the value.
+    assert_eq!(r.press(keys::PAD_SOUTH), 1);
+    assert_eq!(r.screen(), "keypad");
+    assert_eq!(r.app.focus(), 0);
+    r.press(keys::PAD_SOUTH);
+    r.press(keys::PAD_RIGHT);
+    r.press(keys::PAD_DOWN);
+    r.press(keys::PAD_SOUTH);
+    r.press(keys::PAD_DOWN);
+    r.press(keys::PAD_DOWN);
+    r.press(keys::PAD_SOUTH);
+    assert_eq!(typed(&r), "150");
+    // (the focused key alone is filled)
+    let filled = filled_buttons(&r.h);
+    assert_eq!(filled, ["0"]);
+    r.press(keys::PAD_START);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 150);
+    // B cancels; X deletes; OK reached by the D-pad and pressed with A sets the value.
+    r.press(keys::PAD_SOUTH);
+    r.press(keys::PAD_SOUTH);
+    r.press(keys::PAD_EAST);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 150);
+    r.press(keys::PAD_SOUTH);
+    for _ in 0..4 {
+        r.press(keys::PAD_SOUTH);
+    }
+    assert_eq!(typed(&r), "111");
+    r.press(keys::PAD_WEST);
+    assert_eq!(typed(&r), "11");
+    r.press(keys::PAD_SOUTH);
+    for k in [keys::PAD_DOWN, keys::PAD_DOWN, keys::PAD_DOWN, keys::PAD_RIGHT, keys::PAD_RIGHT] {
+        r.press(k);
+    }
+    assert_eq!(r.app.focus(), keypad::OK_ID as usize);
+    r.press(keys::PAD_SOUTH);
+    assert_eq!(r.screen(), "settings-page");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 111);
+}
+
+#[test]
+fn a_value_out_of_range_is_refused_and_the_pad_stays_open() {
+    let mut r = Rig::new(1860, 2480);
+    to_handling(&mut r);
+    r.menu(MenuKey::Act);
+    assert!(r.h.texts().contains(&"From 50 to 500 ms"), "{:?}", r.h.texts());
+    // Under the least: refused, the pad open, the line saying the range.
+    type_digits(&mut r, "20");
+    assert_eq!(r.press(keys::ENTER), 1);
+    assert_eq!(r.screen(), "keypad");
+    assert!(r.h.texts().contains(&"Out of range: 50 to 500 ms"), "{:?}", r.h.texts());
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 300);
+    // (a digit typed after says the range again)
+    type_digits(&mut r, "0");
+    assert!(r.h.texts().contains(&"From 50 to 500 ms"));
+    // Past the most, and nothing at all: refused.
+    assert_eq!(typed(&r), "200");
+    r.press(keys::BACKSPACE);
+    r.press(keys::BACKSPACE);
+    type_digits(&mut r, "99");
+    assert_eq!(typed(&r), "299");
+    r.tap(keypad::FIELD_ID);
+    type_digits(&mut r, "999");
+    r.press(keys::ENTER);
+    assert_eq!(r.screen(), "keypad");
+    r.tap(keypad::FIELD_ID);
+    r.press(keys::ENTER);
+    assert_eq!(r.screen(), "keypad");
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 300);
+    // The ends themselves are in range.
+    type_digits(&mut r, "50");
+    r.press(keys::ENTER);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 50);
+    r.menu(MenuKey::Act);
+    type_digits(&mut r, "500");
+    r.press(keys::ENTER);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 500);
+    // In Spanish too.
+    r.app.save.settings.set(SettingId::Language, 1);
+    r.app.relang();
+    r.menu(MenuKey::Act);
+    type_digits(&mut r, "7");
+    r.press(keys::ENTER);
+    assert!(r.h.texts().contains(&"Fuera de rango: 50 a 500 ms"), "{:?}", r.h.texts());
+}
+
+/// The labels of the buttons drawn filled (selected or primary) in the last pass.
+fn filled_buttons(h: &RecHost) -> Vec<String> {
+    h.commands
+        .iter()
+        .filter_map(|c| match c {
+            Cmd::Element { kind: "button", label, style, .. }
+                if *style == crate::abi::style::SELECTED || *style == crate::abi::style::PRIMARY =>
+            {
+                Some(label.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The focus rings drawn in the last pass.
+fn rings(h: &RecHost) -> usize {
+    h.commands.iter().filter(|c| matches!(c, Cmd::Element { kind: "frame", .. })).count()
+}
+
+/// On the pause card, the intro and the results, with the focus moved off the primary button (Resume, Start,
+/// Again), one thing alone shows the focus: the button it is on, filled, or the ring around an option.
+#[test]
+fn the_focus_alone_is_filled_on_pause_intro_and_results() {
+    let text = |r: &Rig, s| crate::text::text(r.app.lang, s).to_string();
+    let mut r = Rig::new(1860, 2480);
+    from_title_to_play(&mut r);
+    r.advance(100);
+    r.pass();
+    r.press(keys::F1);
+    assert_eq!(r.screen(), "pause");
+    assert_eq!(filled_buttons(&r.h), [text(&r, crate::text::Str::Resume)]);
+    for (k, want) in [(1, crate::text::Str::Restart), (2, crate::text::Str::QuitToMenu)] {
+        r.focus_on(k);
+        assert_eq!(filled_buttons(&r.h), [text(&r, want)], "pause, focus on {k}");
+        assert_eq!(rings(&r.h), 0);
+    }
+    // Resumed and paused again, the card opens on Resume, not on the row it was left on.
+    r.press(keys::F1);
+    assert_eq!(r.screen(), "play");
+    r.advance(100);
+    r.pass();
+    r.press(keys::F1);
+    assert_eq!(r.screen(), "pause");
+    assert_eq!(filled_buttons(&r.h), [text(&r, crate::text::Str::Resume)], "a second pause");
+    r.focus_on(2);
+    // Quit to menu: the intro, on Start; up onto an option: no button filled, a ring.
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "mode-intro");
+    assert_eq!(filled_buttons(&r.h), [text(&r, crate::text::Str::Start)]);
+    r.menu(MenuKey::Up);
+    assert!(filled_buttons(&r.h).is_empty(), "the intro with the focus off Start: {:?}", filled_buttons(&r.h));
+    assert_eq!(rings(&r.h), 1);
+    r.menu(MenuKey::Back);
+    r.menu(MenuKey::Back);
+    // The results: on Again, then on each other button.
+    end_a_run(&mut r);
+    assert_eq!(r.screen(), "results");
+    assert_eq!(filled_buttons(&r.h), [text(&r, crate::text::Str::Again)]);
+    for s in [crate::text::Str::WatchReplay, crate::text::Str::Records, crate::text::Str::Menu] {
+        let i = r.item(&text(&r, s));
+        r.focus_on(i);
+        assert_eq!(filled_buttons(&r.h), [text(&r, s)], "results, focus on {s:?}");
+    }
+}
+
+/// Every menu and panel is one block centred on the body both ways, at every body size: the Title, the lists,
+/// each settings page, the pad, the capture, the pause card and the results.
+#[test]
+fn every_menu_and_panel_is_one_centred_block() {
+    for (w, h) in BODIES {
+        let mut r = Rig::new(w, h);
+        let check = |r: &Rig, what: &str| {
+            let b = r.app.block.unwrap_or_else(|| panic!("{w}x{h} {what}: no block"));
+            let (dx, dy) = (b.x + b.w / 2 - w / 2, b.y + b.h / 2 - h / 2);
+            assert!(dx.abs() <= 2 && dy.abs() <= 2, "{w}x{h} {what}: {b:?} is {dx}, {dy} off the centre");
+            assert!(b.x > 0 && b.y > 0 && b.right() < w && b.bottom() < h, "{w}x{h} {what}: {b:?}");
+            for &(id, x, y, hw, hh) in &r.h.hits {
+                if r.screen() != "pause" {
+                    let hit = crate::render::layout::Rect::new(x, y, hw, hh);
+                    assert!(b.holds(&hit), "{w}x{h} {what}: hit {id} {hit:?} outside {b:?}");
+                }
+            }
+        };
+        check(&r, "title");
+        r.menu(MenuKey::Act);
+        check(&r, "mode-select");
+        r.menu(MenuKey::Act);
+        check(&r, "mode-intro");
+        r.menu(MenuKey::Back);
+        r.menu(MenuKey::Back);
+        r.focus_on(1);
+        r.menu(MenuKey::Act);
+        check(&r, "records");
+        r.menu(MenuKey::Back);
+        r.focus_on(2);
+        r.menu(MenuKey::Act);
+        check(&r, "settings");
+        for row in [0, 1, 2, 3, 5] {
+            r.focus_on(row);
+            r.menu(MenuKey::Act);
+            check(&r, &format!("settings page {row}"));
+            if row == 0 {
+                r.menu(MenuKey::Act);
+                assert_eq!(r.screen(), "keypad");
+                check(&r, "keypad");
+                type_digits(&mut r, "1");
+                r.press(keys::ENTER);
+                check(&r, "keypad refusing");
+                r.press(keys::ESC);
+            }
+            r.menu(MenuKey::Back);
+        }
+        r.focus_on(4);
+        r.menu(MenuKey::Act);
+        check(&r, "controls");
+        r.menu(MenuKey::Act);
+        assert_eq!(r.screen(), "capture");
+        check(&r, "capture");
+        r.press(keys::ESC);
+        r.menu(MenuKey::Back);
+        r.focus_on(6);
+        r.menu(MenuKey::Act);
+        check(&r, "about");
+        r.menu(MenuKey::Back);
+        r.menu(MenuKey::Back);
+        r.focus_on(3);
+        r.menu(MenuKey::Act);
+        check(&r, "help");
+        r.menu(MenuKey::Back);
+        r.focus_on(0);
+        from_title_to_play(&mut r);
+        r.advance(100);
+        r.pass();
+        r.press(keys::F1);
+        assert_eq!(r.screen(), "pause");
+        check(&r, "pause");
+        r.press(keys::F1);
+        end_a_run(&mut r);
+        check(&r, "results");
+    }
+}
+
+/// The wallpaper's rectangles in the last pass (the kit's disabled gray, which nothing else of a menu fills).
+fn wall_rects(h: &RecHost) -> usize {
+    h.commands
+        .iter()
+        .filter(|c| matches!(c, Cmd::FillRect { gray: 170, .. } | Cmd::OutlineRect { gray: 170, .. }))
+        .count()
+}
+
+/// Each wallpaper keeps a menu's pass within the kit's limits and this app's budget (2,500 commands, the menu
+/// fuel) at every body size and the largest there are, counted on its busiest screens; None draws none. A
+/// wallpaper shows wherever the block leaves room for a motif: a margin of two motif steps on some side (in a
+/// 1200 x 900 window the Title's block takes nearly all of it, and there is none).
+#[test]
+fn every_wallpaper_stays_within_the_budget_at_the_largest_size() {
+    use crate::render::ornaments::{motif_step, MOTIF_RECTS, WALLPAPER_MOTIFS};
+    let mut worst = (0, 0, 0);
+    for (w, h) in [(1920, 2560), (2560, 1920), (1860, 2480), (1404, 1872), (1200, 900), (2560, 2560)] {
+        let step = motif_step(w, h);
+        for k in 0..6u32 {
+            let mut r = Rig::new(w, h);
+            r.app.save.settings.set(SettingId::Wallpaper, k);
+            let mut screens = Vec::new();
+            let room = |r: &Rig| {
+                let b = r.app.block.expect("a menu's block");
+                [b.x, w - b.right(), b.y, h - b.bottom()].into_iter().max().unwrap_or(0)
+            };
+            let (n, fuel) = r.pass();
+            screens.push(("title", n, fuel, wall_rects(&r.h), room(&r)));
+            to_handling(&mut r);
+            let (n, fuel) = r.pass();
+            screens.push(("handling", n, fuel, wall_rects(&r.h), room(&r)));
+            r.menu(MenuKey::Act);
+            let (n, fuel) = r.pass();
+            screens.push(("keypad", n, fuel, wall_rects(&r.h), room(&r)));
+            for (what, n, fuel, wall, room) in screens {
+                assert!(n <= PLAY_COMMANDS, "{w}x{h} wallpaper {k} {what}: {n} commands");
+                assert!(fuel < MENU_FUEL, "{w}x{h} wallpaper {k} {what}: {fuel} fuel");
+                assert!(wall <= WALLPAPER_MOTIFS * MOTIF_RECTS, "{w}x{h} wallpaper {k} {what}: {wall}");
+                if k == 0 {
+                    assert_eq!(wall, 0, "{w}x{h} no wallpaper {what}");
+                } else if room >= 2 * step {
+                    assert!(wall > 0, "{w}x{h} wallpaper {k} {what}: none in a margin of {room} px");
+                }
+                worst = worst.max((n, wall, fuel as usize));
+            }
+        }
+    }
+    println!(
+        "the busiest menu pass with a wallpaper: {} commands, {} of them the wallpaper's, {} fuel",
+        worst.0, worst.1, worst.2
+    );
+}
+
+/// A pass that may be refreshed fast draws no gray: the results a play pass leaves for in the same call show no
+/// wallpaper and ask for a pass, which, at full depth, adds it. On a host that refreshes keys fast, a menu key's
+/// pass soon after play does the same; long after, it draws the wallpaper at once.
+#[test]
+fn grays_wait_for_a_pass_at_full_depth() {
+    let mut r = Rig::new(1860, 2480);
+    assert!(wall_rects(&r.h) > 0, "the Title at launch draws its wallpaper");
+    assert_eq!(r.h.redraw, None);
+    from_title_to_play(&mut r);
+    r.advance(1_500);
+    r.pass();
+    r.down(keys::SPACE);
+    r.up(keys::SPACE);
+    // (the run ended long enough ago that this play pass leaves for the results)
+    let t = r.app.run.as_mut().map(|run| run.time(r.h.clock as u32)).unwrap_or(0);
+    let run = r.app.run.as_mut().expect("a run");
+    let Driver::Live(s) = &mut run.driver else { panic!("a live run") };
+    s.quit(t);
+    let outcome = s.outcome().cloned().expect("ended");
+    let stats = *s.stats();
+    run.ended = Some((r.h.clock as u32 - play::ENDED_MS, EndWord::Over));
+    r.app.result = Some(screens::results::Finished { outcome, stats, rank: None, replay: None });
+    r.pass();
+    assert_eq!(r.screen(), "results");
+    assert_eq!(wall_rects(&r.h), 0, "no gray in a pass chained to play's");
+    assert_eq!(r.h.redraw, Some(screens::GRAYS_WAIT_MS as i32));
+    r.advance(screens::GRAYS_WAIT_MS as i64);
+    r.pass();
+    assert!(wall_rects(&r.h) > 0, "the pass asked for adds the wallpaper");
+    assert_eq!(r.h.redraw, None);
+    // A host that refreshes a key's pass fast while the app animates.
+    r.h.keys_fast = 1;
+    let again = r.item(crate::text::text(r.app.lang, crate::text::Str::Again));
+    r.focus_on(again);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "play");
+    r.advance(500);
+    r.pass();
+    r.press(keys::F1);
+    r.advance(300);
+    r.menu(MenuKey::Down);
+    r.menu(MenuKey::Down);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "mode-intro");
+    assert_eq!(wall_rects(&r.h), 0, "a key's pass soon after play may be fast");
+    assert_eq!(r.h.redraw, Some(screens::GRAYS_WAIT_MS as i32));
+    r.advance(screens::GRAYS_WAIT_MS as i64);
+    r.pass();
+    assert!(wall_rects(&r.h) > 0);
+    r.advance(5_000);
+    r.menu(MenuKey::Back);
+    assert!(wall_rects(&r.h) > 0, "long after play a key's pass is at full depth");
+    assert_eq!(r.h.redraw, None);
+    // None: nothing to wait for, nothing asked.
+    r.app.save.settings.set(SettingId::Wallpaper, 0);
+    r.app.fast_at = Some(r.h.clock as u32);
+    r.menu(MenuKey::Back);
+    assert_eq!((wall_rects(&r.h), r.h.redraw), (0, None));
 }

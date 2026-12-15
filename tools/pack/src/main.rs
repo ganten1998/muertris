@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use game_app::abi::IMPORTS;
 use game_app::brand;
-use game_app::render::ornaments::CALAVERA;
+use game_app::render::ornaments::MARIGOLD;
 
 /// The manifest, with `<computed>` where the sizes and digests go.
 const TEMPLATE: &str = include_str!("../../../crates/app/package.yaml");
@@ -114,7 +114,7 @@ fn manifest(template: &str, wasm: &[u8], icon: &[u8]) -> Result<String, String> 
     Ok(out)
 }
 
-// ---- the icon: the calavera as 32 x 32 and 64 x 64 32-bit BMP entries of an .ico ----
+// ---- the icon: the marigold as 32 x 32 and 64 x 64 32-bit BMP entries of an .ico ----
 
 /// One BMP entry of an .ico: the header, BGRA rows from the bottom, then the 1-bit mask (1: transparent).
 fn bmp_entry(side: usize) -> Vec<u8> {
@@ -122,7 +122,7 @@ fn bmp_entry(side: usize) -> Vec<u8> {
     let off = (side - 12 * scale) / 2;
     let ink = |x: usize, y: usize| -> bool {
         let (ax, ay) = (x.wrapping_sub(off) / scale, y.wrapping_sub(off) / scale);
-        x >= off && y >= off && ax < 12 && ay < 12 && CALAVERA[ay][ax] == b'#'
+        x >= off && y >= off && ax < 12 && ay < 12 && MARIGOLD[ay][ax] == b'#'
     };
     let mask_row = side.div_ceil(32) * 4;
     let mut b = Vec::with_capacity(40 + side * side * 4 + mask_row * side);

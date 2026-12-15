@@ -1,4 +1,4 @@
-# Settings changes and the looks of play: ghost dots, the Calavera skin, grid lines, light on dark, 24 rows, then
+# Settings changes and the looks of play: ghost dots, the Symbols skin, grid lines, light on dark, 24 rows, then
 # a run drawn with them; then each other skin. (A settings page lists each setting and its help: setting k is
 # item 2k.)
 draw
@@ -12,7 +12,7 @@ expect status screen=settings-page focus=0
 # Ghost style (item 2): Dots.
 press 108
 press 106
-# Skin (item 4): Calavera, three steps on.
+# Skin (item 4): Symbols, three steps on.
 press 108
 press 106
 press 106
@@ -63,7 +63,7 @@ press 28
 run 400
 expect status~ screen=play
 run 1500
-png play-calavera-dark.png
+png play-symbols-dark.png
 press 59
 run 400
 expect status screen=pause focus=0
@@ -77,7 +77,7 @@ tap 990
 tap 990
 run 400
 expect status screen=title focus=0
-# Light again and the Hollow skin (Calavera steps on to Solid, then Hollow), drawn in a run. (Settings keeps
+# Light again and the Hollow skin (Symbols steps on to Solid, then Hollow), drawn in a run. (Settings keeps
 # its focus on Rules from before, so Looks is tapped.)
 tap 2
 run 400
@@ -113,7 +113,7 @@ press 108
 press 28
 run 400
 expect status~ screen=mode-intro
-# The two other skins, each drawn in a run: Hollow steps on to Dotted, then Dotted on past Calavera to Solid.
+# The two other skins, each drawn in a run: Hollow steps on to Dotted, then Dotted on past Symbols to Solid.
 # (The mode list keeps its focus, so each run is the next mode down: Ofrenda, then Cripta.)
 tap 990
 tap 990

@@ -23,7 +23,7 @@ WASM_MAX := 524288
 SCRIPTS := $(sort $(wildcard tools/host-sim/scripts/*.txt))
 # The body sizes of DESIGN.md 8.4 besides host-sim's own (1860 x 2480), and the scripts run at each.
 SIM_SIZES := 2480x1860 1920x2560 1404x1872 1200x900
-SIZE_SCRIPTS := menus looks race gallery
+SIZE_SCRIPTS := menus looks race gallery ui
 # Slow devices (DESIGN.md 9, "Time in a pass"): the host's ms before the app draws, and the fuel the device runs a
 # ms (a play pass is about 0.8M fuel: 20 ms and 32 ms here). The hand-played scripts run again on each, so play
 # stays Fast when a pass takes time.

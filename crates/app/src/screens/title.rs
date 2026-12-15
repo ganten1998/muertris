@@ -1,14 +1,21 @@
-//! The Title: the calavera, the name, a double rule and the main rows, short and centred as every menu's buttons
-//! are, the whole centred on the body (DESIGN.md 8.3).
+//! The Title (DESIGN.md 8.3): the wordmark (`brand::LOGO`, drawn by the cell banner), a double rule and the main
+//! rows, short and centred as every menu's buttons are, the whole one block centred on the body in the ornate
+//! frame, the wallpaper around it.
 
-use crate::abi::{flags, metric, role, style, Host};
+use crate::abi::{style, Host};
 use crate::brand;
 use crate::keys::MenuKey;
-use crate::render::ornaments;
+use crate::render::layout::Rect;
+use crate::render::{banner, ornaments};
 use crate::screens::{play, Screen};
 use crate::text::{text, Str};
-use crate::ui;
+use crate::ui::{self, Deco};
 use crate::App;
+
+/// The largest cell of the wordmark: Grimoire's Grimacs banner's.
+pub const LOGO_CELL: i32 = 24;
+/// The smallest cell the wordmark keeps before the rows give up their height for it.
+const LOGO_CELL_MIN: i32 = 10;
 
 /// What a Title row does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,44 +51,48 @@ pub fn items(app: &App) -> Vec<Item> {
     v
 }
 
-pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
-    let m = host.metric(metric::MARGIN);
-    let gap = host.metric(metric::GAP);
-    let row_gap = host.metric(metric::ROW_GAP);
-    let ink = host.metric(metric::GRAY_INK);
+/// The Title's pass; returns its block's frame.
+pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> Rect {
+    let s = ui::Sizes::read(host);
     let rows = items(app);
+    let cw = ui::block_w(w, h, &s);
+    let (_, room) = ui::block_room(w, h, cw, &s);
     // (the rows as short as every menu's buttons, centred, their labels centred: ui::button_w)
-    let sizes = ui::Sizes::read(host);
-    let (_, cw) = ui::column(w, &sizes);
-    let bw = ui::button_w(host, rows.iter().map(|it| text(app.lang, it.label())), cw, &sizes);
+    let bw = ui::button_w(host, rows.iter().map(|it| text(app.lang, it.label())), cw, &s);
     let bx = (w - bw) / 2;
     let pos = &mut app.pos[Screen::Title as usize];
     pos.focus = pos.focus.min(rows.len() - 1);
-    // (the mark about a twentieth of the body's width, in whole design pixels)
-    let px = (w.min(h) / 20 / 12).max(2);
-    let t = (px / 2).clamp(1, 4);
-    let name_h = host.metric(metric::LINE_DISPLAY).max(1);
-    let full_row = host.metric(metric::ROW_H).max(1);
-    let head = 12 * px + gap + name_h + gap + 3 * t + 2 * gap;
+    let t = ornaments::frame_unit(w, h).min(4);
+    let between = s.gap + 3 * t + 2 * s.gap;
     let n = rows.len() as i32;
-    // (on a short body the rows are lower)
-    let row_h = if head + n * (full_row + row_gap) > h - 2 * m { 90 } else { 0 };
-    let each = if row_h > 0 { row_h } else { full_row };
-    let total = head + n * each + (n - 1).max(0) * row_gap;
-    // The whole block centred on the body, never above the margin.
-    let mut y = ((h - total) / 2).max(m);
-    ornaments::calavera(host, (w - 12 * px) / 2, y, px, ink);
-    y += 12 * px + gap;
-    host.kit_text(m, y, w - 2 * m, name_h, brand::NAME, role::DISPLAY, flags::CENTER);
-    y += name_h + gap;
-    // (a rule as wide as the rows, under the name)
-    y += ornaments::rule(host, bx, y, bw, t, ink) + 2 * gap;
+    // The rows as tall as the kit's, else lower on a short body; the wordmark as large as the rest leaves it.
+    let mut fit = (s.row_h, s.row_gap, 2);
+    for (each, gap) in [(s.row_h, s.row_gap), (s.row_h.min(90), s.row_gap), (s.row_h.min(80), s.row_gap / 2)] {
+        let rows_h = n * each + (n - 1) * gap;
+        let cell = banner::fit(brand::LOGO, cw, room - rows_h - between, LOGO_CELL);
+        fit = (each, gap, cell);
+        if cell >= LOGO_CELL_MIN {
+            break;
+        }
+    }
+    let (each, gap, cell) = fit;
+    let (lw, lh) = banner::size(brand::LOGO, cell);
+    let rows_h = n * each + (n - 1) * gap;
+    let b = ui::block(w, h, cw, lh + between + rows_h, &s);
+    ui::draw_block(host, &b, deco, &[], false, &s);
+    let mut y = b.inner.y;
+    // (its shades only in a pass refreshed at full depth)
+    banner::draw(host, brand::LOGO, (w - lw) / 2, y, cell, deco.grays);
+    y += lh + s.gap;
+    // (a rule as wide as the rows, under the wordmark)
+    y += ornaments::rule(host, bx, y, bw, t, s.ink) + 2 * s.gap;
     // (each a kit button with its label alone, which both themes centre, as every menu's plain rows are drawn)
     for (i, item) in rows.into_iter().enumerate() {
         let st = if i == pos.focus { style::SELECTED } else { style::PLAIN };
         host.button(i as i32, bx, y, bw, each, text(app.lang, item.label()), "", st);
-        y += each + row_gap;
+        y += each + gap;
     }
+    b.frame
 }
 
 /// A menu key on the Title.

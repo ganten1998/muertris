@@ -72,7 +72,9 @@ png records.png
 press 14
 run 400
 expect status screen=title focus=0
-# Settings, Handling: Right and Page Up step DAS; back writes the save.
+# Settings, Handling: DAS is a field, typed on the number pad: Right leaves it be, Enter opens the pad, 1 8 5
+# typed on the digit row and Enter set it; a digit typed on the field opens the pad with it, Esc cancels; back
+# writes the save.
 tap 2
 run 400
 expect status screen=settings focus=0
@@ -81,9 +83,30 @@ press 28
 run 400
 expect status screen=settings-page focus=0
 press 106
-press 104
 run 400
+expect status screen=settings-page focus=0
+press 28
+run 400
+expect status screen=keypad focus=0
+png keypad.png
+press 2
+press 9
+press 6
+run 400
+expect text~ 185 ms
+press 28
+run 400
+expect status screen=settings-page focus=0
+expect text~ 185 ms
 png handling.png
+press 3
+run 400
+expect status screen=keypad focus=0
+expect text~ 2 ms
+press 1
+run 400
+expect status screen=settings-page focus=0
+expect text~ 185 ms
 press 14
 run 400
 expect status screen=settings focus=0

@@ -147,7 +147,8 @@ strings! {
     S_GHOST_STYLE: "Ghost style", "Estilo de sombra";
     H_GHOST_STYLE: "How the landing place is drawn.", "Cómo se dibuja el lugar de caída.";
     S_SKIN: "Block skin", "Aspecto de los bloques";
-    H_SKIN: "How blocks are drawn. Tones gives each piece its own shade.", "Cómo se dibujan los bloques. Tonos da a cada pieza su propio tono.";
+    H_SKIN: "How blocks are drawn. Tones gives each piece its own shade, Symbols its own sign.",
+        "Cómo se dibujan los bloques. Tonos da a cada pieza su propio tono, Símbolos su propio signo.";
     S_GRID: "Grid", "Cuadrícula";
     H_GRID: "Marks on the empty cells of the board.", "Marcas en las celdas vacías del tablero.";
     S_BOARD_SIZE: "Board size", "Tamaño del tablero";
@@ -170,6 +171,14 @@ strings! {
     S_SHOW_NOTICE: "Show clear words", "Mostrar palabras de jugada";
     H_SHOW_NOTICE: "Words for quads, twists, streaks, combos and clean boards.",
         "Palabras para cuádruples, giros, rachas, combos y tableros limpios.";
+    S_HOLD_SIZE: "Hold size", "Tamaño de la reserva";
+    H_HOLD_SIZE: "How large the held piece is drawn, as a share of a board cell, as far as its column allows.",
+        "Qué tan grande se dibuja la pieza guardada, como parte de una celda del tablero, hasta donde cabe en su \
+         columna.";
+    S_HOLD_PLACE: "Hold place", "Lugar de la reserva";
+    H_HOLD_PLACE: "Where the held piece sits beside the board.", "Dónde va la pieza guardada junto al tablero.";
+    S_WALLPAPER: "Wallpaper", "Textura de fondo";
+    H_WALLPAPER: "A quiet pattern around the menus.", "Un dibujo discreto alrededor de los menús.";
     S_PACE: "Screen pace", "Ritmo de pantalla";
     H_PACE: "How often a part of the screen may change. Raise it if moves arrive in bursts. 50 ms needs a Grimoire \
              that allows it; on one that does not, it plays as 100.",
@@ -233,9 +242,21 @@ strings! {
     C_SOLID: "Solid", "Sólido";
     C_HOLLOW: "Hollow", "Hueco";
     C_DOTTED: "Dotted", "Punteado";
-    C_CALAVERA: "Calavera", "Calavera";
+    C_SYMBOLS: "Symbols", "Símbolos";
     C_NONE: "None", "Ninguna";
     C_LINES: "Lines", "Líneas";
+    C_SMALL: "Small", "Pequeña";
+    C_LARGE: "Large", "Grande";
+    C_BOARD_CELL: "As the board", "Como el tablero";
+    C_LEFT_TOP: "Left, top", "Izquierda, arriba";
+    C_LEFT_BOTTOM: "Left, bottom", "Izquierda, abajo";
+    C_RIGHT_ABOVE_NEXT: "Right, above Next", "Derecha, sobre Sigue";
+    C_RIGHT_BELOW_NEXT: "Right, below Next", "Derecha, bajo Sigue";
+    C_MARIGOLDS: "Marigolds", "Cempasúchil";
+    C_PAPEL_PICADO: "Papel picado", "Papel picado";
+    C_CANDLES: "Candles", "Velas";
+    C_TALAVERA: "Talavera tiles", "Azulejos de Talavera";
+    C_PETALS: "Petals", "Pétalos";
     C_PAUSES_ONLY: "At pauses only", "Solo en pausas";
     C_EVERY_10: "Every 10 lines", "Cada 10 líneas";
     C_EVERY_20: "Every 20 lines", "Cada 20 líneas";

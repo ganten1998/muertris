@@ -453,7 +453,8 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for pace in [50u32, 100, 150, 200, 250, 400] {
+        // (a pace is typed in: any whole number from 50 to 400 ms, the odd ones too)
+        for pace in [50u32, 51, 73, 99, 100, 137, 150, 199, 200, 250, 333, 399, 400] {
             let mut p = Pacer::default();
             p.apply(Plan::All, 0, pace);
             let mut last = [0u32; ZONES];

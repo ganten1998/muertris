@@ -23,7 +23,7 @@ use game_play::settings::{PlayAction, SettingId, Settings};
 use crate::abi::Host;
 use crate::keys::{self, MenuKey};
 use crate::render::board::{BoardLooks, EndWord, Paint};
-use crate::render::layout::{layout, Layout, Metrics};
+use crate::render::layout::{layout, HoldLook, Layout, Metrics};
 use crate::render::pacer::{self, Pacer, Plan, Zone};
 use crate::render::shots::{self, Scene, Shots};
 use crate::screens::Screen;
@@ -413,13 +413,15 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let replay = app.screen == Screen::Replay;
     let now = host.clock_ms() as u32;
     app.keys_fast = host.metric(crate::abi::metric::KEYS_FAST) == 1;
+    // (a play pass may be refreshed fast: the menus after it wait to draw their grays, `screens::GRAYS_WAIT_MS`)
+    app.fast_at = Some(now);
     // (the least time the host lets the app ask for a pass at: 50 where it allows it, else 100)
     let floor = pacer::host_floor(host.metric(crate::abi::metric::REDRAW_MIN));
     let lang = app.lang;
     let gap = {
         let Some(run) = (if replay { app.replay.as_mut() } else { app.run.as_mut() }) else {
             app.go(if replay { Screen::Records } else { Screen::Title });
-            return crate::screens::draw(app, host, w, h);
+            return crate::screens::draw_chained(app, host, w, h);
         };
         // A cleaning rest ends: the clock goes on.
         if let Some(until) = run.rest_until {
@@ -442,7 +444,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     };
     if gap {
         pause(app, host);
-        return crate::screens::draw(app, host, w, h);
+        return crate::screens::draw_chained(app, host, w, h);
     }
     // Restart held long enough.
     if !replay {
@@ -484,7 +486,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         } else {
             app.go(Screen::Results);
         }
-        return crate::screens::draw(app, host, w, h);
+        return crate::screens::draw_chained(app, host, w, h);
     }
     let metrics = read_metrics(host);
     let Some(run) = (if replay { app.replay.as_mut() } else { app.run.as_mut() }) else { return };
@@ -495,7 +497,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     run.pace = pacer::effective_pace(prefs.pace_ms as u32, floor);
     let looks = run.settings().looks();
     let rows = run.session().view().visible_rows;
-    let lay = layout((w, h), rows, looks.board_scale_pct, &metrics);
+    let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), &metrics);
     if run.layout != Some(lay) {
         run.layout = Some(lay);
         run.first = true;
@@ -592,13 +594,18 @@ fn next_pass(run: &Run, now: u32) -> Option<i32> {
     }
 }
 
+/// Hold's size and place from a run's looks.
+pub fn hold_look(looks: &game_play::settings::Looks) -> HoldLook {
+    HoldLook { size: looks.hold_size, place: looks.hold_place }
+}
+
 /// For a screen that shows the run without playing it (the pause card): the layout for this body and, when it is
 /// new, every zone from the session as it is.
 pub fn still(run: &mut Run, host: &mut dyn Host, w: i32, h: i32) {
     let metrics = read_metrics(host);
     let looks = run.settings().looks();
     let rows = run.session().view().visible_rows;
-    let lay = layout((w, h), rows, looks.board_scale_pct, &metrics);
+    let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), &metrics);
     if run.layout != Some(lay) {
         run.layout = Some(lay);
         let target = {

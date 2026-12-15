@@ -244,6 +244,7 @@ impl Pen<'_> {
                 let r = self.at(r);
                 self.icon(r, &name, g);
             }
+            // (a text is one line, or FIT's two, vertically centred in its rectangle: KIT.md, "Text")
             Cmd::KitText(r, s, role, flags) => {
                 let r = self.at(r);
                 let (_, px) = kit::role_face(role);
@@ -251,29 +252,36 @@ impl Pen<'_> {
                 let align = flags & kit::FLAG_ALIGN;
                 if flags & kit::FLAG_FIT != 0 {
                     match kit::fit_px(px, &s, r.w) {
-                        Some(p) => self.text(Rect::new(r.x, r.y, r.w, font::line_h(p).min(r.h)), &s, p, align, g),
+                        Some(p) => {
+                            self.text(Rect::new(r.x, middle(r, font::line_h(p)), r.w, font::line_h(p)), &s, p, align, g)
+                        }
                         None => {
                             let small = px.min(kit::TEXT_SMALL as f32);
                             let line = font::line_h(small);
-                            for (k, l) in kit::lines(small, &s, r.w).iter().take(2).enumerate() {
-                                self.text(Rect::new(r.x, r.y + k as i32 * line, r.w, line), l, small, align, g);
+                            let lines = kit::lines(small, &s, r.w);
+                            let n = lines.len().min(2) as i32;
+                            let top = middle(r, n * line);
+                            for (k, l) in lines.iter().take(2).enumerate() {
+                                self.text(Rect::new(r.x, top + k as i32 * line, r.w, line), l, small, align, g);
                             }
                         }
                     }
                 } else {
-                    self.text(Rect::new(r.x, r.y, r.w, font::line_h(px).min(r.h.max(1))), &s, px, align, g);
+                    self.text(Rect::new(r.x, middle(r, font::line_h(px)), r.w, font::line_h(px)), &s, px, align, g);
                 }
                 self.texts.push(s);
             }
+            // (a wrapped text's lines are centred as a block in its rectangle; `text_lines` draws from the top)
             Cmd::KitLines(r, lines, role, flags) => {
                 let r = self.at(r);
                 let (_, px) = kit::role_face(role);
                 let line = font::line_h(px);
                 let g = kit::tone_gray((flags >> 4) & 3);
+                let top = if flags & kit::FLAG_WRAP != 0 { middle(r, lines.len() as i32 * line) } else { r.y };
                 let clip = self.clip;
                 self.clip = clip.intersect(r);
                 for (k, l) in lines.iter().enumerate() {
-                    self.text(Rect::new(r.x, r.y + k as i32 * line, r.w, line), l, px, flags & kit::FLAG_ALIGN, g);
+                    self.text(Rect::new(r.x, top + k as i32 * line, r.w, line), l, px, flags & kit::FLAG_ALIGN, g);
                 }
                 self.clip = clip;
                 self.texts.push(lines.join("\n"));
@@ -295,6 +303,11 @@ impl Pen<'_> {
             Cmd::ClipClear => self.clip = self.body,
         }
     }
+}
+
+/// The top of a block `h` high centred on `r`'s height (at `r`'s top when it is taller than `r`).
+fn middle(r: Rect, h: i32) -> i32 {
+    r.y + ((r.h - h) / 2).max(0)
 }
 
 /// Fills the body white and draws `commands` on it; returns the texts they show.

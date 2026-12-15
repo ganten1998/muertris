@@ -24,12 +24,13 @@ fn built() -> Option<Vec<u8>> {
     }
 }
 
-/// The pace script at pace 100: its step to 50 left out, the line kept as a comment so every later line keeps its
-/// number (and the events their lines).
+/// The pace script at pace 100: its steps to 50 left out (since 0.3.0 the three lines that type 50 on the number
+/// pad, the pace set to 100 before them), each kept as a comment so every later line keeps its number (and the
+/// events their lines).
 fn at_100() -> String {
     let lines: Vec<&str> =
         PACE.lines().map(|l| if l.trim_end().ends_with("# to 50") { "# (pace 100)" } else { l }).collect();
-    assert_eq!(lines.iter().filter(|l| **l == "# (pace 100)").count(), 1, "pace.txt has one step to 50");
+    assert_eq!(lines.iter().filter(|l| **l == "# (pace 100)").count(), 3, "pace.txt types 50 in three lines");
     lines.join("\n") + "\n"
 }
 
