@@ -76,7 +76,8 @@ With Settings > Shortcuts **off**:
       run that makes the board, Again, then one that does not (top out a race): both results open on Again.
 - [ ] Results on a window too small for them on one page (a desktop window of about 1200 x 900, if this Grimoire
       has one; the devices' screens show them on one): they open on the result's page (the end in words, the
-      time, "New best!" or the place) with no button filled, and Enter or R plays again. Down goes on to the
+      time, "New best!" or the place) with no button filled, and Enter or R plays again. Every page sits in the
+      middle of the frame, as far under the rule as over the pager, the short ones too. Down goes on to the
       statistics and Again, then Watch replay, Records and Menu; Up from Again comes back to the result's page.
 - [ ] Sleep the device mid-run and wake it: the run waits on the pause screen, nothing was played while asleep.
 - [ ] Leave from the Title (the Leave row): the app closes; settings changed before are still there next time.
@@ -115,12 +116,19 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
 - [ ] The well has no background (0.3.0's finish). Start a run with Settings > Looks > Grid on Lines, then Dots,
       then None: for the second before the first piece the well is bare (only the grid's lines or dots; Next
       shows the coming pieces and TIME reads 0:00), with no mark in its middle; when the first piece comes, nothing
-      is left behind it anywhere in the well, at once and in every pass after, and pausing and resuming leaves
-      nothing either.
+      is left behind it anywhere in the well, at once and in every pass after.
+- [ ] Look for, and report (not yet known): a faint trace of the piece or its ghost where they stood when play
+      began or went on from a pass refreshed at full depth, then moved by a fast one. Those passes: a resume from
+      the pause screen (Continue from the Title comes back that way too), a run started or played again with
+      Settings > General > Countdown off, and the replay of such a run. Note whether a trace is there at all,
+      whether it is plainer than what an ordinary move leaves, and whether it stays until the next pause, with
+      Settings > Screen > Keep the board fast on and off. (The simulator's panel keeps no trace, so only a device
+      can say; a fix would hold the piece and its ghost to the first fast pass, or rest briefly after it.)
 - [ ] The end banner: end a race at its goal ("¡Meta!"), top one out ("Fin"), and let Vela's candle burn down
       ("¡Tiempo!"). A band of paper as wide as the well crosses its middle, with a double rule
-      along its top and its foot, a marigold on each, and the word centred in it both ways; it never covers the
-      header or the side columns, and its edges fall between rows (no sliver of a block along them). It shows
+      near its top and its foot, a marigold on each with paper between its petals and the blocks beyond the band,
+      and the word centred in it both ways; it never covers the header or the side columns, and its edges fall
+      between rows (no sliver of a block along them). It shows
       clean (the panel cleans the part play wore once, soon after it appears), stands about 2.5 s, then the
       results come, centred on the screen. In portrait and in landscape, at both field heights and with hold in
       each place.

@@ -309,9 +309,9 @@ press 103
 press 105
 press 105
 press 105
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 100
 expect status~ phase=ended
 run 3000

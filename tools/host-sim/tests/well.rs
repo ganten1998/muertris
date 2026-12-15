@@ -11,8 +11,9 @@
 //! poll: nothing waits there to be refreshed. (The simulator's panel keeps no trace of what a refresh replaced, as
 //! e-ink does; nothing but those pixels is drawn in the well, so nothing is there to leave one.)
 //!
-//! `scripts/finish.txt` at every body size: the end banner on the ended board, centred on the well both ways and
-//! inside it, refreshed fast as the end's pass is (chained to play), then cleaned by the host at the rest that
+//! `scripts/finish.txt` at every body size, five ends (the last with hold as large as a board cell, at the right
+//! under Next): the end banner on the ended board, centred on the well both ways and inside it, its marigolds in
+//! from its edges, refreshed fast as the end's pass is (chained to play), then cleaned by the host at the rest that
 //! follows, before the results.
 
 use game_app::abi::{metric, Cmd, RecHost};
@@ -370,21 +371,31 @@ fn the_end_banner_is_centred_on_the_well_refreshed_fast_then_cleaned() {
                                 x0 > g.band.x && x1 < g.band.right() - 1,
                                 "{at}: the word reaches the well's sides"
                             );
-                            // (its rules and marigolds: ink across the top and the foot but for the medallions, paper
-                            // between them and the word)
+                            // (its rules and marigolds: ink across the band near its top and its foot but for the
+                            // medallions, paper between them and the word, and paper between them and the band's
+                            // edges, where the blocks beyond it begin)
                             let row_ink = |y: i32| (g.band.x..g.band.right()).filter(|&x| ink_at(x, y)).count() as i32;
                             let rule =
                                 |ys: std::ops::Range<i32>| ys.into_iter().any(|y| row_ink(y) >= g.band.w - g.medal);
-                            assert!(rule(g.band.y..g.band.y + g.medal), "{at}: the top rule");
-                            assert!(rule(g.band.bottom() - g.medal..g.band.bottom()), "{at}: the foot rule");
-                            for y in
-                                [g.band.y + g.medal + 1, g.word.y - 1, g.word.bottom(), g.band.bottom() - g.medal - 2]
-                            {
+                            let [top, foot] = g.medals;
+                            assert!(rule(top..top + g.medal), "{at}: the top rule");
+                            assert!(rule(foot..foot + g.medal), "{at}: the foot rule");
+                            assert!(top > g.band.y && foot + g.medal < g.band.bottom(), "{at}: {g:?}");
+                            for y in [
+                                g.band.y,
+                                top - 1,
+                                top + g.medal + 1,
+                                g.word.y - 1,
+                                g.word.bottom(),
+                                foot - 2,
+                                foot + g.medal,
+                                g.band.bottom() - 1,
+                            ] {
                                 assert_eq!(row_ink(y), 0, "{at}: ink at row {y} of {g:?}");
                             }
                             report.push(format!(
-                                "{size:?}: band {:?} in well {:?}, the word's ink {x0}..{x1} x {y0}..{y1} ({dx:+}, {dy:+} px off the well's middle)",
-                                g.band, l.well
+                                "{size:?}: band {:?} in well {:?}, medallions at {top} and {foot} ({} px in), the word's ink {x0}..{x1} x {y0}..{y1} ({dx:+}, {dy:+} px off the well's middle)",
+                                g.band, l.well, g.edge
                             ));
                         }
                         if !c.status.starts_with("screen=play") {
@@ -409,7 +420,7 @@ fn the_end_banner_is_centred_on_the_well_refreshed_fast_then_cleaned() {
                 }
             }
         });
-        assert_eq!(ends, 4, "{size:?}: the four ended boards of the script");
+        assert_eq!(ends, 5, "{size:?}: the five ended boards of the script");
         for r in report {
             println!("{r}");
         }

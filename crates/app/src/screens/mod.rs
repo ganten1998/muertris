@@ -172,7 +172,9 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
             let t = title(app);
             let back = text(app.lang, Str::Back);
             let s = app.screen as usize;
-            let (pages, block) = ui::draw_menu(host, &t, back, &items, &mut app.pos[s], w, h, deco);
+            // (the results are a card of centred lines: where they page, each page is centred in the frame)
+            let align = if app.screen == Screen::Results { ui::PageAlign::Centre } else { ui::PageAlign::Top };
+            let (pages, block) = ui::draw_menu_aligned(host, &t, back, &items, &mut app.pos[s], w, h, deco, align);
             app.pages = pages;
             Some(block)
         }

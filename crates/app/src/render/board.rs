@@ -350,15 +350,16 @@ pub fn well(host: &mut dyn Host, l: &Layout, shot: &BoardShot, looks: &BoardLook
 }
 
 /// The end's banner, centred on the well both ways and inside it (never over the header or the side columns): a
-/// band of paper as wide as the well and whole rows high, a double rule along its top and its foot, each with the
-/// marigold on a square of paper over its middle (as the menus' frame wears it), and between them the word,
-/// centred, drawn by the play screen in kit text in `curtain_word`.
+/// band of paper as wide as the well and whole rows high, a double rule near its top and its foot, each with the
+/// marigold on a square of paper over its middle (as the menus' frame wears it), a margin of paper between each
+/// marigold and the band's edge, and between them the word, centred, drawn by the play screen in kit text in
+/// `curtain_word`.
 pub fn curtain(host: &mut dyn Host, l: &Layout, p: Paint) {
     let g = Curtain::of(l);
     let band = g.band;
     host.fill_rect(band.x, band.y, band.w, band.h, p.paper);
     let mx = band.x + (band.w - g.medal) / 2;
-    for y in [band.y, band.bottom() - g.medal] {
+    for y in g.medals {
         // (the rule through the medallion's middle, the medallion's paper over it, the marigold on that)
         ornaments::rule(host, band.x, y + (g.medal - 3 * g.rule) / 2, band.w, g.rule, p.ink);
         host.fill_rect(mx, y, g.medal, g.medal, p.paper);
@@ -376,6 +377,11 @@ pub struct Curtain {
     /// The marigold's design pixel, and its medallion's side (the marigold's 12 and one of paper round it).
     pub px: i32,
     pub medal: i32,
+    /// The top of each medallion, the top's and the foot's: each stands in from the band's edge (`edge`), so its
+    /// petals keep clear of the blocks beyond the band, with its rule through its middle.
+    pub medals: [i32; 2],
+    /// The paper between a medallion and the band's edge.
+    pub edge: i32,
     /// Where the word goes: centred in the band between the medallions.
     pub word: Rect,
 }
@@ -389,14 +395,22 @@ impl Curtain {
         let gap = (c / 4).max(2 * rule);
         // (the word's row: the kit's title line, or the two small lines FIT falls back to on a narrow well)
         let word_h = l.title_line.max(2 * l.caption_line);
+        // (from the top: paper, at least half a gap, so a marigold's petals keep clear of the blocks beyond the band;
+        // the medallion; a gap; the word; a gap; the medallion; paper)
+        let least = gap / 2;
+        let need = 2 * least + 2 * medal + 2 * gap + word_h;
         // (whole rows, an even number of them: the well's middle falls between two rows, its rows being 22 or 24,
         // so the band's edges fall between rows too and no sliver of a block shows along them)
         let pair = 2 * c;
-        let h = ((2 * medal + 2 * gap + word_h + pair - 1) / pair * pair).min(l.well.h);
+        let h = ((need + pair - 1) / pair * pair).min(l.well.h);
         let band = Rect::new(l.well.x, l.well.y + (l.well.h - h) / 2, l.well.w, h);
+        // (what the whole rows add over that is shared by the four spaces: a quarter to each edge, and the word,
+        // centred, keeps a quarter on each side)
+        let edge = (least + (h - need).max(0) / 4).min(((h - 2 * medal) / 2).max(0));
+        let medals = [band.y + edge, band.bottom() - edge - medal];
         let inset = (c / 4).max(px);
         let word = Rect::new(band.x + inset, band.y + (h - word_h) / 2, (band.w - 2 * inset).max(1), word_h);
-        Curtain { band, rule, px, medal, word }
+        Curtain { band, rule, px, medal, medals, edge, word }
     }
 }
 
@@ -625,7 +639,8 @@ mod tests {
 
     /// The end's banner is centred on the well both ways, its word centred in it, inside the well (so never over
     /// the header or the side columns), at every body size, both field heights, both board sizes and every hold
-    /// place; a double rule and a marigold at its top and its foot, pure ink and paper.
+    /// place; a double rule and a marigold near its top and its foot, each in from the band's edge (paper between
+    /// its petals and the blocks beyond the band), pure ink and paper.
     #[test]
     fn the_end_banner_is_centred_on_the_well() {
         use game_play::settings::{HoldPlace, HoldSize};
@@ -650,8 +665,14 @@ mod tests {
                             // (whole rows: its edges between rows, no sliver of a block along them)
                             assert_eq!((g.band.y - l.well.y) % l.cell, 0, "{at}: {g:?}");
                             assert_eq!(g.band.h % (2 * l.cell), 0, "{at}: {g:?}");
-                            // (the word's row clear of the medallions, and room for the title line)
-                            assert!(g.word.y >= g.band.y + g.medal && g.word.bottom() <= g.band.bottom() - g.medal);
+                            // (the medallions inside the band, in from its edges; the word's row clear of them by a
+                            // gap at least and as far from each, and room for the title line)
+                            let gap = (l.cell / 4).max(2 * g.rule);
+                            assert!(g.medals[0] >= g.band.y + gap / 2, "{at}: {g:?}");
+                            assert!(g.medals[1] + g.medal <= g.band.bottom() - gap / 2, "{at}: {g:?}");
+                            let (above, below) = (g.word.y - g.medals[0] - g.medal, g.medals[1] - g.word.bottom());
+                            assert!(above.min(below) >= gap.max(g.edge), "{at}: {above}, {below} in {g:?}");
+                            assert!((above - below).abs() <= 1, "{at}: {above}, {below} in {g:?}");
                             assert!(g.word.h >= l.title_line && g.word.w > 0, "{at}");
                             for r in [l.header, l.hold, l.next, l.stats, l.notice, l.pulse, l.pause] {
                                 assert!(!g.band.overlaps(&r), "{at}: the banner meets {r:?}");
@@ -673,9 +694,25 @@ mod tests {
                                     if y >= y0 && y + ch <= y1)
                                 })
                             };
-                            assert!(ink(g.band.y, g.band.y + g.medal), "{at}: the top's rule and marigold");
-                            assert!(ink(g.band.bottom() - g.medal, g.band.bottom()), "{at}: the foot's");
+                            assert!(ink(g.medals[0], g.medals[0] + g.medal), "{at}: the top's rule and marigold");
+                            assert!(ink(g.medals[1], g.medals[1] + g.medal), "{at}: the foot's");
                             assert!(!ink(g.word.y, g.word.bottom()), "{at}: the word's row is paper");
+                            // (paper along the band's edges: the ink nearest each, a marigold's petals, half a gap
+                            // and the medallion's own paper in at least, alike at the top and the foot, so no petal
+                            // nearly meets a block beyond the band)
+                            let (first, last) = h.commands.iter().fold((i32::MAX, i32::MIN), |(a, b), c| match *c {
+                                Cmd::FillRect { y, h: ch, gray: 0, .. } => (a.min(y), b.max(y + ch)),
+                                _ => (a, b),
+                            });
+                            let (top, foot) = (first - g.band.y, g.band.bottom() - last);
+                            assert!(
+                                top.min(foot) >= gap / 2 + g.px,
+                                "{at}: the ink {top} px in from the top, {foot} from the foot"
+                            );
+                            assert!(
+                                (top - foot).abs() <= 1,
+                                "{at}: the ink {top} px in from the top, {foot} from the foot"
+                            );
                         }
                     }
                 }

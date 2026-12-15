@@ -1835,7 +1835,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 | Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start | menu keys; Enter on Start | Play (countdown) |
 | Play | 8.4 | bindings; tap the pause mark | Pause, Results |
 | Pause | a card over the board, centred, in the ornate frame (no wallpaper: the board is behind): Resume, Restart, Quit to menu, the controls in one line | menu keys, Pause again resumes | Play, Mode intro |
-| Results | the end in words, the big number (time, score, grade), "New best" or its place, "Custom rules" when the run's were, statistics, rows: Again (also R and Enter), Watch replay, Records, Menu; one centred block, on the result's page first where it pages (8.8) | menu keys | Play, Replay, Records, Mode select |
+| Results | the end in words, the big number (time, score, grade), "New best" or its place, "Custom rules" when the run's were, statistics, rows: Again (also R and Enter), Watch replay, Records, Menu; one centred block, on the result's page first where it pages, each page centred in the frame (8.8) | menu keys | Play, Replay, Records, Mode select |
 | Records | mode chips, variant chips, Standard / Custom, five records with date; a row opens its replay | menu keys | Replay |
 | Replay | the play screen driven by `ReplayPlayer`, "Replay" in the header, pause and quit | Pause, Backspace | Records or Results |
 | Settings | rows: Handling, Rules, Looks, Screen, Controls, General, About | menu keys | each page |
@@ -1847,7 +1847,8 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 | About | name, version, license, the repository, the Grimoire version (`kit.version`), the kit level | | back |
 
 Every menu screen and panel is one block centred on the body both ways at every size and orientation (8.8); a
-long list stays paged, its block as tall as its tallest page so the frame stands still as the pages turn.
+long list stays paged, its block as tall as its tallest page so the frame stands still as the pages turn, and the
+results centre each of their pages in it.
 
 ### 8.4 The play screen
 
@@ -1917,16 +1918,22 @@ long list stays paged, its block as tall as its tallest page so the frame stands
   its resume, with each grid) and `tools/host-sim/tests/well.rs` (on `app.wasm`, a poll at a time, with a model of
   the panel the refreshes leave) read the well back cell by cell at every pass: each cell is the grid's, a block
   or the ghost, every cell is empty while the run counts down, and the first pass with the piece changes its cells
-  and the ghost's alone, so nothing in the middle of the well ever needs sending.
+  and the ghost's alone, so nothing in the middle of the well ever needs sending. Open, for a device to answer
+  (DEVICE-TEST.md asks): a resume, and a start with the countdown off, refresh their pass at full depth with the
+  piece and its ghost in it, and the next fast pass moves them; if that leaves the kind of trace the mark left, the
+  piece and its ghost could wait for the first fast pass, or play could rest briefly after it.
 - **Game over**: the end banner (`board::curtain`, `Curtain`), centred on the well both ways and inside it, so
   never over the header or the side columns: a band of paper as wide as the well and an even number of rows high
-  (centred, its edges fall between rows: no sliver of a block shows along them), a double rule along its top and
+  (centred, its edges fall between rows: no sliver of a block shows along them), a double rule near its top and
   its foot, each with the marigold on a square of paper over its middle as the menus' frame wears it, and between
   them the word ("¡Meta!", "¡Tiempo!", "Fin"), centred in the kit's TITLE role and fitted to a narrow well
-  (`curtain_word`). It shows for 2.5 s (`ENDED_MS`) before the results; never the board filling row by row.
+  (`curtain_word`). Each marigold stands in from the band's edge (`Curtain::edge`: half the gap at least, plus a
+  quarter of what the whole rows add, the word keeping a quarter on each side), so there is paper between its
+  petals and the blocks beyond the band. It shows for 2.5 s (`ENDED_MS`) before the results; never the board filling row by row.
   `the_end_banner_is_centred_on_the_well` checks it at every body size of this section, 22 and 24 rows, both board
-  sizes and every hold place; `tools/host-sim/tests/well.rs` measures the word's ink on the screen at each size
-  (within 4 px across of the well's middle).
+  sizes and every hold place (and that the ink nearest the band's edges is half a gap and the medallion's paper in,
+  alike at the top and the foot); `tools/host-sim/tests/well.rs` measures the word's ink on the screen at each size
+  (within 4 px across of the well's middle) and finds paper between each marigold and the band's edge.
 - The marigold mark (`ornaments::MARIGOLD`, a cempasúchil seen from above: petals opening out from a ring around
   its heart) is pixel art drawn with rectangles, on a 12 x 12 design grid (under 32 rectangles), pure black and
   white. It marks the header and the end banner, crowns the menus' frame and is the icon.
@@ -2021,7 +2028,7 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    pass that finds the run over draws every zone, the end banner with them, and is refreshed `Fast`, chained to
    play's; the run then asks only for the results' pass, 2.5 s on, so the host's `Clean` of what the fast refreshes
    wore (the banner within it) follows about 150 ms after, at that rest, and the banner stands clean until the
-   results (`tools/host-sim/tests/well.rs` sees Fast, then Clean, after each of four ends at every body size). With "Screen
+   results (`tools/host-sim/tests/well.rs` sees Fast, then Clean, after each of five ends at every body size). With "Screen
    clean" every N lines, the app takes a **cleaning rest** after the clear that passes a multiple of N: the game
    clock pauses for 500 ms (not counted), the held actions are released, no zone changes and no pulse, so the
    host's clean runs; then play resumes. The rest starts with the first event after that clear, a key or a pass,
@@ -2060,8 +2067,13 @@ its content in the ornate frame, centred on the body horizontally and vertically
 orientations (`ui::block`, `ui::draw_menu`, `ui::draw_panel`; `every_menu_and_panel_is_one_centred_block` checks
 each screen to 2 px at every body size of 8.4). A menu's block holds its header (the title centred on the block,
 in the DISPLAY role fitted, Back at the right, the divider under them), then its items. A long list stays paged:
-the block is as tall as its tallest page, the pager at its foot, so the frame stands still as the pages turn. The
-content's width is the column below less the frame's padding.
+the block is as tall as its tallest page, the pager at its foot, so the frame stands still as the pages turn. A
+page shorter than the block stands at the top of the items' room, as a list is read from its top, but on the
+results, a card of centred lines, each page is centred between the divider and the pager (`ui::PageAlign`,
+`ui::draw_menu_aligned`), so the result's page and the page of buttons, shorter than Again's, sit in the middle of
+the frame as it does (`a_shorter_page_is_centred_where_the_menu_asks`; every results page at every body size in
+`the_results_are_centred_in_every_state_and_read_by_keys`). The content's width is the column below less the
+frame's padding.
 
 **Every page by keys** (0.3.0's finish). Up and Down move among the items that can be focused and stop, on the
 way, at a page of words alone, or at one before the first such item or after the last, shown as the pager shows
@@ -2262,7 +2274,8 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
    race and gallery scripts. `finish.txt` (written the same way) plays the finish: a race's countdown and first
    frame, its goal (the ended board and its banner, then results with a new best), a slower race (a place on the
    board), a top out (no place), and a race with a rule changed in Spanish (the custom rules' note and the longest
-   statistics), then reads the results' pages with keys; `well.txt` plays a race's countdown, first pieces, a pause
+   statistics), then reads the results' pages with keys, and tops out a race with hold as large as a board cell at
+   the right under Next; `well.txt` plays a race's countdown, first pieces, a pause
    and its resume with the grid's lines, its dots and none. Both run at each body size, and
    `tools/host-sim/tests/well.rs` steps them on `app.wasm`: the bare well at 1920 x 2560 and 1404 x 1872, the end
    banner at every size.

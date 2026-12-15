@@ -1,4 +1,4 @@
-# The finish: ended boards and their banners, and the results with a new best, a place, none, custom rules in Spanish.
+# The finish: ended boards and their banners, and the results with a new best, a place, none, custom rules in Spanish, and an end with hold at the right.
 # Written by `make scripts` (crates/app/src/bot.rs): a plain player's inputs, replayed on app.wasm.
 draw
 press 28
@@ -295,9 +295,9 @@ press 106
 press 106
 press 106
 press 106
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 100
 run 300
 expect status~ phase=ended
@@ -598,9 +598,9 @@ press 105
 press 57
 run 500
 press 106
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 500
 run 300
 expect status~ phase=ended
@@ -635,9 +635,9 @@ press 57
 run 100
 press 57
 run 100
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 100
 run 300
 expect status~ phase=ended
@@ -698,9 +698,9 @@ press 57
 run 100
 press 57
 run 100
-press 57
 expect fast-only
 expect no-queue
+press 57
 run 100
 run 300
 expect status~ phase=ended
@@ -726,6 +726,84 @@ png results-up-2.png
 press 103
 run 300
 png results-up-3.png
+press 14
+run 400
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 103
+press 103
+press 103
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 106
+press 106
+press 108
+press 106
+press 106
+press 106
+press 14
+run 400
+press 14
+run 400
+press 28
+run 400
+press 28
+run 400
+press 28
+run 1200
+mark
+press 46
+run 300
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+press 57
+run 100
+expect fast-only
+expect no-queue
+press 57
+run 100
+run 300
+expect status~ phase=ended
+png ended-hold-right.png
+run 3000
+expect status~ screen=results
+png results-hold-right.png
 press 14
 run 400
 press 14

@@ -251,7 +251,7 @@ impl Bot {
         }
         self.press(keys::SPACE);
         if !self.playing() {
-            self.live_checks();
+            self.live_checks_before_the_last_key();
         }
         self.run(100);
         true
@@ -303,7 +303,7 @@ impl Bot {
         self.press(keys::SPACE);
         if !self.playing() {
             // (the drop ended the run: live play is over, and the checks of it come before the ended board)
-            self.live_checks();
+            self.live_checks_before_the_last_key();
         }
         self.run(ms);
         true
@@ -313,6 +313,16 @@ impl Bot {
     pub fn live_checks(&mut self) {
         self.expect("fast-only");
         self.expect("no-queue");
+    }
+
+    /// The checks of live play for a run that the key just pressed ended, written before that key's line. The
+    /// simulator draws the end's pass in the key's own tick when the key's wake falls on a pass's due time, and that
+    /// pass (every zone and the banner, over the last zone's fast refresh, so it waits for it) is not live play.
+    fn live_checks_before_the_last_key(&mut self) {
+        let key = self.script.pop().expect("the key that ended the run");
+        assert!(key.starts_with("press "), "{key}");
+        self.live_checks();
+        self.script.push(key);
     }
 
     /// Pause and Quit to menu, back on the mode's intro.
@@ -730,9 +740,10 @@ fn ended(b: &mut Bot, board: &str, results: &str) {
 /// The finish for the pictures (DESIGN.md 8.3, 8.4): a 20-line race's countdown and first frame, the race to its
 /// goal (the ended board, its banner, then the results with a new best), Again and a slower race (a place on the
 /// board), Again and a top out (no place), a race with a rule changed, in Spanish (the custom rules' note, the
-/// longest statistics), and the results' pages read with keys alone (the small window pages them); then Leave.
+/// longest statistics), the results' pages read with keys alone (the small window pages them), and a top out with
+/// hold as large as a board cell at the right under Next; then Leave.
 fn finish() -> Vec<String> {
-    let mut b = Bot::new("The finish: ended boards and their banners, and the results with a new best, a place, none, custom rules in Spanish.");
+    let mut b = Bot::new("The finish: ended boards and their banners, and the results with a new best, a place, none, custom rules in Spanish, and an end with hold at the right.");
     b.intro(ModeId::Carrera as usize);
     // (20 lines: up past the gravity option to the variant chips, Left)
     b.press(keys::UP);
@@ -816,6 +827,30 @@ fn finish() -> Vec<String> {
         b.run(300);
         b.png(&format!("results-up-{k}.png"));
     }
+    // An end with hold elsewhere (Settings > Looks: hold as large as a board cell, at the right under Next): a race
+    // with a piece held, topped out; the banner stands on the well as it does with hold at the left.
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    back_to_title(&mut b);
+    open_page(&mut b, 2);
+    choose(&mut b, SettingId::HoldSize, 3);
+    choose(&mut b, SettingId::HoldPlace, 3);
+    back_to_title(&mut b);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.focus(2 * ModeId::Carrera as usize);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!((b.screen(), b.app.mode), (Screen::ModeIntro, ModeId::Carrera));
+    b.focus_last();
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play);
+    b.run(1_200);
+    b.line("mark");
+    b.press(46);
+    b.run(300);
+    while b.drop_here() {}
+    ended(&mut b, "ended-hold-right.png", "results-hold-right.png");
     // (Back to the modes, the Title, and Leave)
     b.press(keys::BACKSPACE);
     b.run(400);

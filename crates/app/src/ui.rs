@@ -882,9 +882,19 @@ fn page_h(pages: &Pages, p: usize, n: usize, s: &Sizes) -> i32 {
 /// The pager's room under a page.
 const PAGER_H: i32 = 90;
 
+/// Where a page shorter than its block stands in it, when a list pages (the block is as tall as its tallest page).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageAlign {
+    /// At the top of the items' room, under the divider: a list read from its top (settings, help, records).
+    Top,
+    /// Centred between the divider and the pager: a card of centred lines (the results), so a page of words alone
+    /// or of buttons alone sits in the middle of the frame as the tallest page does.
+    Centre,
+}
+
 /// A whole menu screen as one centred block: the header (the title centred, Back at its right, a rule under),
 /// the items in pages and the pager, in the ornate frame, the wallpaper around. Returns the pages it laid out and
-/// the block's frame.
+/// the block's frame. A page shorter than the block stands at its top (`draw_menu_aligned` for the other way).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_menu(
     host: &mut dyn Host,
@@ -895,6 +905,22 @@ pub fn draw_menu(
     w: i32,
     h: i32,
     deco: Deco,
+) -> (Pages, Rect) {
+    draw_menu_aligned(host, title, back, items, pos, w, h, deco, PageAlign::Top)
+}
+
+/// `draw_menu`, a page shorter than the block standing in it as `align` says.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_menu_aligned(
+    host: &mut dyn Host,
+    title: &str,
+    back: &str,
+    items: &[Item],
+    pos: &mut Pos,
+    w: i32,
+    h: i32,
+    deco: Deco,
+    align: PageAlign,
 ) -> (Pages, Rect) {
     let s = Sizes::read(host);
     let words_first = *pos == Pos::WORDS_FIRST;
@@ -933,11 +959,43 @@ pub fn draw_menu(
     y += s.button_h + s.gap;
     host.divider(x, y, cw);
     y += 10 + s.gap;
-    draw_items(host, items, pos, &pages, x, y, cw, &s);
+    // (a page shorter than the tallest: at the top of the items' room, or centred in it, so as far under the
+    // divider as over the pager; the frame and the pager stand still either way)
+    let spare = items_h - page_h(&pages, page, items.len(), &s);
+    let top = if align == PageAlign::Centre { y + spare.max(0) / 2 } else { y };
+    draw_items(host, items, pos, &pages, x, top, cw, &s);
     if paged {
         host.pager(PREV_ID, NEXT_ID, x, b.inner.bottom() - PAGER_H, cw, page as i32, pages.count() as i32);
     }
     (pages, b.frame)
+}
+
+/// The room a menu pass left around the page it drew, where its list pages: from the divider's foot to the top of
+/// the first item drawn under it, and from the foot of the last to the pager. None when the pass drew no pager.
+#[cfg(test)]
+pub(crate) fn page_margins(commands: &[crate::abi::Cmd]) -> Option<(i32, i32)> {
+    use crate::abi::Cmd;
+    let divider = commands.iter().find_map(|c| match *c {
+        Cmd::Element { kind: "divider", y, h, .. } => Some(y + h),
+        _ => None,
+    })?;
+    let pager = commands.iter().find_map(|c| match *c {
+        Cmd::Element { kind: "pager", y, .. } => Some(y),
+        _ => None,
+    })?;
+    let (mut top, mut bottom) = (i32::MAX, i32::MIN);
+    for c in commands {
+        let (y, h) = match *c {
+            Cmd::KitText { y, h, .. } => (y, h),
+            Cmd::Element { kind, y, h, .. } if kind != "divider" && kind != "pager" => (y, h),
+            _ => continue,
+        };
+        if y >= divider && y + h <= pager {
+            top = top.min(y);
+            bottom = bottom.max(y + h);
+        }
+    }
+    (top <= bottom).then_some((top - divider, pager - bottom))
 }
 
 /// A panel: items alone (no header, one page) as one centred block `max_w` wide at most, in the ornate frame,
@@ -1099,6 +1157,45 @@ mod tests {
         let (pages, _) = draw_menu(&mut h, "T", "Back", &it2, &mut p, 1200, 900, Deco::FRAME);
         assert_eq!((p.focus, p.browsing), (13, false));
         assert!(pages.page_of(13) > 0);
+    }
+
+    /// Where a list pages, its block is as tall as its tallest page. A shorter page stands at the top of the items'
+    /// room (`PageAlign::Top`, a list read from its top), or centred between the divider and the pager
+    /// (`PageAlign::Centre`, the results: a page of words alone or of buttons alone in the middle of the frame), as
+    /// far under the one as over the other; on every page, the frame standing still.
+    #[test]
+    fn a_shorter_page_is_centred_where_the_menu_asks() {
+        let mut it: Vec<Item> = vec![Item::heading("Goal reached").centred(), Item::big("0:05.600")];
+        it.extend((0..8).map(|k| Item::small(format!("statistic {k}")).centred()));
+        it.push(Item::button("Again", true));
+        it.extend(["Watch", "Records", "Menu"].map(|l| Item::button(l, false)));
+        let mut h = RecHost::new(1200, 900);
+        let s = Sizes::read(&mut h);
+        for align in [PageAlign::Top, PageAlign::Centre] {
+            let mut p = Pos::WORDS_FIRST;
+            let mut frame = None;
+            let mut margins = Vec::new();
+            loop {
+                h.begin_call();
+                let (pages, b) = draw_menu_aligned(&mut h, "T", "Back", &it, &mut p, 1200, 900, Deco::FRAME, align);
+                assert!(pages.count() > 2, "{align:?}: {} pages", pages.count());
+                assert_eq!(*frame.get_or_insert(b), b, "{align:?}: the frame moved with the page");
+                let page = pages.page_of(p.focus);
+                let (above, below) = page_margins(&h.commands).expect("a page between the divider and the pager");
+                match align {
+                    PageAlign::Top => assert_eq!(above, s.gap, "page {page}: {above} above, {below} below"),
+                    PageAlign::Centre => {
+                        assert!((above - below).abs() <= 1, "page {page}: {above} above, {below} below")
+                    }
+                }
+                margins.push((above, below));
+                if tap(&it, &mut p, &pages, NEXT_ID) == Ev::None {
+                    break;
+                }
+            }
+            // (and a page shorter than the tallest was among them)
+            assert!(margins.iter().any(|&(a, b)| a + b > 2 * s.gap + 8), "{align:?}: {margins:?}");
+        }
     }
 
     #[test]

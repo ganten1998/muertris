@@ -2402,7 +2402,8 @@ fn the_well_is_its_grid_and_cells_alone() {
 /// The results in every state, at every body size, are one block centred on the body: a new best, a place on the
 /// board, no place, custom rules with the longest statistics (in Spanish), and no result at all (Menu alone, under
 /// the mode's name). Where they page (the small window), they open on the result's page, Enter there plays again,
-/// and Up and Down read every page with keys alone: the result, the statistics and every button.
+/// and Up and Down read every page with keys alone: the result, the statistics and every button; each page,
+/// shorter than the frame or not, centred in it between the divider and the pager.
 #[test]
 fn the_results_are_centred_in_every_state_and_read_by_keys() {
     use crate::text::Str;
@@ -2453,18 +2454,30 @@ fn the_results_are_centred_in_every_state_and_read_by_keys() {
             // (the result's words are on the page the results open on)
             assert!(drawn(&r, &items[0].label) && drawn(&r, &items[1].label), "{at}: the result is not shown");
             let pages = r.app.pages.clone();
+            // (the small window pages them: the case the keys and the centring of each page are read on)
+            assert!((w, h) != (1200, 900) || pages.count() > 1, "{at}: one page");
             if pages.count() == 1 {
                 assert_eq!(filled(&r.h), [text(&r, Str::Again)], "{at}");
             } else {
                 let pos = r.app.pos[Screen::Results as usize];
                 assert!(pos.browsing && pages.page_of(pos.focus) == 0, "{at}: opened at {pos:?}");
                 assert!(filled(&r.h).is_empty(), "{at}: nothing on the result's page is focused");
+                // (each page centred in the frame, between the divider and the pager, the shorter ones too)
+                let centred = |r: &Rig, page: usize| {
+                    let (above, below) = ui::page_margins(&r.h.commands).expect("a page and its pager");
+                    assert!((above - below).abs() <= 1, "{at}: page {page}: {above} px above, {below} below");
+                };
+                centred(&r, 0);
                 // (Down: every page in turn, its block standing still; then Up back to the result)
                 let mut seen = vec![0];
                 for _ in 0..items.len() {
-                    r.menu(MenuKey::Down);
+                    // (a key that moved nothing owes no pass: past Menu)
+                    let drew = r.menu(MenuKey::Down) != 0;
                     assert_eq!(r.app.block, Some(b), "{at}: the block moved");
                     let p = r.app.pages.page_of(r.app.focus());
+                    if drew {
+                        centred(&r, p);
+                    }
                     if seen.last() != Some(&p) {
                         seen.push(p);
                     }
