@@ -2062,12 +2062,20 @@ rectangles, so a wallpaper stays under 900 of a pass's 2,500 commands at any bod
 has none (the board is behind it), and neither has play (8.4).
 
 **Grays at full depth.** A fast refresh shows a gray as black or white, so a pass that may be refreshed fast
-draws no wallpaper and no shade of the logo. A pass may be fast when it is drawn in the same call as a play pass
-(a run's end, a pause, a restart: `screens::draw_chained`), or, on a host whose `KEYS_FAST` answers 1, within 2 s
-(`GRAYS_WAIT_MS`) of the last play pass or of the last such menu pass (a menu key there is refreshed as a key in
-play is). Such a pass draws the block and its frame, and asks for a pass in 2 s when its screen owes grays (a
-wallpaper on any menu but the pause card, a shade in the Title's logo); that pass, at full depth, adds them
-(`grays_wait_for_a_pass_at_full_depth`).
+adds no gray: no motif of the wallpaper and no shade of the logo that the last pass did not draw. Grimoire
+refreshes a pass fast while the app animates, within its pause (1.5 s with the pen near) of the app's last fast
+refresh or of the last pass the app asked for that refreshed anything, whatever that pass's own depth (KIT.md,
+"How a pass follows input"). So a pass may be fast when it is drawn in the same call as a play pass (a run's end,
+a pause, a restart: `screens::draw_chained`), or, on a host whose `KEYS_FAST` answers 1, within 2 s
+(`GRAYS_WAIT_MS`) of the last play pass, of the last such menu pass, or of the last pass that answered one a menu
+asked for (a menu key there is refreshed as a key in play is). Such a pass draws the block and its frame, keeps
+the last pass's grays where it still has room for them (the motifs clear of both the last pass's block and its
+own, the logo's shades where the last pass drew the banner), and asks for a pass in 2 s when it held any back; that
+pass, at full depth, adds them (`grays_wait_for_a_pass_at_full_depth`).
+`a_pass_the_host_may_refresh_fast_adds_no_gray` plays the host's rules over a run's end, menus, the passes asked
+for, a wallpaper changed and a capture that times out, and checks every pass the host would refresh fast; the case
+it was written for is a mode opened 100 ms after the pass that drew the wallpaper, its block smaller than Mode
+select's.
 
 **The logo** (the Title). `brand::LOGO` holds the wordmark as rows of block characters; the cell banner
 (`render::banner`) draws them as pixel cells, each character a cell `c` wide and `2c` high cut in quarters: a full
@@ -2089,11 +2097,16 @@ high: both themes centre a button's lone label, where the kit's `row` sets its l
 so every label in the stack is centred and no menu row has an icon (a record without a replay is drawn disabled).
 The lines under them (a mode's description, the results, the pause card's hint, About) are centred; a line of
 chips without a label is centred; selects, rows with a switch, the controls grid and help's paragraphs use the
-whole column. The focused row is drawn with style 1 (selected), and **only the focused button is ever filled**
-(0.3.0): a primary button without the focus (Resume, Start, Again) is drawn plain, since both themes draw the
-primary style as they draw the selected one, and two filled buttons read as two focuses (the owner saw Resume
-stay black on the pause card with the focus on Quit to menu). A screen that opens on its primary button asks for
-it by `Pos::PRIMARY`, and a pause always opens on Resume (`the_focus_alone_is_filled_on_pause_intro_and_results`).
+whole column. The focused row is drawn with style 1 (selected), and **only the focus is ever filled** (0.3.0): a
+primary button without the focus (Resume, Start, Again) is drawn plain, since both themes draw the primary style
+as they draw the selected one, and two filled buttons read as two focuses (the owner saw Resume stay black on the
+pause card with the focus on Quit to menu). The kit fills a selected chip the same way, so a line of chips fills
+its chosen chip only while the focus is on that line; with the focus elsewhere the chosen chip is drawn plain with
+a bar in ink under its label (an intro's variant, the records' mode, board and rules), and a line with no chip
+chosen shows its focus by the ring (`only_the_focus_fills_a_chip`). A screen that opens on its primary button
+asks for it by `Pos::PRIMARY`: a pause always opens on Resume, and the results on Again whatever the last results
+were left on, as their Again moves with the lines above it (`the_focus_alone_is_filled_on_pause_intro_and_results`,
+`the_results_open_on_again_after_every_run`).
 A typed setting's row is its label at the left and the kit's `field` at the right (two fifths of the row, 300 to
 520 px), ringed when focused. Menus are refreshed as Grimoire's own screens are (`Ui`, with its flash every
 thirtieth).

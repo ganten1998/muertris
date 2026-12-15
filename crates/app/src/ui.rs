@@ -602,7 +602,8 @@ fn draw_item(
                 }
             } else {
                 // (the chips fall into lines as `height` counts them; a line of chips with no label is centred, as
-                // the buttons are)
+                // the buttons are. Only the focus is filled: the chosen chip is filled while its line has the
+                // focus, as a cursor chip is, and is otherwise drawn plain with a bar under its label)
                 let widths: Vec<i32> = chips.iter().map(|c| chip_w(host, c)).collect();
                 let mut lines: Vec<(usize, usize, i32)> = Vec::new();
                 let (mut from, mut lw) = (0, 0);
@@ -617,13 +618,18 @@ fn draw_item(
                 for (from, to, lw) in lines {
                     cx = if it.label.is_empty() { x0 + ((room - lw) / 2).max(0) } else { x0 };
                     for k in from..to {
-                        host.chip(sub_id(i, k), cx, cy, widths[k], s.chip_h, &chips[k], *sel == Some(k));
+                        let chosen = *sel == Some(k);
+                        host.chip(sub_id(i, k), cx, cy, widths[k], s.chip_h, &chips[k], chosen && focused);
+                        if chosen && !focused {
+                            chosen_bar(host, cx, cy, widths[k], s.chip_h, s);
+                        }
                         cx += widths[k] + s.gap / 2;
                     }
                     cy += s.chip_h + s.row_gap;
                 }
             }
-            if focused && !*cursor {
+            // (a line with no chip chosen shows its focus by the ring)
+            if focused && !*cursor && !sel.is_some_and(|k| k < chips.len()) {
                 ring(host, x, y, w, h, s);
             }
         }
@@ -644,6 +650,14 @@ fn draw_item(
     }
 }
 
+/// The mark of a line's chosen chip while the focus is elsewhere: a bar in ink under its label, clear of the chip's
+/// rounded ends. The value chosen shows, and the kit's fill, which reads as the focus, stays the focus's alone.
+fn chosen_bar(host: &mut dyn Host, x: i32, y: i32, w: i32, h: i32, s: &Sizes) {
+    let t = (h / 14).max(3);
+    let bw = (w - h).max(w / 3);
+    host.fill_rect(x + (w - bw) / 2, y + h - h / 6 - t, bw, t, s.ink);
+}
+
 /// A field's width in a row `w` wide: two fifths of it, 300 to 520 px.
 fn field_w(w: i32) -> i32 {
     (w * 2 / 5).clamp(300.min(w), 520.min(w))
@@ -651,19 +665,68 @@ fn field_w(w: i32) -> i32 {
 
 // ---- the centred block, its frame and the wallpaper ----
 
+/// The grays a pass drew (DESIGN.md 8.8): the next pass, if the host may refresh it fast, draws none but these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Grays {
+    /// The wallpaper.
+    pub wall: Option<Wall>,
+    /// The logo's shades: where the Title drew its banner, and the cell (`title::draw`).
+    pub shades: Option<(i32, i32, i32)>,
+}
+
+impl Grays {
+    pub const NONE: Grays = Grays { wall: None, shades: None };
+}
+
+/// A wallpaper as a pass drew it: its kind on a body, a motif wherever it keeps clear of `clear`
+/// (`ornaments::wallpaper`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wall {
+    pub kind: Wallpaper,
+    pub body: (i32, i32),
+    pub clear: Rect,
+}
+
 /// What a menu screen's block is drawn with besides its items: the ornate frame always, and the wallpaper the
-/// settings choose around it when the pass may draw grays (DESIGN.md 8.8).
+/// settings choose around it (DESIGN.md 8.8). A pass at full depth draws all of its grays (the wallpaper, the
+/// logo's shades). A pass the host may refresh fast, which shows a gray it adds as black or white, adds none: it
+/// draws only those of the last pass that it still has room for (`screens::draw` decides, and asks for a pass that
+/// adds the rest later).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Deco {
     pub wallpaper: Wallpaper,
-    /// Whether the pass may draw grays: false in a pass the host may refresh fast, which shows a gray as black or
-    /// white (`screens::draw` decides, and asks for a pass that adds them later).
+    /// Whether the pass may add grays: false in a pass the host may refresh fast.
     pub grays: bool,
+    /// The grays the last pass drew, which a pass that may add none keeps where it still has room for them.
+    pub kept: Grays,
 }
 
 impl Deco {
     /// The frame alone.
-    pub const FRAME: Deco = Deco { wallpaper: Wallpaper::None, grays: true };
+    pub const FRAME: Deco = Deco { wallpaper: Wallpaper::None, grays: true, kept: Grays::NONE };
+
+    /// The wallpaper around a block's `frame` (`unit` its design pixel) on `body`, as this pass draws it: its kind,
+    /// and the two rectangles its motifs keep clear of. One is the block with its ornaments. In a pass that may add
+    /// no gray the other is what the last pass's motifs kept clear of, so it draws none the last did not; such a
+    /// pass draws no wallpaper when the last drew none, or another, or on another body. None when it draws none.
+    pub fn wall(&self, frame: Rect, unit: i32, body: (i32, i32)) -> Option<(Wallpaper, [Rect; 2])> {
+        if self.wallpaper == Wallpaper::None {
+            return None;
+        }
+        let out = ornaments::frame_outer(unit);
+        let keep = Rect::new(frame.x - out, frame.y - out, frame.w + 2 * out, frame.h + 2 * out);
+        if self.grays {
+            return Some((self.wallpaper, [keep, keep]));
+        }
+        let last = self.kept.wall.filter(|l| l.kind == self.wallpaper && l.body == body)?;
+        Some((self.wallpaper, [keep, last.clear]))
+    }
+
+    /// Whether the logo's shades are drawn with the banner at `at` (its place and cell): at full depth, or where the
+    /// last pass drew them.
+    pub fn shades(&self, at: (i32, i32, i32)) -> bool {
+        self.grays || self.kept.shades == Some(at)
+    }
 }
 
 /// A block centred on the body: its frame's rectangle and the room inside for its content.
@@ -711,25 +774,16 @@ pub fn block_w(w: i32, h: i32, s: &Sizes) -> i32 {
     (cw - 2 * pad).min(room).max(1)
 }
 
-/// Draws a block's frame on paper, and around it and clear of `clear` the wallpaper when the pass may draw grays.
-/// `paper` fills the block first (the pause card's, over the board). Returns whether it left a wallpaper out.
-pub fn draw_block(host: &mut dyn Host, b: &Block, deco: Deco, clear: &[Rect], paper: bool, s: &Sizes) -> bool {
-    let body = b.body;
+/// Draws a block's frame on paper, and around it the wallpaper as the pass may draw it (`Deco::wall`). `paper`
+/// fills the block first (the pause card's, over the board).
+pub fn draw_block(host: &mut dyn Host, b: &Block, deco: Deco, paper: bool, s: &Sizes) {
     if paper {
         host.fill_rect(b.frame.x, b.frame.y, b.frame.w, b.frame.h, s.paper);
     }
     ornaments::frame(host, b.frame, b.unit, s.ink, s.paper);
-    if deco.wallpaper == Wallpaper::None {
-        return false;
+    if let Some((kind, keep)) = deco.wall(b.frame, b.unit, b.body) {
+        ornaments::wallpaper(host, kind, b.body.0, b.body.1, &keep, s.wall, s.paper);
     }
-    if !deco.grays {
-        return true;
-    }
-    let out = ornaments::frame_outer(b.unit);
-    let mut keep = vec![Rect::new(b.frame.x - out, b.frame.y - out, b.frame.w + 2 * out, b.frame.h + 2 * out)];
-    keep.extend_from_slice(clear);
-    ornaments::wallpaper(host, deco.wallpaper, body.0, body.1, &keep, s.wall, s.paper);
-    false
 }
 
 /// The height of page `p`'s items, their gaps between.
@@ -772,7 +826,7 @@ pub fn draw_menu(
     };
     let pager_h = if paged { s.gap + PAGER_H } else { 0 };
     let b = block(w, h, cw, head_h + items_h + pager_h, &s);
-    draw_block(host, &b, deco, &[], false, &s);
+    draw_block(host, &b, deco, false, &s);
     let (x, mut y) = (b.inner.x, b.inner.y);
     // The header: Back at the right, the title centred on the block (as far from its left as Back's from its
     // right), a rule under.
@@ -802,7 +856,7 @@ pub fn draw_panel(host: &mut dyn Host, items: &[Item], pos: &Pos, w: i32, h: i32
     // (a panel is one page: what does not fit is cut at the foot)
     pages.starts.truncate(1);
     let b = block(w, h, cw, page_h(&pages, 0, items.len(), &s).min(room), &s);
-    draw_block(host, &b, deco, &[], false, &s);
+    draw_block(host, &b, deco, false, &s);
     draw_items(host, items, pos, &pages, b.inner.x, b.inner.y, cw, &s);
     b.frame
 }
@@ -949,6 +1003,65 @@ mod tests {
         let it = vec![Item::row("A"), Item::button("Start", true), Item::button("B", false)];
         settle(&it, &mut p);
         assert_eq!(p.focus, 1);
+    }
+
+    /// A line of chips fills its chosen chip only while the line has the focus, as a line of cursor chips fills
+    /// the chip under its cursor, and then has no ring. With the focus elsewhere the chosen chip is drawn plain,
+    /// a bar in ink inside it under its label, so the screen's one filled element is the focus.
+    #[test]
+    fn only_the_focus_fills_a_chip() {
+        let it = vec![
+            Item::chips("", vec!["20 lines".into(), "40 lines".into(), "100 lines".into()], Some(1)),
+            Item::button("Start", true),
+        ];
+        for (w, ht) in [(1860, 2480), (2480, 1860), (1404, 1872), (1200, 900)] {
+            for focus in [0, 1] {
+                let mut h = RecHost::new(w, ht);
+                let mut p = Pos { focus, ..Pos::default() };
+                draw_menu(&mut h, "T", "Back", &it, &mut p, w, ht, Deco::FRAME);
+                let chips: Vec<(i32, Rect)> = h
+                    .commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        Cmd::Element { kind: "chip", x, y, w, h, style: st, .. } => {
+                            Some((*st, Rect::new(*x, *y, *w, *h)))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(chips.len(), 3);
+                let filled: Vec<usize> = (0..3).filter(|&k| chips[k].0 == 1).collect();
+                let bars: Vec<Rect> = h
+                    .commands
+                    .iter()
+                    .filter_map(|c| match *c {
+                        Cmd::FillRect { x, y, w, h, gray: 0 } => Some(Rect::new(x, y, w, h)),
+                        _ => None,
+                    })
+                    .filter(|r| chips.iter().any(|(_, c)| c.overlaps(r)))
+                    .collect();
+                let rings = h.commands.iter().filter(|c| matches!(c, Cmd::Element { kind: "frame", .. })).count();
+                let start_filled = h
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, Cmd::Element { kind: "button", label, style: 1, .. } if label == "Start"));
+                if focus == 0 {
+                    assert_eq!((filled, bars.len(), rings, start_filled), (vec![1], 0, 0, false), "{w}x{ht}");
+                } else {
+                    assert_eq!((filled, bars.len(), rings, start_filled), (vec![], 1, 0, true), "{w}x{ht}");
+                    // (the bar lies inside the chosen chip, under its middle, clear of its rounded ends)
+                    let (c, b) = (chips[1].1, bars[0]);
+                    assert!(c.holds(&b) && b.y > c.y + c.h / 2, "{w}x{ht}: {b:?} in {c:?}");
+                    assert!(b.x >= c.x + c.h / 2 && b.right() <= c.right() - c.h / 2, "{w}x{ht}: {b:?} in {c:?}");
+                }
+            }
+        }
+        // (a line with no chip chosen shows its focus by the ring)
+        let it = vec![Item::chips("", vec!["a".into(), "b".into()], None), Item::button("B", false)];
+        let mut h = RecHost::new(1860, 2480);
+        let mut p = Pos::default();
+        draw_menu(&mut h, "T", "Back", &it, &mut p, 1860, 2480, Deco::FRAME);
+        assert_eq!(h.commands.iter().filter(|c| matches!(c, Cmd::Element { kind: "frame", .. })).count(), 1);
     }
 
     /// A menu's block is centred both ways, at every body size, on one page and on each page of a long list (its

@@ -401,6 +401,9 @@ fn finish(app: &mut App, host: &mut dyn Host) {
     app.save.suspended = None;
     crate::persist::write(host, &mut app.save);
     app.result = Some(crate::screens::results::Finished { outcome, stats, rank: saved.rank, replay });
+    // (a new result opens on Again, never on the place the last results were left at: the lines above the buttons
+    // differ from run to run. A return from Records or a replay keeps its place)
+    app.pos[Screen::Results as usize] = crate::ui::Pos::PRIMARY;
 }
 
 /// The words for the end of a run that the curtain shows, for a replay watched or a live run.

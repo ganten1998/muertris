@@ -1578,8 +1578,8 @@ fn the_number_pad_works_by_touch_and_by_controller() {
     r.press(keys::PAD_SOUTH);
     assert_eq!(typed(&r), "150");
     // (the focused key alone is filled)
-    let filled = filled_buttons(&r.h);
-    assert_eq!(filled, ["0"]);
+    let lit = filled(&r.h);
+    assert_eq!(lit, ["0"]);
     r.press(keys::PAD_START);
     assert_eq!(r.screen(), "settings-page");
     assert_eq!(r.app.save.settings.get(SettingId::Das), 150);
@@ -1652,8 +1652,9 @@ fn a_value_out_of_range_is_refused_and_the_pad_stays_open() {
     assert!(r.h.texts().contains(&"Fuera de rango: 50 a 500 ms"), "{:?}", r.h.texts());
 }
 
-/// The labels of the buttons drawn filled (selected or primary) in the last pass.
-fn filled_buttons(h: &RecHost) -> Vec<String> {
+/// The labels of the elements drawn filled in the last pass: buttons and rows drawn as buttons, selected or
+/// primary, and chips drawn selected (the kit fills them all as it fills the focus).
+fn filled(h: &RecHost) -> Vec<String> {
     h.commands
         .iter()
         .filter_map(|c| match c {
@@ -1662,6 +1663,7 @@ fn filled_buttons(h: &RecHost) -> Vec<String> {
             {
                 Some(label.clone())
             }
+            Cmd::Element { kind: "chip", label, style: 1, .. } => Some(label.clone()),
             _ => None,
         })
         .collect()
@@ -1672,8 +1674,9 @@ fn rings(h: &RecHost) -> usize {
     h.commands.iter().filter(|c| matches!(c, Cmd::Element { kind: "frame", .. })).count()
 }
 
-/// On the pause card, the intro and the results, with the focus moved off the primary button (Resume, Start,
-/// Again), one thing alone shows the focus: the button it is on, filled, or the ring around an option.
+/// On the pause card, the intro, the results and the records, wherever the focus is, one thing alone shows it:
+/// the button or chip it is on, filled, or the ring around an option. A primary button (Resume, Start, Again)
+/// without the focus is plain, and a chosen chip without it (an intro's variant, a board) is plain with a bar.
 #[test]
 fn the_focus_alone_is_filled_on_pause_intro_and_results() {
     let text = |r: &Rig, s| crate::text::text(r.app.lang, s).to_string();
@@ -1683,10 +1686,10 @@ fn the_focus_alone_is_filled_on_pause_intro_and_results() {
     r.pass();
     r.press(keys::F1);
     assert_eq!(r.screen(), "pause");
-    assert_eq!(filled_buttons(&r.h), [text(&r, crate::text::Str::Resume)]);
+    assert_eq!(filled(&r.h), [text(&r, crate::text::Str::Resume)]);
     for (k, want) in [(1, crate::text::Str::Restart), (2, crate::text::Str::QuitToMenu)] {
         r.focus_on(k);
-        assert_eq!(filled_buttons(&r.h), [text(&r, want)], "pause, focus on {k}");
+        assert_eq!(filled(&r.h), [text(&r, want)], "pause, focus on {k}");
         assert_eq!(rings(&r.h), 0);
     }
     // Resumed and paused again, the card opens on Resume, not on the row it was left on.
@@ -1696,25 +1699,47 @@ fn the_focus_alone_is_filled_on_pause_intro_and_results() {
     r.pass();
     r.press(keys::F1);
     assert_eq!(r.screen(), "pause");
-    assert_eq!(filled_buttons(&r.h), [text(&r, crate::text::Str::Resume)], "a second pause");
+    assert_eq!(filled(&r.h), [text(&r, crate::text::Str::Resume)], "a second pause");
     r.focus_on(2);
-    // Quit to menu: the intro, on Start; up onto an option: no button filled, a ring.
+    // Quit to menu: the intro, on Start (the chosen variant chip plain); up onto an option: nothing filled, a
+    // ring; up to the variants: their chosen chip filled, no ring.
     r.menu(MenuKey::Act);
     assert_eq!(r.screen(), "mode-intro");
-    assert_eq!(filled_buttons(&r.h), [text(&r, crate::text::Str::Start)]);
+    let m = r.app.mode;
+    let chosen = screens::modes::variant_label(&r.app, m, play::variant_of(&r.app.save.settings, m) as usize);
+    assert_eq!(filled(&r.h), [text(&r, crate::text::Str::Start)]);
     r.menu(MenuKey::Up);
-    assert!(filled_buttons(&r.h).is_empty(), "the intro with the focus off Start: {:?}", filled_buttons(&r.h));
+    assert!(filled(&r.h).is_empty(), "the intro with the focus on an option: {:?}", filled(&r.h));
     assert_eq!(rings(&r.h), 1);
+    let items = screens::items(&r.app, &mut r.h);
+    let variants = items.iter().position(|it| matches!(it.kind, ui::Kind::Chips { .. })).expect("the variants");
+    r.focus_on(variants);
+    assert_eq!(filled(&r.h), [chosen.as_str()], "the intro with the focus on the variants");
+    assert_eq!(rings(&r.h), 0);
     r.menu(MenuKey::Back);
     r.menu(MenuKey::Back);
     // The results: on Again, then on each other button.
     end_a_run(&mut r);
     assert_eq!(r.screen(), "results");
-    assert_eq!(filled_buttons(&r.h), [text(&r, crate::text::Str::Again)]);
+    assert_eq!(filled(&r.h), [text(&r, crate::text::Str::Again)]);
     for s in [crate::text::Str::WatchReplay, crate::text::Str::Records, crate::text::Str::Menu] {
         let i = r.item(&text(&r, s));
         r.focus_on(i);
-        assert_eq!(filled_buttons(&r.h), [text(&r, s)], "results, focus on {s:?}");
+        assert_eq!(filled(&r.h), [text(&r, s)], "results, focus on {s:?}");
+    }
+    // The records: three lines of chips, each with a chip chosen; the focus on one fills that line's chosen chip
+    // alone.
+    let records = r.item(&text(&r, crate::text::Str::Records));
+    r.focus_on(records);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "records");
+    assert_eq!(r.app.board.mode, m);
+    let mode = play::mode_name(r.app.lang, m).to_string();
+    let standard = text(&r, crate::text::Str::Standard);
+    for (k, want) in [(0, mode), (1, chosen), (2, standard)] {
+        r.focus_on(k);
+        assert_eq!(filled(&r.h), [want], "records, focus on line {k}");
+        assert_eq!(rings(&r.h), 0);
     }
 }
 
@@ -1848,9 +1873,9 @@ fn every_wallpaper_stays_within_the_budget_at_the_largest_size() {
     );
 }
 
-/// A pass that may be refreshed fast draws no gray: the results a play pass leaves for in the same call show no
-/// wallpaper and ask for a pass, which, at full depth, adds it. On a host that refreshes keys fast, a menu key's
-/// pass soon after play does the same; long after, it draws the wallpaper at once.
+/// A pass that may be refreshed fast adds no gray: the results a play pass leaves for in the same call show no
+/// wallpaper (play's pass had none) and ask for a pass, which, at full depth, adds it. On a host that refreshes keys
+/// fast, a menu key's pass soon after play does the same; long after, it draws the wallpaper at once.
 #[test]
 fn grays_wait_for_a_pass_at_full_depth() {
     let mut r = Rig::new(1860, 2480);
@@ -1906,4 +1931,271 @@ fn grays_wait_for_a_pass_at_full_depth() {
     r.app.fast_at = Some(r.h.clock as u32);
     r.menu(MenuKey::Back);
     assert_eq!((wall_rects(&r.h), r.h.redraw), (0, None));
+}
+
+/// A new result opens on Again, wherever the last results were left: a race that makes the board (Again under a
+/// "New best" line), Enter on Again, and a race that tops out and makes no record (Again a line higher, Watch
+/// replay where Again was). Enter there plays again, as DESIGN.md says.
+#[test]
+fn the_results_open_on_again_after_every_run() {
+    use crate::bot::Bot;
+    use crate::text::Str;
+    let text = |b: &Bot, s| crate::text::text(b.app.lang, s).to_string();
+    let again_at = |b: &mut Bot| {
+        let label = crate::text::text(b.app.lang, Str::Again);
+        screens::items(&b.app, &mut b.h).iter().position(|it| it.label == label).expect("Again")
+    };
+    let mut b = Bot::new("results");
+    b.intro(ModeId::Carrera as usize);
+    // (20 lines: up past the gravity option to the variant chips, Left)
+    b.press(keys::UP);
+    b.press(keys::UP);
+    b.press(keys::LEFT);
+    b.focus_last();
+    b.begin();
+    while b.piece() {}
+    b.await_results();
+    assert_eq!(b.app.result.as_ref().and_then(|f| f.rank), Some(0), "the first race makes the board");
+    let first = again_at(&mut b);
+    assert_eq!(b.app.focus(), first);
+    assert_eq!(filled(&b.h), [text(&b, Str::Again)]);
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play);
+    b.run(1_200);
+    while b.drop_here() {}
+    b.await_results();
+    assert_eq!(b.app.result.as_ref().and_then(|f| f.rank), None, "a race that tops out makes no record");
+    let second = again_at(&mut b);
+    assert!(second < first, "Again is a line higher ({second}, was {first})");
+    assert_eq!(b.app.focus(), second, "the results open on Again");
+    assert_eq!(filled(&b.h), [text(&b, Str::Again)]);
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play, "Enter plays again");
+}
+
+/// Grimoire's refresh of an app's passes on a host whose KEYS_FAST is 1, with the pen near, the longest pause
+/// (KIT.md, "How a pass follows input"; `apphost_tick`). While the app animates, a pass is refreshed fast, and a
+/// gray it adds shows as black or white. The app animates within the pause of its last fast refresh, or of its
+/// last asked-for pass that refreshed something, whatever that pass's depth, and while what fast refreshes covered
+/// waits for its clean. `Panel::pass` asserts that no pass refreshed fast adds a gray.
+#[derive(Default)]
+struct Panel {
+    /// The app's last fast refresh, or asked-for pass that refreshed something (the host's `quick_at`).
+    quick_at: Option<i64>,
+    /// What the clean of fast refreshes waits from: the last fast refresh, or a pass in the pause that changed
+    /// nothing, which holds the clean back.
+    worn_at: Option<i64>,
+    /// When the pass the app asked for comes due.
+    due: Option<i64>,
+    /// The last pass's commands.
+    last: Vec<Cmd>,
+    /// The passes refreshed fast, and the passes asked for.
+    fast: usize,
+    asked: usize,
+}
+
+/// The editor's pause before a clean with the pen near: within it of a fast refresh, a pass is refreshed fast.
+const PAUSE_NEAR_MS: i64 = 1_500;
+
+/// The grays of a pass: every rectangle the app filled or outlined in neither ink nor paper (the wallpaper's
+/// motifs, the logo's shades).
+fn grays_of(commands: &[Cmd]) -> Vec<Cmd> {
+    commands
+        .iter()
+        .filter(
+            |c| matches!(c, Cmd::FillRect { gray, .. } | Cmd::OutlineRect { gray, .. } if *gray != 0 && *gray != 255),
+        )
+        .cloned()
+        .collect()
+}
+
+impl Panel {
+    /// The pass the rig just drew, one the app asked for (`asked`) or one input owed (`what` says which).
+    fn pass(&mut self, r: &Rig, asked: bool, what: &str) {
+        let now = r.h.clock;
+        let within = |t: Option<i64>| t.is_some_and(|t| now - t < PAUSE_NEAR_MS);
+        let (quick, owed) = (within(self.quick_at), within(self.worn_at));
+        let fast = quick || owed;
+        let changed = r.h.commands != self.last;
+        if fast {
+            self.fast += 1;
+            let was = grays_of(&self.last);
+            for g in grays_of(&r.h.commands) {
+                assert!(was.contains(&g), "{what}, at {now} ms on {}, refreshed fast, adds {g:?}", r.screen());
+            }
+        }
+        if changed {
+            if fast || asked {
+                self.quick_at = Some(now);
+            }
+            if fast {
+                self.worn_at = Some(now);
+            }
+        } else if quick && owed {
+            self.worn_at = Some(now);
+        }
+        self.asked += usize::from(asked);
+        // (a pass answers the request that is due, whatever brought it; the pass may ask again, and the host keeps
+        // the soonest request)
+        if self.due.is_some_and(|d| d <= now) {
+            self.due = None;
+        }
+        if let Some(ms) = r.h.redraw {
+            let d = now + ms as i64;
+            self.due = Some(self.due.map_or(d, |x| x.min(d)));
+        }
+        self.last = r.h.commands.clone();
+    }
+
+    /// Every pass asked for that comes due by `t`, drawn when it comes due; then the clock at `t`.
+    fn until(&mut self, r: &mut Rig, t: i64) {
+        while let Some(d) = self.due.filter(|&d| d <= t) {
+            r.h.clock = d.max(r.h.clock);
+            r.pass();
+            self.pass(r, true, "a pass asked for");
+        }
+        r.h.clock = r.h.clock.max(t);
+    }
+
+    /// `until` `after` ms on.
+    fn wait(&mut self, r: &mut Rig, after: i64) {
+        self.until(r, r.h.clock + after);
+    }
+
+    /// A key pressed `after` ms on (and the passes asked for before it), and the pass it owes.
+    fn key(&mut self, r: &mut Rig, after: i64, code: u16, what: &str) {
+        self.wait(r, after);
+        if r.press(code) != 0 {
+            self.pass(r, false, what);
+        }
+    }
+
+    /// A tap on hit region `id` `after` ms on, and the pass it owes.
+    fn tap(&mut self, r: &mut Rig, after: i64, id: i32, what: &str) {
+        self.wait(r, after);
+        if r.tap(id) != 0 {
+            self.pass(r, false, what);
+        }
+    }
+
+    /// Up or Down, `after` ms apart, until the focus is on item `i`.
+    fn focus(&mut self, r: &mut Rig, after: i64, i: usize) {
+        for _ in 0..40 {
+            if r.app.focus() == i {
+                return;
+            }
+            let k = if r.app.focus() < i { keys::DOWN } else { keys::UP };
+            self.key(r, after, k, "a focus moved");
+        }
+        panic!("{}: cannot reach item {i}", r.screen());
+    }
+}
+
+/// No pass the host may refresh fast adds a gray, on a host that refreshes a key's pass fast while the app
+/// animates (KEYS_FAST), the pen near. Here the run's end, Menu 1 s on, the passes asked for until the wallpaper is
+/// drawn (a pass asked for that refreshed something, which makes the passes in the pause after it fast whatever its
+/// own depth), and 100 ms after it a mode opened, its block smaller than Mode select's: the motifs Mode select's
+/// block hid are held back, and a pass asked for adds them. Then keys 1.4 s apart; a capture that times out in a
+/// pass asked for, and another opened 1 s after it; from there keys 300 ms apart to Looks, where the wallpaper
+/// changes in a pass refreshed fast. At the end every gray is drawn and nothing more is asked for.
+#[test]
+fn a_pass_the_host_may_refresh_fast_adds_no_gray() {
+    use crate::text::Str;
+    let mut r = Rig::new(1860, 2480);
+    r.h.keys_fast = 1;
+    from_title_to_play(&mut r);
+    r.advance(1_500);
+    r.pass();
+    // (from here the panel as Grimoire refreshes it: play's passes are fast)
+    let mut p = Panel {
+        quick_at: Some(r.h.clock),
+        worn_at: Some(r.h.clock),
+        due: r.h.redraw.map(|ms| r.h.clock + ms as i64),
+        last: r.h.commands.clone(),
+        ..Panel::default()
+    };
+    // The run ends; the results, in play's next pass, have no wallpaper yet.
+    let t = r.app.run.as_mut().map(|run| run.time(r.h.clock as u32)).unwrap_or(0);
+    let run = r.app.run.as_mut().expect("a run");
+    let Driver::Live(s) = &mut run.driver else { panic!("a live run") };
+    s.quit(t);
+    let outcome = s.outcome().cloned().expect("ended");
+    let stats = *s.stats();
+    run.ended = Some((r.h.clock as u32 - play::ENDED_MS, EndWord::Over));
+    r.app.result = Some(screens::results::Finished { outcome, stats, rank: None, replay: None });
+    let due = p.due.expect("play asks for its next pass");
+    p.until(&mut r, due);
+    assert_eq!(r.screen(), "results");
+    assert_eq!(wall_rects(&r.h), 0);
+    // Menu, tapped 1 s on: Mode select. The passes asked for, until one draws the wallpaper.
+    let menu = r.item(crate::text::text(r.app.lang, Str::Menu));
+    p.tap(&mut r, 1_000, menu as i32, "Menu");
+    assert_eq!(r.screen(), "mode-select");
+    let end = r.h.clock + 10_000;
+    while wall_rects(&r.h) == 0 {
+        let d = p.due.expect("a pass asked for, to draw the wallpaper");
+        assert!(d < end, "the wallpaper never came");
+        p.until(&mut r, d);
+    }
+    // 100 ms after that pass, Enter: an intro, refreshed fast, with no new gray, and fewer motifs than it has room
+    // for; it asks for a pass that adds them.
+    let fast = p.fast;
+    p.key(&mut r, 100, keys::ENTER, "a mode opened 100 ms after the wallpaper's pass");
+    assert_eq!(r.screen(), "mode-intro");
+    assert_eq!(p.fast, fast + 1, "the host refreshes that pass fast");
+    let kept = wall_rects(&r.h);
+    assert!(r.h.redraw.is_some(), "the motifs held back are asked for");
+    // Back and Enter 1.4 s apart: each within the pause of the last, fast too.
+    p.key(&mut r, 1_400, keys::BACKSPACE, "Back to Mode select, 1.4 s on");
+    p.key(&mut r, 1_400, keys::ENTER, "the mode again, 1.4 s on");
+    p.wait(&mut r, 10_000);
+    assert_eq!(p.due, None, "nothing more is asked for");
+    assert!(wall_rects(&r.h) > kept, "the pass asked for adds the motifs held back ({kept} kept)");
+    // Controls, every key 300 ms after the last (passes at full depth, so long after the last fast one): a capture
+    // that times out in a pass asked for, and 1 s after it another, cancelled.
+    p.key(&mut r, 2_100, keys::BACKSPACE, "Back to Mode select");
+    p.key(&mut r, 300, keys::BACKSPACE, "Back to the Title");
+    assert_eq!(r.screen(), "title");
+    p.focus(&mut r, 300, 2);
+    p.key(&mut r, 300, keys::ENTER, "Settings");
+    p.focus(&mut r, 300, 4);
+    p.key(&mut r, 300, keys::ENTER, "Controls");
+    assert_eq!(r.screen(), "controls");
+    p.key(&mut r, 300, keys::ENTER, "a capture");
+    assert_eq!(r.screen(), "capture");
+    let due = p.due.expect("the capture asks for a pass at its timeout");
+    p.until(&mut r, due);
+    assert_eq!(r.screen(), "controls", "the capture timed out");
+    let fast = p.fast;
+    p.key(&mut r, 1_000, keys::ENTER, "a capture 1 s after the last timed out");
+    assert_eq!(r.screen(), "capture");
+    assert_eq!(p.fast, fast + 1, "the host refreshes that pass fast");
+    p.key(&mut r, 300, keys::ESC, "the capture cancelled");
+    assert_eq!(r.screen(), "controls");
+    // On to Looks in the same run of keys, all refreshed fast, and another wallpaper: none in that pass, which asks
+    // for one at full depth that draws the new one.
+    p.key(&mut r, 300, keys::BACKSPACE, "Back to Settings");
+    p.focus(&mut r, 300, 2);
+    p.key(&mut r, 300, keys::ENTER, "Looks");
+    assert_eq!(r.screen(), "settings-page");
+    let row = r.item(&settings::setting_label(r.app.lang, setting_def(SettingId::Wallpaper)));
+    p.focus(&mut r, 300, row);
+    let (was, fast) = (r.app.save.settings.get(SettingId::Wallpaper), p.fast);
+    p.key(&mut r, 300, keys::RIGHT, "another wallpaper");
+    assert_ne!(r.app.save.settings.get(SettingId::Wallpaper), was);
+    assert_eq!(p.fast, fast + 1, "the host refreshes the new wallpaper's pass fast");
+    assert_eq!(wall_rects(&r.h), 0, "a pass the host may refresh fast draws no new wallpaper");
+    assert!(r.h.redraw.is_some());
+    p.wait(&mut r, 10_000);
+    assert!(wall_rects(&r.h) > 0, "the new wallpaper is drawn at full depth");
+    // At the end: every gray drawn, nothing asked for, and a pass long after draws the same.
+    p.wait(&mut r, 10_000);
+    assert_eq!(p.due, None);
+    let settled = grays_of(&r.h.commands);
+    r.advance(5_000);
+    r.pass();
+    assert_eq!(grays_of(&r.h.commands), settled, "a pass at full depth adds nothing more");
+    // (a key long after the last fast refresh is refreshed at full depth, and so are the keys after it until a pass
+    // asked for refreshes something: here 30 of the passes are refreshed fast, and 8 are asked for)
+    assert!(p.fast >= 25 && p.asked >= 6, "{} passes refreshed fast, {} asked for", p.fast, p.asked);
 }

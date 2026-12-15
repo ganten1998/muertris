@@ -171,7 +171,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> O
     let with_help = top + keys_h + s.gap + help_h <= room;
     let ch = top + keys_h + if with_help { s.gap + help_h } else { 0 };
     let b = ui::block(w, h, cw, ch, &s);
-    ui::draw_block(host, &b, deco, &[], false, &s);
+    ui::draw_block(host, &b, deco, false, &s);
     let (x, mut y) = (b.inner.x, b.inner.y);
     host.kit_text(x, y, cw, s.line_title, &setting_label(lang, d), role::TITLE, flags::CENTER | flags::FIT);
     y += s.line_title + s.gap;
@@ -349,6 +349,20 @@ mod tests {
         assert_eq!(moved(12, MenuKey::Up), 10);
         assert_eq!(moved(12, MenuKey::Left), 12);
         assert_eq!(moved(10, MenuKey::Left), 9);
+    }
+
+    /// The line under the keys names every controller button the pad takes (`key`): the D-pad, A, X, B and Start.
+    #[test]
+    fn the_help_names_every_controller_button() {
+        use game_play::i18n::Lang;
+        let en = text(Lang::En, Str::KeypadKeys);
+        for w in ["D-pad moves", "A presses", "X deletes", "B cancels", "Start sets"] {
+            assert!(en.contains(w), "{w}: {en}");
+        }
+        let es = text(Lang::Es, Str::KeypadKeys);
+        for w in ["cruceta mueve", "A pulsa", "X borra", "B cancela", "Start fija"] {
+            assert!(es.contains(w), "{w}: {es}");
+        }
     }
 
     #[test]

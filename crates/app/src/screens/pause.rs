@@ -50,7 +50,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) -> Option<Rect> 
     // (the card is paper whatever the board's ink, so the kit's elements read as they do everywhere; its frame is
     // ink and paper alone, and no wallpaper: the board is behind)
     let b = ui::block(w, h, cw, title_h + s.gap + body, &s);
-    ui::draw_block(host, &b, Deco::FRAME, &[], true, &s);
+    ui::draw_block(host, &b, Deco::FRAME, true, &s);
     let (x, y) = (b.inner.x, b.inner.y);
     host.kit_text(x, y, cw, title_h, text(app.lang, Str::Paused), role::TITLE, flags::CENTER);
     ui::draw_items(host, &items, pos, &pages, x, y + title_h + s.gap, cw, &s);

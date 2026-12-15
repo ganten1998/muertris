@@ -220,9 +220,9 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::OutOfRange => ("Out of range:", "Fuera de rango:"),
         Str::KeypadKeys => (
             "Type the digits or press them here. Backspace deletes, Enter sets the value, Esc cancels. With a \
-             controller the D-pad moves, A presses, B cancels and Start sets.",
+             controller the D-pad moves, A presses, X deletes, B cancels and Start sets.",
             "Escribe las cifras o púlsalas aquí. Retroceso borra, Enter fija el valor, Esc cancela. Con un mando, \
-             la cruceta mueve, A pulsa, B cancela y Start fija.",
+             la cruceta mueve, A pulsa, X borra, B cancela y Start fija.",
         ),
         Str::Key1 => ("Key 1", "Tecla 1"),
         Str::Key2 => ("Key 2", "Tecla 2"),

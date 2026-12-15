@@ -120,7 +120,7 @@ pub fn capture_draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: De
         crate::screens::draw(app, host, w, h);
         return app.block;
     }
-    host.request_redraw((CAPTURE_MS - gone) as i32);
+    crate::screens::ask(app, host, CAPTURE_MS - gone);
     let items = capture_items(app, c);
     let none = Pos { focus: items.len(), ..Pos::default() };
     Some(ui::draw_panel(host, &items, &none, w, h, CAPTURE_W, deco))

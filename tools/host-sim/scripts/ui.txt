@@ -566,6 +566,9 @@ run 400
 press 103
 run 400
 png intro-focus-off-start.png
+press 103
+run 400
+png intro-focus-on-variants.png
 press 14
 run 400
 press 14

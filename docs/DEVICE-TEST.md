@@ -71,6 +71,9 @@ With Settings > Shortcuts **off**:
 - [ ] Pause and move the focus to Quit to menu: only Quit to menu is filled black, Resume is drawn plain. Resume,
       pause again: the card opens on Resume. On an intro, with the focus on an option, Start is plain; on the
       results, only the focused button is filled.
+- [ ] On an intro with the focus on Start, the chosen variant is a plain chip with a bar under its label; up to
+      the variants, that chip alone is filled. On Records only the line with the focus has a filled chip. Play a
+      run that makes the board, Again, then one that does not (top out a race): both results open on Again.
 - [ ] Sleep the device mid-run and wake it: the run waits on the pause screen, nothing was played while asleep.
 - [ ] Leave from the Title (the Leave row): the app closes; settings changed before are still there next time.
 

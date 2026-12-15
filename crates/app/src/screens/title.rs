@@ -62,6 +62,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> R
     let bx = (w - bw) / 2;
     let pos = &mut app.pos[Screen::Title as usize];
     pos.focus = pos.focus.min(rows.len() - 1);
+    let focus = pos.focus;
     let t = ornaments::frame_unit(w, h).min(4);
     let between = s.gap + 3 * t + 2 * s.gap;
     let n = rows.len() as i32;
@@ -79,16 +80,18 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> R
     let (lw, lh) = banner::size(brand::LOGO, cell);
     let rows_h = n * each + (n - 1) * gap;
     let b = ui::block(w, h, cw, lh + between + rows_h, &s);
-    ui::draw_block(host, &b, deco, &[], false, &s);
+    ui::draw_block(host, &b, deco, false, &s);
     let mut y = b.inner.y;
-    // (its shades only in a pass refreshed at full depth)
-    banner::draw(host, brand::LOGO, (w - lw) / 2, y, cell, deco.grays);
+    // (its shades at full depth, or where the last pass drew them: `screens::draw` keeps where the banner went)
+    let at = ((w - lw) / 2, y, cell);
+    app.logo_at = Some(at);
+    banner::draw(host, brand::LOGO, at.0, at.1, cell, deco.shades(at));
     y += lh + s.gap;
     // (a rule as wide as the rows, under the wordmark)
     y += ornaments::rule(host, bx, y, bw, t, s.ink) + 2 * s.gap;
     // (each a kit button with its label alone, which both themes centre, as every menu's plain rows are drawn)
     for (i, item) in rows.into_iter().enumerate() {
-        let st = if i == pos.focus { style::SELECTED } else { style::PLAIN };
+        let st = if i == focus { style::SELECTED } else { style::PLAIN };
         host.button(i as i32, bx, y, bw, each, text(app.lang, item.label()), "", st);
         y += each + gap;
     }

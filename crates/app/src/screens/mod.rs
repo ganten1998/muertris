@@ -3,12 +3,14 @@
 //! Menus use the fixed menu keys (`keys::menu_key`), never the bindings; play uses the bindings. A key in a menu
 //! returns 1 (a pass is owed); a key in play returns 0 but for Pause and a restart.
 //!
-//! Grays (DESIGN.md 8.8): a fast refresh shows a gray as black or white, so a menu pass that may be refreshed fast
-//! draws none (the wallpaper, the logo's shades) and asks for a pass that adds them `GRAYS_WAIT_MS` later. A pass
-//! may be refreshed fast when a play pass left for it in the same call (play's passes are chained), or, on a host
-//! that refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`), when it comes within
-//! `GRAYS_WAIT_MS` of a pass that may have been: past the editor's longest pause before a clean (1.5 s with the
-//! pen near), a pass is refreshed at full depth.
+//! Grays (DESIGN.md 8.8): a fast refresh shows a gray it adds as black or white, so a menu pass that may be
+//! refreshed fast adds none. It draws only the grays the last pass drew that it still has room for (the wallpaper's
+//! motifs, the logo's shades), which are pixels it does not change, and asks for a pass that adds the rest
+//! `GRAYS_WAIT_MS` later. A pass may be refreshed fast when a play pass left for it in the same call (play's passes
+//! are chained), or, on a host that refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`), when
+//! it comes within `GRAYS_WAIT_MS` of a pass that may have been, or of a pass that answered one a menu asked for
+//! (`ask`): the host counts that one, when it refreshed anything, whatever its depth. Past the editor's longest
+//! pause before a clean (1.5 s with the pen near), a pass is refreshed at full depth.
 
 pub mod about;
 pub mod controls;
@@ -22,16 +24,15 @@ pub mod results;
 pub mod settings;
 pub mod title;
 
-use game_play::settings::Wallpaper;
-
 use crate::abi::{metric, Host};
 use crate::keys::{menu_key, MenuKey};
-use crate::render::banner;
+use crate::render::{banner, ornaments, pacer};
 use crate::text::{text, Str};
 use crate::ui::{self, Deco, Ev, Item};
 use crate::App;
 
-/// How long after a pass that may have been refreshed fast a menu waits to draw its grays.
+/// How long after a pass that may have been refreshed fast, or may have made the next passes fast, a menu waits
+/// to add grays.
 pub const GRAYS_WAIT_MS: u32 = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,15 +141,26 @@ fn on(app: &mut App, host: &mut dyn Host, ev: Ev, items: &[Item]) -> i32 {
 pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let chained = core::mem::take(&mut app.chained);
     if matches!(app.screen, Screen::Play | Screen::Replay) {
+        // (play draws no gray, and its passes answer whatever a menu asked for)
+        app.grays = ui::Grays::NONE;
+        app.asked = None;
         return play::draw(app, host, w, h);
     }
     let now = host.clock_ms() as u32;
     app.keys_fast = host.metric(metric::KEYS_FAST) == 1;
+    // (a pass at or after the time a menu's request comes due answers it, whatever brought the pass: the host
+    // takes it as the pass asked for)
+    let answers = app.asked.is_some_and(|due| now.wrapping_sub(due) as i32 >= 0);
+    if answers {
+        app.asked = None;
+    }
     let fast = chained || (app.keys_fast && app.fast_at.is_some_and(|t| now.wrapping_sub(t) < GRAYS_WAIT_MS));
     if fast {
         app.fast_at = Some(now);
     }
-    let deco = Deco { wallpaper: app.save.settings.wallpaper(), grays: !fast };
+    let deco = Deco { wallpaper: app.save.settings.wallpaper(), grays: !fast, kept: app.grays };
+    // (a screen that leaves for another draws that one in this pass, judged as this one is)
+    app.chained = fast;
     app.block = match app.screen {
         Screen::Title => Some(title::draw(app, host, w, h, deco)),
         Screen::Play | Screen::Replay => None,
@@ -165,12 +177,21 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
             Some(block)
         }
     };
+    app.chained = false;
     // (a screen that left a screen for another drew that one, and said so)
     if matches!(app.screen, Screen::Play | Screen::Replay) {
         return;
     }
-    if fast && owes_grays(app) {
-        host.request_redraw(GRAYS_WAIT_MS as i32);
+    // What the pass drew of its grays, which the next keeps if it may be fast; one that held some back asks for a
+    // pass that adds them.
+    app.grays = drawn(app, deco, w, h);
+    if app.grays != drawn(app, Deco { grays: true, ..deco }, w, h) {
+        ask(app, host, GRAYS_WAIT_MS);
+    }
+    // (the host counts a pass that answered one asked for, when it refreshed anything, whatever its depth: a key's
+    // pass soon after it is refreshed fast)
+    if answers {
+        app.fast_at = Some(now);
     }
     host.status(&format!("screen={} focus={}", app.screen.name(), app.focus()));
 }
@@ -181,14 +202,33 @@ pub fn draw_chained(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     draw(app, host, w, h);
 }
 
-/// Whether the screen open has grays a fast pass leaves out: a wallpaper (every menu but the pause card, which
-/// shows the board), the logo's shades.
-fn owes_grays(app: &App) -> bool {
-    match app.screen {
-        Screen::Play | Screen::Replay | Screen::Pause => false,
-        Screen::Title => app.save.settings.wallpaper() != Wallpaper::None || banner::has_shades(crate::brand::LOGO),
-        _ => app.save.settings.wallpaper() != Wallpaper::None,
-    }
+/// The grays a pass of the screen open drew with `deco` around its block (`app.block`): the wallpaper on every menu
+/// but the pause card, which shows the board; the logo's shades on the Title, when the logo has any.
+fn drawn(app: &App, deco: Deco, w: i32, h: i32) -> ui::Grays {
+    let wall = match (app.screen, app.block) {
+        (Screen::Pause, _) | (_, None) => None,
+        (_, Some(frame)) => deco.wall(frame, ornaments::frame_unit(w, h), (w, h)).map(|(kind, [a, b])| ui::Wall {
+            kind,
+            body: (w, h),
+            clear: a.union(&b),
+        }),
+    };
+    let shades = app
+        .logo_at
+        .filter(|&at| app.screen == Screen::Title && banner::has_shades(crate::brand::LOGO) && deco.shades(at));
+    ui::Grays { wall, shades }
+}
+
+/// Asks the host for a pass `ms` from now (held to its floor) and keeps when it comes due: the host keeps one
+/// request, the soonest, and the pass that answers it may make the passes after it fast (`draw`).
+pub fn ask(app: &mut App, host: &mut dyn Host, ms: u32) {
+    let now = host.clock_ms() as u32;
+    let ms = ms.max(pacer::host_floor(host.metric(metric::REDRAW_MIN)));
+    host.request_redraw(ms as i32);
+    app.asked = Some(match app.asked {
+        Some(due) if due.wrapping_sub(now) as i32 <= ms as i32 => due,
+        _ => now.wrapping_add(ms),
+    });
 }
 
 /// A key (`kit_event` KEY): `down` pressed, else let go.

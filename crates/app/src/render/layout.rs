@@ -46,6 +46,11 @@ impl Rect {
     pub const fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
+    /// The least rectangle that holds both.
+    pub fn union(&self, o: &Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+    }
 }
 
 /// The theme's sizes the layout reads (the kit's metrics, read once a pass).

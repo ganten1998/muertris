@@ -68,13 +68,21 @@ pub struct App {
     pub keypad: Option<Entry>,
     /// The modifiers of the key being handled (`kit_event`'s `a`), for the character it types.
     pub mods: i32,
-    /// When the last pass that may have been refreshed fast was drawn (the app's clock): every play pass, and a
-    /// menu's soon after one (`screens::GRAYS_WAIT_MS`).
+    /// When the last pass that may have been refreshed fast, or may have made the host's next passes fast, was
+    /// drawn (the app's clock): every play pass, a menu's soon after one (`screens::GRAYS_WAIT_MS`), and one that
+    /// answered a pass a menu asked for (`screens::ask`).
     pub fast_at: Option<u32>,
-    /// The pass being drawn follows a play pass in the same call (`screens::draw_chained`).
+    /// The pass being drawn may be refreshed fast as play's are: it follows a play pass in the same call
+    /// (`screens::draw_chained`), or a screen drawn in such a pass left for another.
     pub chained: bool,
     /// The centred block the last pass of a menu drew (its frame), for tests.
     pub block: Option<Rect>,
+    /// When the pass a menu asked for comes due (the app's clock; `screens::ask`), until a pass answers it.
+    pub asked: Option<u32>,
+    /// The grays the last pass drew, which a pass the host may refresh fast keeps and adds none to.
+    pub grays: ui::Grays,
+    /// Where the Title drew its banner, and the cell, in its last pass.
+    pub logo_at: Option<(i32, i32, i32)>,
 }
 
 impl Default for App {
@@ -111,6 +119,9 @@ impl App {
             fast_at: None,
             chained: false,
             block: None,
+            asked: None,
+            grays: ui::Grays::NONE,
+            logo_at: None,
         }
     }
 

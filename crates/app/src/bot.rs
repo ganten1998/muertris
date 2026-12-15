@@ -847,6 +847,14 @@ fn ui() -> Vec<String> {
             b.press(keys::UP);
             b.run(400);
             b.png("intro-focus-off-start.png");
+            // (up to the variants: the chosen one filled, as the focus is on it)
+            let variants = crate::screens::items(&b.app, &mut b.h)
+                .iter()
+                .position(|it| matches!(it.kind, crate::ui::Kind::Chips { .. }))
+                .expect("the variants");
+            b.focus(variants);
+            b.run(400);
+            b.png("intro-focus-on-variants.png");
         } else {
             b.quit();
         }
