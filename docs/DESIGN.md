@@ -2026,10 +2026,13 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
 0. **A key draws the piece at once** on a Grimoire whose metric `KEYS_FAST` (50) answers 1 (Grimoire PR #520:
    a key's pass is refreshed fast while the app animates, held while the panel's last fast refresh shows, and
    never counted toward the thirtieth-refresh flash). A game key's press returns 1, and the pass it owes plans
-   `Plan::Piece`: the board's piece from its target with the ghost left as shown, so the refresh is the small box
-   around the piece (on the Manta, under an eighth of the panel: the pen's fast path, not the whole-frame path the
-   port holds 180 ms). The ghost and the other zones follow on the asked-for passes below. On an older Grimoire
-   keys return 0, as before.
+   `Plan::Piece`: the board from its target, the piece and its ghost together (0.3.3: until then the ghost was
+   left as shown and followed on a later pass, up to a Screen pace behind the piece, which showed as a ghost that
+   trailed it). Their change is two bands far apart, the piece's rows and the ghost's: on the Manta the host
+   refreshes them apart (Grimoire #542, each under an eighth of the panel: the pen's fast path, not the
+   whole-frame path the port holds 180 ms), and the Kindle and a computer take a fast refresh in the same time
+   whatever its box. The board counts as sent; the other zones follow on the asked-for passes below. On an older
+   Grimoire keys return 0, as before.
 1. **Play draws on asked-for passes only.** While a run is live (countdown or playing) the app calls
    `request_redraw` in every pass for a **frame** on: 100 ms, or the run's pace when that is shorter
    (`pacer::frame_ms`). The run's **pace** is Screen pace held to the host's floor for asked-for passes (2.5), read
@@ -2088,8 +2091,7 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    200 ms after a send whose changed box is that large (or the host could pace asked-for passes, 12.3). The board
    shows at most every `pace`; the other zones fill the passes between (at a pace of a frame or less, the board, when
    it changes in every pass, takes every pass, and the others wait until it holds still). A key's `Plan::Piece`
-   (rule 0) is the same at both frames: the piece at once, the board not counted sent, so its ghost goes on the next
-   asked-for pass that is at least a frame after the piece's. The first pass of the play screen (entering, resuming,
+   (rule 0) is the same at both frames: the piece and its ghost at once, the board counted sent. The first pass of the play screen (entering, resuming,
    after a size change) draws every zone from its target.
 3. **Cleaning happens at rests.** Pause, the end of a run and leaving the play screen stop the pulse and the
    requests; the host then cleans everything the fast refreshes touched (one flash of that part). **The end**: the

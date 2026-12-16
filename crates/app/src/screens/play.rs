@@ -2,7 +2,7 @@
 //!
 //! - Keys reach `kit_event` at once; a game action goes to the session at `t = clock.read(clock_ms())`. On a
 //!   Grimoire that refreshes a key's pass fast while the app animates (`metric::KEYS_FAST`) a press returns 1 and
-//!   its pass draws the piece at once (`Plan::Piece`); elsewhere it returns 0 (no pass owed) and the picture
+//!   its pass draws the piece and its ghost at once (`Plan::Piece`); elsewhere it returns 0 (no pass owed) and the picture
 //!   follows on the passes the screen asks for: a frame on (`request_redraw(100)`, or the pace when it is shorter:
 //!   50 on a host whose floor is 50) in every pass while the run is live, each refreshed fast. Pause and a restart
 //!   return 1.
@@ -93,7 +93,7 @@ pub struct Run {
     pub last_pass: Option<u32>,
     pub pass_gap: u32,
     /// A key since the last pass moved the game, on a host that refreshes a key's pass fast: the pass it owes
-    /// sends the piece at once (`Plan::Piece`).
+    /// sends the piece and its ghost at once (`Plan::Piece`).
     pub keyed: bool,
 }
 
@@ -529,14 +529,13 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
             first: run.first,
             pulse: prefs.pulse,
             keyed,
-            piece_differs: keyed && run.shown.piece_differs(&target),
         },
     );
     run.pacer.apply(plan, now, pace);
     match plan {
         Plan::All => run.shown = target.clone(),
         Plan::Send(z) => run.shown.take(z, &target),
-        Plan::Piece => run.shown.take_piece(&target),
+        Plan::Piece => run.shown.take(Zone::Board, &target),
         _ => {}
     }
     run.first = false;

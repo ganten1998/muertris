@@ -131,32 +131,6 @@ impl Shots {
         ]
     }
 
-    /// The board `o` would show with its piece taken and its ghost left as this one shows it (`Plan::Piece`): a
-    /// cell the ghost leaves stays a ghost, a cell it comes to stays empty, every other cell (the piece, the
-    /// stack, rubble) is `o`'s; the rest of the board (clearing rows, the end) is `o`'s.
-    pub fn piece_board(&self, o: &Shots) -> BoardShot {
-        let mut b = o.board.clone();
-        let rows = b.cells.iter_mut().chain(b.above.iter_mut());
-        for (row, shown) in rows.zip(self.board.cells.iter().chain(self.board.above.iter())) {
-            for (v, &s) in row.iter_mut().zip(shown.iter()) {
-                if (*v == GHOST && s == 0) || (s == GHOST && *v == 0) {
-                    *v = s;
-                }
-            }
-        }
-        b
-    }
-
-    /// Whether taking the piece from `o` would change the board.
-    pub fn piece_differs(&self, o: &Shots) -> bool {
-        self.piece_board(o) != self.board
-    }
-
-    /// Takes the board's piece from `o` (`piece_board`).
-    pub fn take_piece(&mut self, o: &Shots) {
-        self.board = self.piece_board(o);
-    }
-
     /// Takes zone `z` from `o`.
     pub fn take(&mut self, z: Zone, o: &Shots) {
         match z {

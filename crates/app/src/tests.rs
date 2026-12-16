@@ -1383,17 +1383,16 @@ fn a_key_draws_the_piece_at_once_on_a_host_that_refreshes_keys_fast() {
         let (cmds, _) = r.pass();
         assert_eq!(r.status_field("sent"), "piece");
         assert!(cmds < PLAY_COMMANDS);
-        // (the ghost is still where it was; the next frame sends it)
+        // (the ghost went with the piece: the board shows its target whole, nothing of it left for a later pass)
         let run = r.app.run.as_ref().unwrap();
         let target = {
             let view = run.session().view();
             crate::render::shots::target(&view, &run.settings().looks(), 9, None)
         };
-        assert_ne!(run.shown.board, target.board, "the ghost waits");
-        assert!(!run.shown.piece_differs(&target));
+        assert_eq!(run.shown.board, target.board, "the ghost moves with the piece");
         r.advance(400);
         r.pass();
-        assert_eq!(r.status_field("sent"), "board");
+        assert_ne!(r.status_field("sent"), "piece");
     }
 }
 

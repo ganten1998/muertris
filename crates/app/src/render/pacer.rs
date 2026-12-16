@@ -14,10 +14,12 @@
 //!   (nothing is cleaned in play), the marks taken in turn so each also waits a pace;
 //! - draws everything at the first pass of a screen, and changes nothing at a rest;
 //! - on a pass a key brought (a host that refreshes keys fast while the app animates: `metric::KEYS_FAST`), sends
-//!   the board's piece at once, whatever the pace: the piece's cells alone, the ghost left as shown, so the
-//!   change is the small box around the piece (a small fast update, which the panel takes at pen speed) and the
-//!   ghost follows on the next frame. The host holds a key's pass while the panel's last fast refresh still shows,
-//!   so these cannot queue.
+//!   the board at once, whatever the pace: the piece and its ghost together, so the ghost never trails the piece.
+//!   Their change is two small bands far apart (the piece's rows and the ghost's), which a host whose small fast
+//!   refreshes are quicker than its large ones refreshes apart (Grimoire #542: the Manta), and the Kindle and a
+//!   computer refresh in the same time whatever the box. The board counts as sent, so the pace holds the next
+//!   send of it. The host holds a key's pass while the panel's last fast refresh still shows, so these cannot
+//!   queue.
 //!
 //! The pace is Screen pace held to the host's floor for asked-for passes (`effective_pace`: 50 on a host whose
 //! floor is 100 is 100 in every respect), and a live run asks for its passes a frame apart: 100 ms, or the pace
@@ -47,7 +49,7 @@ pub enum Plan {
     All,
     /// This zone from its target, the others as shown.
     Send(Zone),
-    /// The board's piece from its target (its ghost as shown), the other zones as shown: a pass a key brought.
+    /// The board from its target (the piece with its ghost), the other zones as shown: a pass a key brought.
     Piece,
     /// No zone sent; this pulse mark toggles.
     Pulse(usize),
@@ -72,8 +74,6 @@ pub struct Input {
     pub pulse: bool,
     /// The pass a key brought, on a host that refreshes it fast.
     pub keyed: bool,
-    /// The board's piece (its cells other than the ghost's) differs from what it shows.
-    pub piece_differs: bool,
 }
 
 /// The pass a live run asks for at a pace of 100 ms or more (a frame), and the one after a pass that drew
@@ -154,9 +154,9 @@ pub fn plan(p: &Pacer, i: &Input) -> Plan {
     if !i.live {
         return Plan::Still;
     }
-    // A key's pass: the piece at once. (Not while a whole-screen refresh settles: that one is not fast, and the
+    // A key's pass: the piece and its ghost at once. (Not while a whole-screen refresh settles: that one is not fast, and the
     // host does not hold the key's pass for it.)
-    if i.keyed && i.piece_differs && !p.settling {
+    if i.keyed && i.differs[Zone::Board as usize] && !p.settling {
         return Plan::Piece;
     }
     // A pass the host brings sooner than a frame after the last that changed something changes nothing: its
@@ -204,8 +204,8 @@ impl Pacer {
         match plan {
             Plan::All => self.sent_at = [Some(now); ZONES],
             Plan::Send(z) => self.sent_at[z as usize] = Some(now),
-            // (the board is not counted sent: its ghost is still to go, at the next frame)
-            Plan::Piece => {}
+            // (the board went whole, its ghost with its piece: the pace holds its next send)
+            Plan::Piece => self.sent_at[Zone::Board as usize] = Some(now),
             Plan::Pulse(m) => {
                 self.marks ^= 1 << m;
                 self.next_mark = (m + 1) % pulse_marks(pace);
@@ -235,7 +235,7 @@ mod tests {
     use super::*;
 
     fn input(differs: [bool; ZONES], now: u32) -> Input {
-        Input { differs, now, pace: 200, live: true, first: false, pulse: true, keyed: false, piece_differs: false }
+        Input { differs, now, pace: 200, live: true, first: false, pulse: true, keyed: false }
     }
 
     const ALL: [bool; ZONES] = [true; ZONES];
@@ -489,24 +489,25 @@ mod tests {
         p.apply(Plan::Pulse(0), 300, 200);
         p.apply(Plan::Send(Zone::Board), 400, 200);
         // (10 ms after the board went: a frame's guard and the pace would both hold it)
-        let k = Input { keyed: true, piece_differs: true, ..input(ALL, 410) };
+        let k = Input { keyed: true, ..input(ALL, 410) };
         assert_eq!(plan(&p, &k), Plan::Piece);
         p.apply(Plan::Piece, 410, 200);
-        // (the board is not counted sent: once its pace is up, the ghost goes)
-        assert_eq!(p.sent_at[Zone::Board as usize], Some(400));
-        assert_eq!(plan(&p, &input(ALL, 600)), Plan::Send(Zone::Board));
+        // (the board went whole, its ghost with it: counted sent, so its pace runs from the key's pass)
+        assert_eq!(p.sent_at[Zone::Board as usize], Some(410));
+        assert_ne!(plan(&p, &input(ALL, 600)), Plan::Send(Zone::Board));
+        assert_eq!(plan(&p, &input(ALL, 610)), Plan::Send(Zone::Board));
         // (a key that moved nothing plans as any pass: here the frame's guard)
-        let k = Input { keyed: true, piece_differs: false, ..input(ALL, 450) };
+        let k = Input { keyed: true, ..input([false, true, true, true, true], 450) };
         assert_eq!(plan(&p, &k), Plan::Still);
-        // (an ordinary pass never sends the piece alone)
-        assert_ne!(plan(&p, &Input { piece_differs: true, ..input(ALL, 600) }), Plan::Piece);
+        // (an ordinary pass is never a key's)
+        assert_ne!(plan(&p, &input(ALL, 700)), Plan::Piece);
     }
 
     #[test]
     fn a_key_waits_while_a_whole_screen_refresh_settles_and_at_rests() {
         let mut p = Pacer::default();
         p.apply(Plan::All, 0, 200);
-        let k = Input { keyed: true, piece_differs: true, ..input(ALL, 150) };
+        let k = Input { keyed: true, ..input(ALL, 150) };
         assert_ne!(plan(&p, &k), Plan::Piece);
         assert_eq!(plan(&p, &Input { live: false, ..k }), Plan::Still);
     }
