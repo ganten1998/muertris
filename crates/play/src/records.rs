@@ -44,8 +44,20 @@ pub struct Records {
 impl Records {
     pub const PER_BOARD: usize = 5;
 
-    /// Enters a finished, ranked run. Returns its rank (0 = best) when it made the board.
+    /// Enters a finished, ranked run of this engine. Returns its rank (0 = best) when it made the board.
     pub fn insert(&mut self, outcome: &Outcome, stats: &Stats, date: u32, replay: Option<u16>) -> Option<usize> {
+        self.insert_of(ENGINE_VERSION, outcome, stats, date, replay)
+    }
+
+    /// Enters a finished, ranked run of `engine` (a resumed run of engine 2 is still engine 2's, DESIGN.md 7.9).
+    pub fn insert_of(
+        &mut self,
+        engine: u16,
+        outcome: &Outcome,
+        stats: &Stats,
+        date: u32,
+        replay: Option<u16>,
+    ) -> Option<usize> {
         let metric = mode(outcome.mode).metric;
         if !outcome.ranked || metric == Metric::None {
             return None;
@@ -61,7 +73,7 @@ impl Records {
             apm_x10: small(stats.apm_x10()),
             grade: outcome.grade.map_or(0, |g| g.0),
             date,
-            engine: ENGINE_VERSION,
+            engine,
             replay,
         };
         let key = BoardKey { mode: outcome.mode, variant: outcome.variant, standard: outcome.standard };
@@ -254,6 +266,10 @@ mod tests {
         assert_eq!(r.best(key(ModeId::Carrera, 1)).map(|x| x.time_ms), Some(30_000));
         let b = r.best(key(ModeId::Carrera, 1)).unwrap();
         assert_eq!((b.pieces, b.pps_x100, b.kpp_x100, b.apm_x10, b.engine), (100, 166, 250, 300, ENGINE_VERSION));
+        // (a run resumed from 0.3.1 is engine 2's, and so is its record)
+        let o = run(ModeId::Carrera, 1, End::Goal, 20, 0, 40, None);
+        assert_eq!(r.insert_of(2, &o, &stats(), 10, None), Some(0));
+        assert_eq!(r.best(key(ModeId::Carrera, 1)).map(|x| x.engine), Some(2));
     }
 
     #[test]

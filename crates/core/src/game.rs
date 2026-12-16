@@ -10,6 +10,9 @@ use crate::queue::{Queue, Randomizer, QUEUE_BYTES};
 use crate::{Micros, MS, SECOND};
 
 pub const PREVIEW_MAX: usize = 6;
+/// The rows over the visible field the piece in play may use when pieces enter above it (`Rules::enter_above`):
+/// a piece enters with its lowest cells in the first of them, and the play screen shows them over the well.
+pub const ABOVE_ROWS: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Gravity {
@@ -61,6 +64,10 @@ pub struct Rules {
     pub initial_hold: bool,
     pub randomizer: Randomizer,
     pub spins: SpinRule,
+    /// Pieces enter above the visible rows and must lock inside them (0.3.2, engine 3; DESIGN.md 5.2, Entry and
+    /// Top outs): every new game. Off: the rule before it (a piece entered in the top visible rows, and a lock was
+    /// a lock out only wholly above them), kept for the replays and suspended runs of engine 2.
+    pub enter_above: bool,
 }
 
 impl Default for Rules {
@@ -74,7 +81,26 @@ impl Default for Rules {
             initial_hold: false,
             randomizer: Randomizer::Bag7,
             spins: SpinRule::TPiece,
+            enter_above: true,
         }
+    }
+}
+
+impl Rules {
+    /// The top of what the piece in play may reach: the rows over the field the screen shows when pieces enter
+    /// above it, the board's top otherwise.
+    const fn ceiling(&self) -> i8 {
+        if self.enter_above {
+            self.visible_rows as i8 + ABOVE_ROWS as i8
+        } else {
+            ROWS as i8
+        }
+    }
+
+    /// Whether a place of the piece in play is under the ceiling.
+    fn under_ceiling(&self, a: &Active) -> bool {
+        let top = self.ceiling();
+        a.cells().iter().all(|&(_, y)| y < top)
     }
 }
 
@@ -127,7 +153,8 @@ pub struct HeldInput {
 pub enum TopOut {
     /// The next piece had no room to enter.
     BlockOut,
-    /// A piece locked wholly above the visible rows and cleared nothing.
+    /// A piece locked with a cell still above the visible rows once its full rows had gone (`Rules::enter_above`);
+    /// under the old rule, a piece locked wholly above them and cleared nothing.
     LockOut,
     /// Garbage pushed the stack, or the piece, past the top.
     PushedOut,
@@ -217,8 +244,12 @@ impl Sink for () {
     fn event(&mut self, _: &Event) {}
 }
 
-/// The version byte of `encode`'s snapshot.
-const SNAPSHOT_VERSION: u8 = 2;
+/// The version byte of `encode`'s snapshot of a game whose pieces enter above the field (`Rules::enter_above`).
+const SNAPSHOT_VERSION: u8 = 3;
+/// The version byte of a game under the old entry rule: the snapshot of engine 2, byte for byte, so the digests its
+/// replays end on are the same and they verify as they were recorded. (The version byte is the rule: the two
+/// layouts are otherwise one.)
+const SNAPSHOT_CLASSIC: u8 = 2;
 
 /// How the piece in play falls right now: the gravity, as soft drop changes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -461,6 +492,9 @@ impl Game {
             // lands afresh (Landed, a new lock delay or, with no resets left, an at-once lock).
             self.lock_due = None;
             self.piece_moved(t, false, sink);
+        } else if self.rules.enter_above && self.lock_due.is_none() && self.grounded() {
+            // (a piece held at the ceiling while the stack rose under it: it lands on the stack)
+            self.piece_moved(t, false, sink);
         }
         self.advance(t, sink);
     }
@@ -529,6 +563,13 @@ impl Game {
 
     pub fn active(&self) -> Option<Active> {
         self.active
+    }
+
+    /// Whether the piece in play may stand at `a`: clear of the walls, the floor and the stack, and under the
+    /// ceiling (entering above, the rows over the field the screen shows are as far up as it goes: a shift, a turn
+    /// or a kick that would take a cell higher does not fit).
+    fn fits(&self, a: &Active) -> bool {
+        self.board.fits(a) && self.rules.under_ceiling(a)
     }
 
     /// Where a hard drop would put the piece in play.
@@ -799,14 +840,14 @@ impl Game {
             return false;
         };
         let dx = dir.dx();
-        if !self.board.fits(&a.moved(dx, 0)) {
+        if !self.fits(&a.moved(dx, 0)) {
             return false;
         }
         // Under the fastest fall a piece sent to the wall drops at every column, as it would moving one column
         // at a time, so it stops at the first well in its way.
         let drops = to_wall && matches!(self.fall(), Fall::Instant { .. });
         let mut columns = 0u8;
-        while self.board.fits(&a.moved(dx, 0)) {
+        while self.fits(&a.moved(dx, 0)) {
             a = a.moved(dx, 0);
             columns += 1;
             if !to_wall {
@@ -841,7 +882,7 @@ impl Game {
         let rot = a.rot.turned(turn);
         for (i, &(dx, dy)) in kick_offsets(self.rules.kicks, a.piece, a.rot, turn).iter().enumerate() {
             let b = Active { piece: a.piece, rot, x: a.x + dx, y: a.y + dy };
-            if self.board.fits(&b) {
+            if self.fits(&b) {
                 let kick = i as u8;
                 self.active = Some(b);
                 self.last_turn = Some(LastTurn { half: turn == Turn::Half, kick });
@@ -908,14 +949,34 @@ impl Game {
         self.enter(t, piece, from_hold, turn, sink);
     }
 
-    /// `piece` enters at its spawn place at `t`, turned by `turn` if that fits without kicks.
+    /// Where `piece`'s box enters: above the field (its lowest cells in the first hidden row) or, under the old
+    /// rule, with its top at the top visible row.
+    fn entry_place(&self, piece: Piece) -> (i8, i8) {
+        if self.rules.enter_above {
+            piece.spawn_above(self.rules.visible_rows)
+        } else {
+            piece.spawn(self.rules.visible_rows)
+        }
+    }
+
+    /// A piece entering above the field drops one row at once when the row under it is free (into the top visible
+    /// row, as a piece from above it does in the modern games); under the old rule it stays where it entered.
+    fn entry_drop(&self, a: Active) -> Active {
+        if self.rules.enter_above && self.fits(&a.moved(0, -1)) {
+            a.moved(0, -1)
+        } else {
+            a
+        }
+    }
+
+    /// `piece` enters at its spawn place at `t`, turned by `turn` if that fits without kicks, and drops its one
+    /// row when it enters above the field.
     fn enter(&mut self, t: Micros, piece: Piece, from_hold: bool, turn: Option<Turn>, sink: &mut dyn Sink) {
         self.entered = None;
-        let (x, y) = piece.spawn(self.rules.visible_rows);
+        let (x, y) = self.entry_place(piece);
         let plain = Active { piece, rot: Rot::Spawn, x, y };
-        let turned = turn
-            .map(|turn| (turn, Active { rot: Rot::Spawn.turned(turn), ..plain }))
-            .filter(|(_, a)| self.board.fits(a));
+        let turned =
+            turn.map(|turn| (turn, Active { rot: Rot::Spawn.turned(turn), ..plain })).filter(|(_, a)| self.fits(a));
         let (a, initial_turn) = match turned {
             Some((turn, a)) => (a, Some(turn)),
             None => (plain, None),
@@ -928,12 +989,14 @@ impl Game {
         self.soft_rows = 0;
         self.hold_used = from_hold;
         self.bump();
-        if !self.board.fits(&a) {
+        if !self.fits(&a) {
             self.active = None;
             self.top_out(TopOut::BlockOut, sink);
             return;
         }
-        self.active = Some(a);
+        let dropped = self.entry_drop(a);
+        self.lowest = dropped.y;
+        self.active = Some(dropped);
         self.phase = Phase::Falling;
         self.spawns = self.spawns.wrapping_add(1);
         sink.event(&Event::Spawned { piece, from_hold, initial_turn });
@@ -953,11 +1016,13 @@ impl Game {
         self.soft_rows = 0;
         self.entered = None;
         self.bump();
-        if !self.board.fits(&e.place) {
+        if !self.fits(&e.place) {
             self.top_out(TopOut::BlockOut, sink);
             return;
         }
-        self.active = Some(e.place);
+        let dropped = self.entry_drop(e.place);
+        self.lowest = dropped.y;
+        self.active = Some(dropped);
         self.piece_moved(t, false, sink);
         self.entered = self.active.map(|settled| Entered { settled, ..e });
     }
@@ -985,7 +1050,17 @@ impl Game {
             after.collapse(full);
             after.is_empty()
         };
-        let lock_out = lines == 0 && a.cells().iter().all(|&(_, y)| y >= self.rules.visible_rows as i8);
+        let v = self.rules.visible_rows as i8;
+        let lock_out = if self.rules.enter_above {
+            // (a cell still above the field once the full rows have gone: a cell in a full row goes with it, the
+            // others come down a row for each full row under them)
+            a.cells().iter().any(|&(_, y)| {
+                let under = (full & ((1 as RowMask) << y).wrapping_sub(1)).count_ones() as i8;
+                full & ((1 as RowMask) << y) == 0 && y - under >= v
+            })
+        } else {
+            lines == 0 && a.cells().iter().all(|&(_, y)| y >= v)
+        };
 
         let (combo, streak, streak_bonus) = if lines > 0 {
             let combo = self.combo.map_or(0, |c| c.saturating_add(1));
@@ -1025,6 +1100,7 @@ impl Game {
         }));
 
         if lock_out {
+            // (the game ends at the lock: its full rows, if any, stay on the board)
             self.top_out(TopOut::LockOut, sink);
         } else if lines == 0 {
             self.begin_entry(t, self.timing.entry_delay, sink);
@@ -1086,14 +1162,22 @@ impl Game {
     }
 
     /// One garbage row in at the bottom, the piece in play riding up with the stack. False when anything went
-    /// past the top row.
+    /// past the top row. A piece in play at the ceiling (entering above: the rows over the field the screen shows)
+    /// is never lifted out of sight: it stays where it is, and when the stack reaches it there it is pushed out.
     fn push_garbage_row(&mut self, hole: u8) -> bool {
         let mut ok = self.board.push_garbage_row(hole);
-        if let Some(a) = self.active.as_mut() {
-            *a = a.moved(0, 1);
-            self.lowest = self.lowest.saturating_add(1);
-            if a.cells().iter().any(|&(_, y)| y >= ROWS as i8) {
-                ok = false;
+        if let Some(a) = self.active {
+            let up = a.moved(0, 1);
+            if self.rules.enter_above && !self.rules.under_ceiling(&up) {
+                if !self.board.fits(&a) {
+                    ok = false;
+                }
+            } else {
+                self.active = Some(up);
+                self.lowest = self.lowest.saturating_add(1);
+                if up.cells().iter().any(|&(_, y)| y >= ROWS as i8) {
+                    ok = false;
+                }
             }
         }
         ok
@@ -1148,7 +1232,7 @@ impl Game {
             // (the O turns in place: turning it never puts it anywhere)
             (SpinRule::AllPieces, Piece::O) => Spin::None,
             (SpinRule::AllPieces, _) => {
-                let stuck = [(-1, 0), (1, 0), (0, 1)].iter().all(|&(dx, dy)| !self.board.fits(&a.moved(dx, dy)));
+                let stuck = [(-1, 0), (1, 0), (0, 1)].iter().all(|&(dx, dy)| !self.fits(&a.moved(dx, dy)));
                 if stuck {
                     Spin::Mini
                 } else {
@@ -1164,7 +1248,7 @@ impl Game {
     /// The whole state as bytes (suspend, undo, digests). `out` must hold SNAPSHOT_MAX bytes.
     pub fn encode(&self, out: &mut [u8]) -> usize {
         let mut w = Writer { out, n: 0 };
-        w.u8(SNAPSHOT_VERSION);
+        w.u8(if self.rules.enter_above { SNAPSHOT_VERSION } else { SNAPSHOT_CLASSIC });
 
         let r = &self.rules;
         w.u8(r.visible_rows);
@@ -1271,9 +1355,11 @@ impl Game {
 
     pub fn decode(bytes: &[u8]) -> Option<Game> {
         let mut r = Reader { b: bytes, i: 0 };
-        if r.u8()? != SNAPSHOT_VERSION {
-            return None;
-        }
+        let enter_above = match r.u8()? {
+            SNAPSHOT_VERSION => true,
+            SNAPSHOT_CLASSIC => false,
+            _ => return None,
+        };
         let visible_rows = r.u8()?;
         if !(VISIBLE_MIN..=VISIBLE_MAX).contains(&visible_rows) {
             return None;
@@ -1294,7 +1380,17 @@ impl Game {
             2 => SpinRule::Off,
             _ => return None,
         };
-        let rules = Rules { visible_rows, kicks, half_turns, hold, initial_rotation, initial_hold, randomizer, spins };
+        let rules = Rules {
+            visible_rows,
+            kicks,
+            half_turns,
+            hold,
+            initial_rotation,
+            initial_hold,
+            randomizer,
+            spins,
+            enter_above,
+        };
 
         let gravity = match (r.u8()?, r.u64()?) {
             (0, 0) => Gravity::None,
@@ -1349,7 +1445,7 @@ impl Game {
         // (a piece is in play only while falling, or kept by stop, and it always fits the stack)
         match (phase, active) {
             (Phase::Falling, None) => return None,
-            (Phase::Falling | Phase::Stopped, Some(a)) if !board.fits(&a) => return None,
+            (Phase::Falling | Phase::Stopped, Some(a)) if !board.fits(&a) || !rules.under_ceiling(&a) => return None,
             (Phase::Ready | Phase::Entry | Phase::Clearing | Phase::Over(_), Some(_)) => return None,
             _ => {}
         }
@@ -1568,8 +1664,8 @@ mod tests {
         let r = Rules::default();
         assert_eq!((r.visible_rows, r.kicks, r.half_turns, r.hold), (22, Kicks::Standard, true, true));
         assert_eq!(
-            (r.initial_rotation, r.initial_hold, r.randomizer, r.spins),
-            (false, false, Randomizer::Bag7, SpinRule::TPiece)
+            (r.initial_rotation, r.initial_hold, r.randomizer, r.spins, r.enter_above),
+            (false, false, Randomizer::Bag7, SpinRule::TPiece, true)
         );
         let t = Timing::default();
         assert_eq!(t.gravity, Gravity::Every(SECOND));
@@ -1597,7 +1693,9 @@ mod tests {
         assert_eq!(g.phase(), Phase::Falling);
         let a = g.active().unwrap();
         assert_eq!(a.piece, first);
-        assert_eq!((a.x, a.y), first.spawn(22));
+        // (above the field, then a row down at once: the row under it is free)
+        let (x, y) = first.spawn_above(22);
+        assert_eq!((a.x, a.y), (x, y - 1));
         assert_eq!(g.spawns(), 1);
     }
 

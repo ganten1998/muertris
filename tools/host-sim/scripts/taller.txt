@@ -110,6 +110,8 @@ press 57
 run 100
 press 57
 run 100
+press 57
+run 100
 expect fast-only
 expect no-queue
 expect status~ falls=1

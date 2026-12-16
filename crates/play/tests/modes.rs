@@ -197,9 +197,14 @@ fn cripta_tops_up_under_the_next_piece_not_over_it() {
                         topped_up += 1;
                     }
                     // (straight after the hard drop, at the same moment: the next piece has just entered)
+                    // (above the field, and a row down when that row is free)
                     if let Some(a) = s.game().active() {
-                        let (x, y) = a.piece.spawn(s.view().visible_rows);
-                        assert_eq!((a.x, a.y), (x, y), "variant {variant} seed {seed}, piece {drops}");
+                        let (x, y) = a.piece.spawn_above(s.view().visible_rows);
+                        let at = (a.x, a.y);
+                        assert!(
+                            at == (x, y - 1) || at == (x, y),
+                            "variant {variant} seed {seed}, piece {drops}: {at:?}"
+                        );
                     }
                 }
             }

@@ -18,7 +18,7 @@
 
 use game_app::abi::{metric, Cmd, RecHost};
 use game_app::render::board::{self, BoardLooks, BoardShot, Curtain, Paint, GARBAGE, GHOST};
-use game_app::render::layout::{layout, HoldLook, Layout, Metrics};
+use game_app::render::layout::{layout, HoldLook, Layout, Metrics, NextLook};
 use game_play::settings::{GhostStyle, Grid, Settings};
 use host_sim::refresh::Mode;
 use host_sim::{kit, script, Event, Options, Sim};
@@ -53,7 +53,8 @@ fn play_layout(body: (i32, i32)) -> Layout {
     };
     let looks = Settings::defaults().looks();
     let hold = HoldLook { size: looks.hold_size, place: looks.hold_place };
-    layout(body, 22, looks.board_scale_pct, hold, &metrics)
+    let next = NextLook { size: looks.next_size, count: looks.previews };
+    layout(body, 22, looks.board_scale_pct, hold, next, &metrics)
 }
 
 /// The board's looks with the default settings and `grid`.
@@ -303,8 +304,11 @@ fn the_well_is_its_grid_and_cells_alone() {
                 assert!(was.iter().all(|&v| v == 0), "{at}");
                 let piece: Vec<u8> = cells.iter().copied().filter(|v| (1..=7).contains(v)).collect();
                 let ghost = cells.iter().filter(|&&v| v == GHOST).count();
-                assert!(piece.len() == 4 && piece.iter().all(|&v| v == piece[0]), "{at}: {piece:?}");
-                assert_eq!((ghost, full), (4, 8), "{at}");
+                // (the piece enters above the field, 0.3.2: the well shows the part of it under the top edge,
+                // the rows over the well the rest)
+                let ok = (1..=4).contains(&piece.len()) && piece.iter().all(|&v| v == piece[0]);
+                assert!(ok, "{at}: {piece:?}");
+                assert_eq!((ghost, full), (4, piece.len() + 4), "{at}");
                 // (the middle of the well, where 0.3.0's mark stood: as the countdown left it)
                 let mpx = (l.cell / 3).max(2);
                 let side = 14 * mpx;

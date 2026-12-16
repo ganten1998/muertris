@@ -23,7 +23,7 @@ use game_play::settings::{PlayAction, SettingId, Settings};
 use crate::abi::Host;
 use crate::keys::{self, MenuKey};
 use crate::render::board::{BoardLooks, EndWord, Paint};
-use crate::render::layout::{layout, HoldLook, Layout, Metrics};
+use crate::render::layout::{layout, HoldLook, Layout, Metrics, NextLook};
 use crate::render::pacer::{self, Pacer, Plan, Zone};
 use crate::render::shots::{self, Scene, Shots};
 use crate::screens::Screen;
@@ -501,7 +501,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     run.pace = pacer::effective_pace(prefs.pace_ms as u32, floor);
     let looks = run.settings().looks();
     let rows = run.session().view().visible_rows;
-    let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), &metrics);
+    let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), next_look(&looks), &metrics);
     if run.layout != Some(lay) {
         run.layout = Some(lay);
         run.first = true;
@@ -603,13 +603,18 @@ pub fn hold_look(looks: &game_play::settings::Looks) -> HoldLook {
     HoldLook { size: looks.hold_size, place: looks.hold_place }
 }
 
+/// The next pieces' size and count from a run's looks.
+pub fn next_look(looks: &game_play::settings::Looks) -> NextLook {
+    NextLook { size: looks.next_size, count: looks.previews }
+}
+
 /// For a screen that shows the run without playing it (the pause card): the layout for this body and, when it is
 /// new, every zone from the session as it is.
 pub fn still(run: &mut Run, host: &mut dyn Host, w: i32, h: i32) {
     let metrics = read_metrics(host);
     let looks = run.settings().looks();
     let rows = run.session().view().visible_rows;
-    let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), &metrics);
+    let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), next_look(&looks), &metrics);
     if run.layout != Some(lay) {
         run.layout = Some(lay);
         let target = {

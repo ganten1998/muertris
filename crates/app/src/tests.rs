@@ -2661,18 +2661,25 @@ fn the_well_is_its_grid_and_cells_alone() {
                 }
                 let full = cells.iter().filter(|v| !matches!(v, Some(0))).count();
                 if !shown_piece && full > 0 {
-                    // (the first pass with the piece: its four cells of one piece, the ghost's four under it, and every
-                    // other pixel as the countdown left it, the middle of the well among them)
+                    // (the first pass with the piece: the cells of one piece in the well, the rest of it over the
+                    // well as it enters above the field, the ghost's four under it, and every other pixel as the
+                    // countdown left it, the middle of the well among them)
                     shown_piece = true;
                     let (was_px, was) = before.clone().expect("the countdown was drawn");
                     assert!(was.iter().all(|v| *v == Some(0)));
                     let piece: Vec<u8> = cells.iter().flatten().copied().filter(|v| (1..=7).contains(v)).collect();
                     let ghost = cells.iter().filter(|v| **v == Some(GHOST)).count();
-                    assert!(piece.len() == 4 && piece.iter().all(|v| *v == piece[0]), "{what}: {piece:?}");
-                    assert_eq!((ghost, full), (4, 8), "{what}");
+                    assert!(
+                        (1..=4).contains(&piece.len()) && piece.iter().all(|v| *v == piece[0]),
+                        "{what}: {piece:?}"
+                    );
+                    let top = (l.rows as usize - 1) * 10;
+                    let in_top = cells[top..].iter().filter(|v| (1..=7).contains(&v.unwrap_or(0))).count();
+                    assert!(in_top > 0, "{what}: the piece reaches down into the top row");
+                    assert_eq!((ghost, full), (4, piece.len() + 4), "{what}");
                     let c = l.cell;
                     let changed: Vec<usize> = (0..cells.len()).filter(|&i| cells[i] != was[i]).collect();
-                    assert_eq!(changed.len(), 8, "{what}");
+                    assert_eq!(changed.len(), piece.len() + 4, "{what}");
                     // (the old mark's square: 12 design pixels of a third of a cell, and one of paper round it)
                     let mpx = (c / 3).max(2);
                     let side = 14 * mpx;

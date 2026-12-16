@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use game_core::{Micros, ENGINE_VERSION, MS};
+use game_core::{Micros, ENGINE_OLDEST, ENGINE_VERSION, MS};
 use game_handling::Action;
 
 use crate::codec::{put_u16, put_u32, put_u64, put_varint, Reader};
@@ -88,9 +88,10 @@ impl Replay {
         out.len()
     }
 
-    /// Plays it again from the start; None for another ENGINE_VERSION.
+    /// Plays it again from the start, by its own engine's rules (an engine 2 replay enters its pieces as it did
+    /// then); None for an engine older than ENGINE_OLDEST or newer than this one.
     pub fn player(&self) -> Option<ReplayPlayer> {
-        if self.header.engine != ENGINE_VERSION {
+        if !(ENGINE_OLDEST..=ENGINE_VERSION).contains(&self.header.engine) {
             return None;
         }
         let h = &self.header;
@@ -101,7 +102,12 @@ impl Replay {
             settings: h.settings.clone(),
             countdown: h.countdown,
         };
-        Some(ReplayPlayer { session: Session::new(start), events: self.events.clone(), next: 0, end: h.end_time })
+        Some(ReplayPlayer {
+            session: Session::with_engine(start, h.engine),
+            events: self.events.clone(),
+            next: 0,
+            end: h.end_time,
+        })
     }
 
     /// Runs it to its end and compares the digest.
@@ -249,5 +255,19 @@ mod tests {
         r.header.engine = ENGINE_VERSION + 1;
         assert!(r.player().is_none());
         assert!(!r.verify());
+        r.header.engine = ENGINE_OLDEST - 1;
+        assert!(r.player().is_none());
+    }
+
+    /// A replay of engine 2 (before 0.3.2) plays by the rule it was recorded under: pieces enter in the top visible
+    /// rows (`Rules::enter_above` off). `tests/device_run.rs` plays a real one, recorded on the Manta, to its digest.
+    #[test]
+    fn an_engine_2_replay_plays_by_its_own_entry_rule() {
+        let mut r = sample();
+        assert!(r.player().unwrap().session().game().rules().enter_above);
+        r.header.engine = ENGINE_OLDEST;
+        let p = r.player().expect("engine 2 still plays");
+        assert!(!p.session().game().rules().enter_above);
+        assert_eq!(p.session().replay().header.engine, ENGINE_OLDEST, "and stays engine 2");
     }
 }

@@ -1,12 +1,12 @@
 //! The board and its pieces (DESIGN.md 8.4): the thick-and-thin frame, the cells in a skin, the ghost, the grid,
-//! clearing rows and the end's banner. The well has no background: nothing else is ever drawn in it (no mark while
-//! the run counts down). Only axis-aligned `fill_rect` and `outline_rect` in ink or paper, so every pixel is pure
+//! clearing rows, the rows over the well where a piece enters, and the end's banner. The well has no background:
+//! nothing else is ever drawn in it (no mark while the run counts down). Only axis-aligned `fill_rect` and `outline_rect` in ink or paper, so every pixel is pure
 //! black or white under a fast refresh.
 //!
 //! A skin is at most six rectangles a block, a ghost style at most eight a cell, so a full board of the busiest
 //! skin stays far under the host's 4,096 commands (`tests::the_worst_board_is_within_budget`).
 
-use game_core::{Piece, Rot};
+use game_core::{Piece, Rot, ABOVE_ROWS};
 use game_play::settings::{GhostStyle, Grid, Skin};
 
 use crate::abi::Host;
@@ -273,12 +273,18 @@ pub enum EndWord {
     Over,
 }
 
+/// The rows over the well the Board zone shows (`ABOVE_ROWS`).
+pub const ABOVE: usize = ABOVE_ROWS as usize;
+
 /// The board as a pass shows it (the Board zone's content).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardShot {
     pub rows: u8,
     /// Row 0 at the bottom; the visible rows only.
     pub cells: [[u8; 10]; 24],
+    /// The rows over the well, the first over its top row first: the piece in play as it enters above the field,
+    /// its ghost when it would land there, and any of the stack that rubble pushed there.
+    pub above: [[u8; 10]; ABOVE],
     /// The visible rows waiting to collapse.
     pub clearing: u32,
     /// The run has ended: the banner and its word.
@@ -287,7 +293,7 @@ pub struct BoardShot {
 
 impl Default for BoardShot {
     fn default() -> BoardShot {
-        BoardShot { rows: 22, cells: [[0; 10]; 24], clearing: 0, end: None }
+        BoardShot { rows: 22, cells: [[0; 10]; 24], above: [[0; 10]; ABOVE], clearing: 0, end: None }
     }
 }
 
@@ -338,6 +344,23 @@ pub fn well(host: &mut dyn Host, l: &Layout, shot: &BoardShot, looks: &BoardLook
                         host.fill_rect(cx + (c - dot) / 2, cy + (c - dot) / 2, dot, dot, p.ink);
                     }
                 }
+                GHOST => ghost(host, cx, cy, c, looks.ghost, p),
+                GARBAGE => block(host, cx, cy, c, Block::Garbage, looks.skin, p),
+                _ => block(host, cx, cy, c, Block::Piece(v.wrapping_sub(1)), looks.skin, p),
+            }
+        }
+    }
+    // The rows over the well: each cell that holds something on a square of paper, so the frame's top rules, which
+    // cross the first of these rows, stop under it and the piece reads whole across the well's edge. No grid there.
+    for (k, row) in shot.above.iter().enumerate() {
+        let cy = l.well.y - (k as i32 + 1) * c;
+        for (x, &v) in row.iter().enumerate() {
+            if v == 0 {
+                continue;
+            }
+            let cx = l.well.x + x as i32 * c;
+            host.fill_rect(cx, cy, c, c, p.paper);
+            match v {
                 GHOST => ghost(host, cx, cy, c, looks.ghost, p),
                 GARBAGE => block(host, cx, cy, c, Block::Garbage, looks.skin, p),
                 _ => block(host, cx, cy, c, Block::Piece(v.wrapping_sub(1)), looks.skin, p),
@@ -446,7 +469,7 @@ pub fn piece(host: &mut dyn Host, pc: Piece, x: i32, y: i32, cell: i32, skin: Sk
 mod tests {
     use super::*;
     use crate::abi::{Cmd, RecHost};
-    use crate::render::layout::{layout, HoldLook, Metrics};
+    use crate::render::layout::{layout, HoldLook, Metrics, NextLook};
 
     fn count(f: impl FnOnce(&mut RecHost)) -> usize {
         let mut h = RecHost::new(2000, 2000);
@@ -597,7 +620,7 @@ mod tests {
 
     #[test]
     fn the_worst_board_is_within_budget() {
-        let l = layout((1860, 2480), 22, 100, HoldLook::STANDARD, &Metrics::STANDARD);
+        let l = layout((1860, 2480), 22, 100, HoldLook::STANDARD, NextLook::STANDARD, &Metrics::STANDARD);
         let mut shot = BoardShot::default();
         for (y, row) in shot.cells.iter_mut().enumerate().take(22) {
             for (x, v) in row.iter_mut().enumerate() {
@@ -611,11 +634,45 @@ mod tests {
         assert!(h.fuel < 1_500_000, "{}", h.fuel);
     }
 
+    /// A piece entering above the field draws in the rows over the well, each of its cells on a square of paper
+    /// (the frame's top rules stop under it), and nothing of those rows is drawn when they are empty.
+    #[test]
+    fn a_piece_over_the_well_draws_in_the_rows_over_it() {
+        let l = layout((1920, 2560), 22, 100, HoldLook::STANDARD, NextLook::STANDARD, &Metrics::STANDARD);
+        let looks = BoardLooks { skin: Skin::Tones, ghost: GhostStyle::Corners, grid: Grid::None };
+        let mut empty = RecHost::new(1920, 2560);
+        well(&mut empty, &l, &BoardShot::default(), &looks, Paint::new(false));
+        let mut shot = BoardShot::default();
+        // (an O half over the top row, half in the first row over it)
+        shot.cells[21][4] = 4;
+        shot.cells[21][5] = 4;
+        shot.above[0][4] = 4;
+        shot.above[0][5] = 4;
+        let mut h = RecHost::new(1920, 2560);
+        well(&mut h, &l, &shot, &looks, Paint::new(false));
+        let c = l.cell;
+        let over: Vec<_> = h.commands[empty.commands.len()..]
+            .iter()
+            .filter_map(|cmd| match *cmd {
+                Cmd::FillRect { x, y, w, h, gray } | Cmd::OutlineRect { x, y, w, h, gray, .. } if y < l.well.y => {
+                    Some((x, y, w, h, gray))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(over[0], (l.well.x + 4 * c, l.well.y - c, c, c, 255), "a square of paper first");
+        for &(x, y, w, hh, _) in &over {
+            assert!(l.above.holds(&Rect::new(x, y, w, hh)), "{:?} in {:?}", (x, y, w, hh), l.above);
+            assert!(y + hh <= l.well.y);
+        }
+        assert!(over.iter().any(|o| o.0 == l.well.x + 5 * c && o.4 == 255));
+    }
+
     /// The well has no background: an empty board draws the grid's lines or dots and nothing else, the same before
     /// and after a run's countdown (no mark while it counts down), in every grid and both inks.
     #[test]
     fn an_empty_well_is_its_grid_alone() {
-        let l = layout((1920, 2560), 22, 100, HoldLook::STANDARD, &Metrics::STANDARD);
+        let l = layout((1920, 2560), 22, 100, HoldLook::STANDARD, NextLook::STANDARD, &Metrics::STANDARD);
         for grid in [Grid::Lines, Grid::Dots, Grid::None] {
             for invert in [false, true] {
                 let p = Paint::new(invert);
@@ -651,7 +708,14 @@ mod tests {
                 for pct in [60u8, 100] {
                     for size in [HoldSize::Small, HoldSize::BoardCell] {
                         for place in places {
-                            let l = layout((w, ht), rows, pct, HoldLook { size, place }, &Metrics::STANDARD);
+                            let l = layout(
+                                (w, ht),
+                                rows,
+                                pct,
+                                HoldLook { size, place },
+                                NextLook::STANDARD,
+                                &Metrics::STANDARD,
+                            );
                             let at = format!("{w}x{ht} rows {rows} {pct}% {size:?} {place:?}");
                             let g = Curtain::of(&l);
                             let centre = |r: Rect| (2 * r.x + r.w, 2 * r.y + r.h);

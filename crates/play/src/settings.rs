@@ -173,6 +173,7 @@ pub enum SettingId {
     HoldPlace = 44,
     Wallpaper = 45,
     ScreenBorder = 46,
+    NextSize = 47,
     Pace = 50,
     CleanEvery = 51,
     Pulse = 52,
@@ -232,6 +233,7 @@ impl SettingId {
             44 => HoldPlace,
             45 => Wallpaper,
             46 => ScreenBorder,
+            47 => NextSize,
             50 => Pace,
             51 => CleanEvery,
             52 => Pulse,
@@ -366,6 +368,9 @@ const GHOSTS: Kind = choice(&[TextId::C_OUTLINE, TextId::C_DOTS, TextId::C_CORNE
 const SKINS: Kind = choice(&[TextId::C_TONES, TextId::C_HOLLOW, TextId::C_DOTTED, TextId::C_SYMBOLS, TextId::C_SOLID]);
 const GRIDS: Kind = choice(&[TextId::C_NONE, TextId::C_DOTS, TextId::C_LINES]);
 const HOLD_SIZES: Kind = choice(&[TextId::C_SMALL, TextId::C_STANDARD, TextId::C_LARGE, TextId::C_BOARD_CELL]);
+// (the first next piece, then the others: 3/5 then 1/2 as before 0.3.2, 4/5 then 3/5, a whole cell then 4/5,
+// all whole cells)
+const NEXT_SIZES: Kind = choice(&[TextId::C_STANDARD, TextId::C_LARGE, TextId::C_LARGER, TextId::C_BOARD_CELL]);
 const HOLD_PLACES: Kind =
     choice(&[TextId::C_LEFT_TOP, TextId::C_LEFT_BOTTOM, TextId::C_RIGHT_ABOVE_NEXT, TextId::C_RIGHT_BELOW_NEXT]);
 const WALLPAPERS: Kind = choice(&[
@@ -392,7 +397,7 @@ const DIG_ROWS: Kind = choice(&[TextId::V_10_ROWS, TextId::V_18_ROWS, TextId::V_
 const PACES: Kind = choice(&[TextId::V_GENTLE_PACE, TextId::V_STANDARD_PACE, TextId::V_FIERCE_PACE]);
 
 /// The number of settings.
-const DEF_COUNT: usize = 53;
+const DEF_COUNT: usize = 54;
 
 static DEFS: [SettingDef; DEF_COUNT] = {
     use Page as P;
@@ -460,6 +465,8 @@ static DEFS: [SettingDef; DEF_COUNT] = {
         // (hold's preview: 3/5 of a board cell by default, as before 0.3.0; at the top of the left column)
         def(I::HoldSize, L, S::Look, HOLD_SIZES, 1, X::S_HOLD_SIZE, X::H_HOLD_SIZE),
         def(I::HoldPlace, L, S::Look, HOLD_PLACES, 0, X::S_HOLD_PLACE, X::H_HOLD_PLACE),
+        // (the next pieces' size, 0.3.2: as before by default; larger for peripheral vision)
+        def(I::NextSize, L, S::Look, NEXT_SIZES, 0, X::S_NEXT_SIZE, X::H_NEXT_SIZE),
         // (the menus' wallpaper, Marigolds by default: DESIGN.md 8.8)
         def(I::Wallpaper, L, S::Look, WALLPAPERS, 1, X::S_WALLPAPER, X::H_WALLPAPER),
         // (the menus' screen border, Verja by default: DESIGN.md 8.8)
@@ -634,6 +641,35 @@ impl HoldSize {
     }
 }
 
+/// How large the next pieces are: the first one's share of a board cell and the others' (0.3.2). The play
+/// screen draws them smaller when their column cannot hold the previews asked for (DESIGN.md 8.4, Next).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextSize {
+    /// The first 3/5 of a cell, the others 1/2: the default, and the look before 0.3.2.
+    Standard,
+    /// The first 4/5, the others 3/5.
+    Large,
+    /// The first a whole cell, the others 4/5.
+    Larger,
+    /// Every one a whole cell.
+    BoardCell,
+}
+
+impl NextSize {
+    /// The shares of a cell, smallest first, that the next pieces take: 1/2, 3/5, 4/5 and 1/1.
+    pub const STEPS: [(i32, i32); 4] = [(1, 2), (3, 5), (4, 5), (1, 1)];
+
+    /// The first piece's step and the others' (indexes into `STEPS`).
+    pub const fn steps(self) -> (usize, usize) {
+        match self {
+            NextSize::Standard => (1, 0),
+            NextSize::Large => (2, 1),
+            NextSize::Larger => (3, 2),
+            NextSize::BoardCell => (3, 3),
+        }
+    }
+}
+
 /// Where hold sits beside the board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HoldPlace {
@@ -700,6 +736,7 @@ pub struct Looks {
     pub show: ShowStats,
     pub hold_size: HoldSize,
     pub hold_place: HoldPlace,
+    pub next_size: NextSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -788,6 +825,9 @@ impl Settings {
                 2 => SpinRule::Off,
                 _ => SpinRule::TPiece,
             },
+            // (every new run enters above the field; a replay or a suspended run of engine 2 is played by the old
+            // rule: `Session::with_engine`)
+            enter_above: true,
         }
     }
 
@@ -833,6 +873,12 @@ impl Settings {
                 2 => HoldPlace::RightAboveNext,
                 3 => HoldPlace::RightBelowNext,
                 _ => HoldPlace::LeftTop,
+            },
+            next_size: match self.get(SettingId::NextSize) {
+                1 => NextSize::Large,
+                2 => NextSize::Larger,
+                3 => NextSize::BoardCell,
+                _ => NextSize::Standard,
             },
         }
     }
@@ -1137,6 +1183,10 @@ mod tests {
         // (hold as before 0.3.0: 3/5 of a cell at the top of the left column; the menus' wallpaper Marigolds)
         assert_eq!((d.looks().hold_size, d.looks().hold_place), (HoldSize::Standard, HoldPlace::LeftTop));
         assert_eq!(d.looks().hold_size.of_cell(), (3, 5));
+        // (the next pieces as before 0.3.2: the first 3/5 of a cell, the others 1/2)
+        assert_eq!(d.looks().next_size, NextSize::Standard);
+        let (first, rest) = d.looks().next_size.steps();
+        assert_eq!((NextSize::STEPS[first], NextSize::STEPS[rest]), ((3, 5), (1, 2)));
         assert_eq!(d.wallpaper(), Wallpaper::Marigolds);
         // (the menus' screen border: the judge's first pick)
         assert_eq!(d.border(), Border::Verja);
@@ -1171,6 +1221,11 @@ mod tests {
         s.set(SettingId::Wallpaper, 4);
         assert_eq!((s.looks().hold_size, s.looks().hold_place), (HoldSize::BoardCell, HoldPlace::RightAboveNext));
         assert_eq!(s.wallpaper(), Wallpaper::Talavera);
+        for (v, n) in [(0, NextSize::Standard), (1, NextSize::Large), (2, NextSize::Larger), (3, NextSize::BoardCell)] {
+            s.set(SettingId::NextSize, v);
+            assert_eq!(s.looks().next_size, n);
+        }
+        assert_eq!(NextSize::BoardCell.steps(), (3, 3));
         for (v, b) in [(0, Border::None), (1, Border::Verja), (2, Border::Catedral), (3, Border::Traceria)] {
             s.set(SettingId::ScreenBorder, v);
             assert_eq!(s.border(), b);
@@ -1192,6 +1247,7 @@ mod tests {
         // (hold's size and place, the wallpaper and the screen border are looks)
         s.set(SettingId::HoldSize, 3);
         s.set(SettingId::HoldPlace, 3);
+        s.set(SettingId::NextSize, 3);
         s.set(SettingId::Wallpaper, 0);
         s.set(SettingId::ScreenBorder, 2);
         for m in ModeId::ALL {

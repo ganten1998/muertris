@@ -10,7 +10,7 @@ use game_play::session::View;
 use game_play::settings::Looks;
 
 use crate::abi::{flags, role, Host};
-use crate::render::board::{self, Block, BoardLooks, BoardShot, EndWord, Paint, GHOST};
+use crate::render::board::{self, Block, BoardLooks, BoardShot, EndWord, Paint, ABOVE, GHOST};
 use crate::render::digits::{self, Num};
 use crate::render::layout::Layout;
 use crate::render::ornaments;
@@ -136,7 +136,8 @@ impl Shots {
     /// stack, rubble) is `o`'s; the rest of the board (clearing rows, the end) is `o`'s.
     pub fn piece_board(&self, o: &Shots) -> BoardShot {
         let mut b = o.board.clone();
-        for (row, shown) in b.cells.iter_mut().zip(self.board.cells.iter()) {
+        let rows = b.cells.iter_mut().chain(b.above.iter_mut());
+        for (row, shown) in rows.zip(self.board.cells.iter().chain(self.board.above.iter())) {
             for (v, &s) in row.iter_mut().zip(shown.iter()) {
                 if (*v == GHOST && s == 0) || (s == GHOST && *v == 0) {
                     *v = s;
@@ -178,13 +179,26 @@ pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>
             *v = view.board.get(x as i8, y as i8).raw();
         }
     }
+    // (the rows over the well: what rubble pushed there, then the piece and its ghost as below)
+    for (k, row) in board.above.iter_mut().enumerate() {
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = view.board.get(x as i8, rows as i8 + k as i8).raw();
+        }
+    }
     let mut put = |cells: [(i8, i8); 4], v: u8, only_empty: bool| {
         for (x, y) in cells {
-            if (0..10).contains(&x) && (0..rows as i8).contains(&y) {
-                let c = &mut board.cells[y as usize][x as usize];
-                if !only_empty || *c == 0 {
-                    *c = v;
-                }
+            if !(0..10).contains(&x) || y < 0 {
+                continue;
+            }
+            let c = if y < rows as i8 {
+                &mut board.cells[y as usize][x as usize]
+            } else if ((y - rows as i8) as usize) < ABOVE {
+                &mut board.above[(y - rows as i8) as usize][x as usize]
+            } else {
+                continue;
+            };
+            if !only_empty || *c == 0 {
+                *c = v;
             }
         }
     };
@@ -357,7 +371,7 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
             }
             host.kit_text(r.x, r.y, r.w, l.caption_line, text(s.lang, Str::Next), role::CAPTION, s.tone(flags::LEFT));
             let mut y = r.y + l.caption_line;
-            for (i, pc) in n.pieces.iter().enumerate() {
+            for (i, pc) in n.pieces.iter().enumerate().take(l.next_shown as usize) {
                 let Some(pc) = *pc else { continue };
                 let cell = if i == 0 { l.small } else { l.tiny };
                 board::piece(host, pc, r.x, y, cell, s.looks.skin, Block::Piece(pc as u8), p);

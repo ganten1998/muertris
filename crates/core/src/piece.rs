@@ -82,8 +82,9 @@ impl Piece {
         c
     }
 
-    /// Where the box's bottom-left cell enters on the board, for a field `visible_rows` high. The boxes' tops meet
-    /// the top visible row, so the I lies in the row of the T's flat side (the lower of the two entry rows).
+    /// Where the box's bottom-left cell entered on the board before 0.3.2 (`Rules::enter_above` off), for a field
+    /// `visible_rows` high. The boxes' tops meet the top visible row, so the I lies in the row of the T's flat side
+    /// (the lower of the two entry rows).
     pub const fn spawn(self, visible_rows: u8) -> (i8, i8) {
         let v = visible_rows as i8;
         match self {
@@ -91,6 +92,14 @@ impl Piece {
             Piece::I => (3, v - 4),
             _ => (3, v - 3),
         }
+    }
+
+    /// Where the box's bottom-left cell enters above the field (`Rules::enter_above`, 0.3.2): two rows over
+    /// `spawn`, so every piece's lowest cells lie in the first hidden row (row `visible_rows`), the I in the row of
+    /// the T's flat side as before. The game then drops it one row at once when the row under it is free.
+    pub const fn spawn_above(self, visible_rows: u8) -> (i8, i8) {
+        let (x, y) = self.spawn(visible_rows);
+        (x, y + 2)
     }
 }
 
@@ -194,6 +203,21 @@ mod tests {
         assert!(a.cells().iter().all(|&(_, y)| y == 20));
         let t = Active { piece: Piece::T, rot: Rot::Spawn, x: 3, y: 19 };
         assert_eq!(t.cells().iter().map(|c| c.1).min(), Some(20));
+    }
+
+    #[test]
+    fn above_the_field_every_lowest_cell_is_in_the_first_hidden_row() {
+        for v in [20u8, 22, 24] {
+            for p in Piece::ALL {
+                let (x, y) = p.spawn_above(v);
+                let a = Active { piece: p, rot: Rot::Spawn, x, y };
+                assert_eq!(a.cells().iter().map(|c| c.1).min(), Some(v as i8), "{p:?} at {v}");
+                assert!(a.cells().iter().all(|c| c.1 <= v as i8 + 1), "{p:?}: two rows at most");
+            }
+        }
+        assert_eq!(Piece::T.spawn_above(22), (3, 21));
+        assert_eq!(Piece::O.spawn_above(22), (4, 22));
+        assert_eq!(Piece::I.spawn_above(22), (3, 20));
     }
 
     #[test]

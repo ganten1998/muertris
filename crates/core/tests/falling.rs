@@ -18,14 +18,14 @@ fn gravity_rows_fall_exactly_on_time() {
     log.take();
     assert_eq!(g.next_deadline(), Some(ms(250)));
     g.advance(ms(250) - 1, &mut log);
-    assert_eq!(g.active().unwrap().y, 19);
+    assert_eq!(g.active().unwrap().y, 20);
     assert!(log.0.is_empty());
     g.advance(ms(250), &mut log);
-    assert_eq!(g.active().unwrap().y, 18);
+    assert_eq!(g.active().unwrap().y, 19);
     assert_eq!(log.take(), vec![Event::Fell { rows: 1, soft: false }]);
     // (one long advance still lets each row fall at its own moment)
     g.advance(ms(2_500) + 7, &mut log);
-    assert_eq!(g.active().unwrap().y, 9);
+    assert_eq!(g.active().unwrap().y, 10);
     assert_eq!(log.take(), vec![Event::Fell { rows: 1, soft: false }; 9]);
     assert_eq!(g.next_deadline(), Some(ms(2_750)));
     assert_eq!(g.now(), ms(2_500) + 7);
@@ -33,7 +33,8 @@ fn gravity_rows_fall_exactly_on_time() {
 
 #[test]
 fn a_long_advance_lands_and_locks_at_the_right_moments() {
-    // Twenty rows of 250 ms put the T on the floor at 5 s; the lock follows 500 ms later, whatever the steps.
+    // Twenty-one rows of 250 ms put the T on the floor at 5.25 s (it enters with its flat side in row 21); the
+    // lock follows 500 ms later, whatever the steps.
     let run = |step: u64| {
         let mut log = Log::default();
         let mut g = game(Rules::default(), every(ms(250)), &[Piece::T], Board::new(), &mut log);
@@ -46,10 +47,10 @@ fn a_long_advance_lands_and_locks_at_the_right_moments() {
     };
     let (events, digest) = run(ms(6_000));
     let report = events.iter().find_map(|e| if let Event::Locked(r) = e { Some(*r) } else { None }).unwrap();
-    assert_eq!(report.at, ms(5_500));
+    assert_eq!(report.at, ms(5_750));
     assert_eq!((report.soft_rows, report.hard_rows), (0, 0));
     let landed = events.iter().position(|e| *e == Event::Landed).unwrap();
-    assert_eq!(events[..landed].iter().filter(|e| matches!(e, Event::Fell { .. })).count(), 20);
+    assert_eq!(events[..landed].iter().filter(|e| matches!(e, Event::Fell { .. })).count(), 21);
     for step in [1, 7, ms(1), ms(33), ms(250), ms(999)] {
         assert_eq!(run(step), (events.clone(), digest), "step {step}");
     }
@@ -112,14 +113,14 @@ fn soft_drop_counts_its_rows_and_instant_takes_the_piece_down_at_once() {
     g.advance(ms(310), &mut log);
     assert_eq!(log.take(), vec![Event::Fell { rows: 1, soft: true }; 3]);
     assert!(cmd(&mut g, ms(320), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log));
-    assert_eq!(log.take(), vec![Event::Fell { rows: 17, soft: true }, Event::Landed]);
+    assert_eq!(log.take(), vec![Event::Fell { rows: 18, soft: true }, Event::Landed]);
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, -1)));
     // (on the floor it does not lock: the lock delay runs)
     assert_eq!(g.phase(), Phase::Falling);
     assert_eq!(g.lock_due(), Some(ms(820)));
     g.advance(ms(820), &mut log);
     let r = log.locks()[0];
-    assert_eq!((r.soft_rows, r.hard_rows, r.at), (20, 0, ms(820)));
+    assert_eq!((r.soft_rows, r.hard_rows, r.at), (21, 0, ms(820)));
 }
 
 #[test]
@@ -137,7 +138,7 @@ fn a_soft_drop_held_through_the_entry_delay_works_on_the_next_piece() {
         log.take(),
         vec![
             Event::Spawned { piece: Piece::I, from_hold: false, initial_turn: None },
-            Event::Fell { rows: 18, soft: true },
+            Event::Fell { rows: 19, soft: true },
             Event::Landed
         ]
     );
@@ -157,7 +158,7 @@ fn hard_drop_counts_its_rows_and_locks_at_once() {
         Event::Locked(r) => r,
         e => panic!("{e:?}"),
     };
-    assert_eq!((r.piece, r.soft_rows, r.hard_rows, r.at, r.lines), (Piece::J, 2, 18, ms(70), 0));
+    assert_eq!((r.piece, r.soft_rows, r.hard_rows, r.at, r.lines), (Piece::J, 2, 19, ms(70), 0));
     assert_eq!(events[1], Event::Spawned { piece: Piece::S, from_hold: false, initial_turn: None });
     assert_eq!(g.pieces(), 1);
 }
@@ -171,7 +172,7 @@ fn instant_gravity_puts_every_piece_on_the_floor_as_it_enters() {
         log.take(),
         vec![
             Event::Spawned { piece: Piece::T, from_hold: false, initial_turn: None },
-            Event::Fell { rows: 20, soft: false },
+            Event::Fell { rows: 21, soft: false },
             Event::Landed
         ]
     );
@@ -204,7 +205,7 @@ fn instant_gravity_sends_a_piece_to_the_wall_one_column_at_a_time() {
     log.take();
     assert!(cmd(&mut g, ms(2), Command::ShiftToWall(Dir::Left), &mut log));
     assert_eq!(log.take(), vec![Event::Shifted { dir: Dir::Left, columns: 4 }]);
-    assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 0, 20)));
+    assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 0, 21)));
 }
 
 #[test]
@@ -215,7 +216,7 @@ fn set_timing_changes_gravity_at_once_and_the_rest_later() {
     g.set_timing(ms(300), every(ms(100)), &mut log);
     assert_eq!(g.next_deadline(), Some(ms(400)));
     g.set_timing(ms(350), Timing { gravity: Gravity::Instant, lock_delay: ms(200), ..Timing::default() }, &mut log);
-    assert_eq!(log.take(), vec![Event::Fell { rows: 20, soft: false }, Event::Landed]);
+    assert_eq!(log.take(), vec![Event::Fell { rows: 21, soft: false }, Event::Landed]);
     assert_eq!(g.lock_due(), Some(ms(550)));
     assert_eq!(g.timing().lock_delay, ms(200));
 }
@@ -224,15 +225,16 @@ fn set_timing_changes_gravity_at_once_and_the_rest_later() {
 fn a_piece_locks_a_lock_delay_after_it_lands() {
     let mut log = Log::default();
     let mut g = game(Rules::default(), every(ms(10)), &[Piece::T], Board::new(), &mut log);
-    g.advance(ms(200), &mut log);
+    // (21 rows of 10 ms)
+    g.advance(ms(210), &mut log);
     assert!(g.grounded());
     assert_eq!(log.0.last(), Some(&Event::Landed));
-    assert_eq!(g.lock_due(), Some(ms(700)));
-    assert_eq!(g.next_deadline(), Some(ms(700)));
-    g.advance(ms(699), &mut log);
+    assert_eq!(g.lock_due(), Some(ms(710)));
+    assert_eq!(g.next_deadline(), Some(ms(710)));
+    g.advance(ms(709), &mut log);
     assert!(log.locks().is_empty());
-    g.advance(ms(700), &mut log);
-    assert_eq!(log.locks()[0].at, ms(700));
+    g.advance(ms(710), &mut log);
+    assert_eq!(log.locks()[0].at, ms(710));
 }
 
 #[test]
@@ -240,8 +242,8 @@ fn moves_on_the_ground_reset_the_lock_delay_up_to_the_limit() {
     let mut log = Log::default();
     let timing = Timing { move_resets: MoveResets::Limit(3), ..every(ms(10)) };
     let mut g = game(Rules::default(), timing, &[Piece::T], Board::new(), &mut log);
-    g.advance(ms(200), &mut log);
-    assert_eq!(g.lock_due(), Some(ms(700)));
+    g.advance(ms(210), &mut log);
+    assert_eq!(g.lock_due(), Some(ms(710)));
     cmd(&mut g, ms(300), Command::Shift(Dir::Left), &mut log);
     assert_eq!(g.lock_due(), Some(ms(800)));
     cmd(&mut g, ms(400), Command::Rotate(Turn::Half), &mut log);
@@ -280,9 +282,9 @@ fn reaching_a_lower_row_gives_the_resets_back() {
     // (a plateau four rows high under the entry place, open floor to its right)
     let b = board(&["######....", "######....", "######....", "######...."]);
     let mut g = game(Rules::default(), timing, &[Piece::T], b, &mut log);
-    g.advance(ms(160), &mut log);
+    g.advance(ms(170), &mut log);
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, 3)));
-    assert_eq!(g.lock_due(), Some(ms(660)));
+    assert_eq!(g.lock_due(), Some(ms(670)));
     cmd(&mut g, ms(200), Command::Shift(Dir::Left), &mut log);
     assert_eq!(g.lock_due(), Some(ms(700)));
     cmd(&mut g, ms(250), Command::Shift(Dir::Left), &mut log);
@@ -311,8 +313,8 @@ fn landing_again_with_no_resets_left_locks_at_once() {
         let mut g = game(Rules::default(), timing, &[Piece::I], b.clone(), &mut log);
         g.advance(ms(200), &mut log);
         assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, -1)));
-        // (the I enters in row 20 and lands after 19 rows)
-        assert_eq!(g.lock_due(), Some(ms(690)));
+        // (the I enters in row 22, drops to 21 at once and lands after 20 rows)
+        assert_eq!(g.lock_due(), Some(ms(700)));
         log.take();
         assert!(cmd(&mut g, ms(300), Command::Rotate(Turn::Cw), &mut log));
         assert_eq!(log.take(), vec![Event::Rotated { turn: Turn::Cw, kick: 4 }]);
@@ -333,10 +335,10 @@ fn landing_again_with_no_resets_left_locks_at_once() {
     let mut log = Log::default();
     let timing = Timing { move_resets: MoveResets::Limit(0), ..every(ms(10)) };
     let mut g = game(Rules::default(), timing, &[Piece::T], Board::new(), &mut log);
-    g.advance(ms(200), &mut log);
-    assert_eq!(g.lock_due(), Some(ms(700)));
+    g.advance(ms(210), &mut log);
+    assert_eq!(g.lock_due(), Some(ms(710)));
     cmd(&mut g, ms(300), Command::Shift(Dir::Left), &mut log);
-    assert_eq!(g.lock_due(), Some(ms(700)));
+    assert_eq!(g.lock_due(), Some(ms(710)));
 }
 
 #[test]
@@ -344,9 +346,9 @@ fn a_lock_delay_of_zero_locks_on_landing() {
     let mut log = Log::default();
     let timing = Timing { lock_delay: 0, ..every(ms(10)) };
     let mut g = game(Rules::default(), timing, &[Piece::T, Piece::O], Board::new(), &mut log);
-    g.advance(ms(200), &mut log);
+    g.advance(ms(210), &mut log);
     let events = log.take();
     let landed = events.iter().position(|e| *e == Event::Landed).unwrap();
-    assert!(matches!(events[landed + 1], Event::Locked(r) if r.at == ms(200)));
+    assert!(matches!(events[landed + 1], Event::Locked(r) if r.at == ms(210)));
     assert_eq!(events[landed + 2], Event::Spawned { piece: Piece::O, from_hold: false, initial_turn: None });
 }

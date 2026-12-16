@@ -52,7 +52,7 @@ fn a_t_turned_into_a_slot_with_both_front_corners_is_a_twist() {
     assert_eq!((r.piece, r.spin, r.lines, r.cleared), (Piece::T, Spin::Full, 2, 0b11));
     assert_eq!(
         (r.hard_rows, r.soft_rows, r.combo, r.streak, r.streak_bonus, r.clean_board),
-        (0, 19, 0, 1, false, false)
+        (0, 20, 0, 1, false, false)
     );
     assert_eq!(show(&after, 2), vec!["..........", "...#######"]);
     // (the same lock with twists off, and under the all-pieces rule, which keeps the T's corner rule)
@@ -160,7 +160,7 @@ fn a_fall_after_the_turn_is_no_twist() {
     assert_eq!(log.locks()[0].spin, Spin::Mini);
     // (turned in the air, then hard dropped some rows: the drop is the last action)
     let (r, _) = play(Rules::default(), &[Piece::T], &b, &[Command::Rotate(Turn::Cw), Command::HardDrop]);
-    assert_eq!((r.spin, r.hard_rows), (Spin::None, 19));
+    assert_eq!((r.spin, r.hard_rows), (Spin::None, 20));
     // (turned in the air, then soft dropped: the same)
     let (r, _) = play(Rules::default(), &[Piece::T], &b, &[Command::Rotate(Turn::Cw), DOWN, Command::HardDrop]);
     assert_eq!((r.spin, r.hard_rows), (Spin::None, 0));
@@ -279,15 +279,47 @@ fn garbage_comes_in_from_the_bottom_and_the_piece_rides_up() {
     let mut log = Log::default();
     let b = board(&["T........."]);
     let mut g = game(Rules::default(), Timing::default(), &[Piece::L], b, &mut log);
+    // (moved down two rows first, so the ride stays under the rows over the field)
+    let (x, y) = entered(Piece::L);
+    cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Factor(40))), &mut log);
+    cmd(&mut g, ms(60), Command::SoftDrop(None), &mut log);
+    assert_eq!(g.active(), Some(at(Piece::L, Rot::Spawn, x, y - 2)));
+    // (the soft drop's next row, due at 85 ms, stays due then)
+    assert_eq!(g.next_deadline(), Some(ms(85)));
     log.take();
-    g.add_garbage(ms(100), &[2, 7], &mut log);
+    g.add_garbage(ms(70), &[2, 7], &mut log);
     assert_eq!(log.take(), vec![Event::Garbage { rows: 2 }]);
     // (holes[0] is the lowest row)
     assert_eq!(show(g.board(), 3), vec!["T.........", "#######.##", "##.#######"]);
-    assert_eq!(g.active(), Some(at(Piece::L, Rot::Spawn, 3, 21)));
-    // (gravity goes on as it was: the next row is still due at 1 s)
-    assert_eq!(g.next_deadline(), Some(ms(1_000)));
+    assert_eq!(g.active(), Some(at(Piece::L, Rot::Spawn, x, y)));
+    // (gravity goes on as it was: the next row is still due when it was)
+    assert_eq!(g.next_deadline(), Some(ms(85)));
     assert_eq!(g.board().garbage_rows(), 2);
+}
+
+/// Entering above, the piece in play is never lifted out of the rows the screen shows over the field: rows that
+/// would take it higher come in under it while it stays; once the stack reaches it there it lands on it, and one
+/// row more is a pushed out.
+#[test]
+fn garbage_lifts_a_piece_no_higher_than_the_rows_over_the_field() {
+    let mut log = Log::default();
+    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let (x, y) = entered(Piece::T);
+    // (the T's flat side in row 21, its point in row 22: one row more puts the point in row 23, the last there is)
+    g.add_garbage(ms(10), &[0], &mut log);
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, x, y + 1)));
+    log.take();
+    g.add_garbage(ms(20), &[0; 20], &mut log);
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 20 }]);
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, x, y + 1)), "held at the top of what is shown");
+    assert!(!g.grounded());
+    // (the stack's top in row 20 now; one more row reaches the T's flat side in row 22: it lands there)
+    g.add_garbage(ms(30), &[0], &mut log);
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 1 }, Event::Landed]);
+    assert_eq!((g.phase(), g.lock_due()), (Phase::Falling, Some(ms(530))));
+    g.add_garbage(ms(40), &[0], &mut log);
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 1 }, Event::ToppedOut(TopOut::PushedOut)]);
+    assert_eq!(g.phase(), Phase::Over(TopOut::PushedOut));
 }
 
 /// The dig race with no entry or clear delay: a lock clears rubble, the next piece enters at that moment, and the
@@ -301,7 +333,7 @@ fn garbage_at_the_moment_a_piece_enters_goes_in_under_it() {
     assert!(cmd(&mut g, ms(10), Command::ShiftToWall(Dir::Right), &mut log));
     assert!(cmd(&mut g, ms(10), Command::HardDrop, &mut log));
     assert_eq!((log.locks()[0].lines, log.locks()[0].garbage_cleared), (2, 2));
-    let spawn = Piece::T.spawn(22);
+    let spawn = entered(Piece::T);
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, spawn.0, spawn.1)));
     log.take();
     g.add_garbage(ms(10), &[3, 5], &mut log);
@@ -321,7 +353,7 @@ fn garbage_at_the_moment_of_entry_lifts_a_piece_already_moved() {
     // (moved at that moment, the piece is the player's: it rides up as any piece in play does)
     let mut log = Log::default();
     let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
-    let spawn = Piece::T.spawn(22);
+    let spawn = entered(Piece::T);
     assert!(cmd(&mut g, 0, Command::Shift(Dir::Left), &mut log));
     g.add_garbage(0, &[0], &mut log);
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, spawn.0 - 1, spawn.1 + 1)));
@@ -336,14 +368,16 @@ fn garbage_at_the_moment_of_entry_under_the_fastest_fall_lands_the_piece_on_it()
     log.take();
     g.add_garbage(0, &[0, 0, 0], &mut log);
     assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 4, 3)));
-    assert_eq!(log.take(), vec![Event::Garbage { rows: 3 }, Event::Fell { rows: 17, soft: false }, Event::Landed]);
+    // (it enters again above the new rows, drops its row, then falls 18 rows to them)
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 3 }, Event::Fell { rows: 18, soft: false }, Event::Landed]);
     assert_eq!(g.lock_due(), Some(ms(500)));
 }
 
 #[test]
 fn garbage_at_the_moment_of_entry_that_fills_the_entry_place_is_a_block_out() {
-    // A stack up to row 17 with an open well; four rows more reach the T's entry rows (20 and 21).
-    let rows: Vec<&str> = core::iter::repeat_n(".#########", 18).collect();
+    // A stack up to row 18 with an open well; four rows more reach row 22, the first of the T's entry rows over
+    // the field (22 and 23).
+    let rows: Vec<&str> = core::iter::repeat_n(".#########", 19).collect();
     let mut log = Log::default();
     let mut g = game(Rules::default(), still(), &[Piece::T], board(&rows), &mut log);
     assert!(g.active().is_some());
@@ -455,7 +489,8 @@ fn garbage_cleared_counts_the_rubble_rows_a_lock_clears() {
 fn garbage_after_the_game_ends_does_nothing() {
     let mut log = Log::default();
     let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
-    g.add_garbage(ms(10), &[0; 19], &mut log);
+    // (the T held at the top of what is shown, the stack comes up to it and on into it)
+    g.add_garbage(ms(10), &[0; 23], &mut log);
     assert_eq!(g.phase(), Phase::Over(TopOut::PushedOut));
     let before = g.clone();
     g.add_garbage(ms(20), &[1], &mut log);

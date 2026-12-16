@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use game_core::{Micros, Rng, ENGINE_VERSION, MS, SECOND};
+use game_core::{Micros, Rng, ENGINE_OLDEST, ENGINE_VERSION, MS, SECOND};
 use game_handling::Action;
 use game_play::modes::ModeId;
 use game_play::save::SaveFile;
@@ -75,6 +75,46 @@ fn a_suspended_run_goes_on_as_if_it_never_left() {
     }
 }
 
+/// A run suspended by 0.3.1 (engine 2, its pieces entering in the top visible rows) comes back under its own rule
+/// and goes on as if it never left; a new run is engine 3, entering above the field.
+#[test]
+fn an_engine_2_run_comes_back_by_its_own_entry_rule() {
+    for m in [ModeId::Carrera, ModeId::Cripta, ModeId::Ofrenda] {
+        let st = start(m, 0, 77, &[]);
+        let mut a = Session::with_engine(st.clone(), ENGINE_OLDEST);
+        assert!(!a.game().rules().enter_above);
+        bot_play(&mut a, 0, 8 * SECOND, 60 * MS);
+        if a.status() == Status::Finished {
+            continue;
+        }
+        a.release_all(8 * SECOND + MS);
+        let bytes = a.encode();
+        assert_eq!(bytes[..2], ENGINE_OLDEST.to_le_bytes(), "{m:?}: suspended as engine 2");
+        let mut b = Session::decode(&bytes).expect("an engine 2 run decodes");
+        assert!(!b.game().rules().enter_above, "{m:?}: by the old rule");
+        same(&a, &b, "after decode");
+        twin_play(&mut a, &mut b, 8 * SECOND + 500 * MS, 30 * SECOND, 60 * MS);
+        if a.outcome().is_none() {
+            let t = a.now() + 10 * MS;
+            a.quit(t);
+            b.quit(t);
+        }
+        same(&a, &b, "after play");
+        if b.replay_valid() {
+            assert_eq!(b.replay().header.engine, ENGINE_OLDEST);
+            assert!(b.replay().verify(), "{m:?}: its replay plays back by the old rule");
+        }
+    }
+    assert!(Session::new(start(ModeId::Carrera, 0, 77, &[])).game().rules().enter_above);
+    // (the game inside must agree with the engine outside: an engine 2 run whose game enters above is refused)
+    let mut a = Session::new(start(ModeId::Carrera, 0, 77, &[]));
+    bot_play(&mut a, 0, 3 * SECOND, 60 * MS);
+    a.release_all(3 * SECOND + MS);
+    let mut bytes = a.encode();
+    bytes[..2].copy_from_slice(&ENGINE_OLDEST.to_le_bytes());
+    assert!(Session::decode(&bytes).is_none());
+}
+
 #[test]
 fn a_run_left_with_keys_held_comes_back_with_none() {
     let mut a = Session::new(start(ModeId::Carrera, 1, 5, &[]));
@@ -138,6 +178,8 @@ fn damaged_or_foreign_bytes_are_refused() {
     let mut other = bytes.clone();
     other[..2].copy_from_slice(&(ENGINE_VERSION + 1).to_le_bytes());
     assert!(Session::decode(&other).is_none(), "another engine's run is refused");
+    other[..2].copy_from_slice(&(ENGINE_OLDEST - 1).to_le_bytes());
+    assert!(Session::decode(&other).is_none(), "and one older than the oldest that still plays");
 }
 
 #[test]

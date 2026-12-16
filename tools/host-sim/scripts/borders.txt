@@ -27,10 +27,11 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
 press 106
 press 106
-expect status screen=settings-page focus=32
+expect status screen=settings-page focus=34
 png looks-none.png
 press 14
 run 400
@@ -48,6 +49,8 @@ expect status~ screen=play
 run 1200
 expect status~ phase=playing
 mark
+press 57
+run 100
 press 57
 run 100
 press 57
@@ -138,8 +141,9 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
-expect status screen=settings-page focus=32
+expect status screen=settings-page focus=34
 png looks-verja.png
 press 14
 run 400
@@ -157,6 +161,8 @@ expect status~ screen=play
 run 1200
 expect status~ phase=playing
 mark
+press 57
+run 100
 press 57
 run 100
 press 57
@@ -245,8 +251,9 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
-expect status screen=settings-page focus=32
+expect status screen=settings-page focus=34
 png looks-catedral.png
 press 14
 run 400
@@ -264,6 +271,8 @@ expect status~ screen=play
 run 1200
 expect status~ phase=playing
 mark
+press 57
+run 100
 press 57
 run 100
 press 57
@@ -352,8 +361,9 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
-expect status screen=settings-page focus=32
+expect status screen=settings-page focus=34
 png looks-traceria.png
 press 14
 run 400
@@ -371,6 +381,8 @@ expect status~ screen=play
 run 1200
 expect status~ phase=playing
 mark
+press 57
+run 100
 press 57
 run 100
 press 57

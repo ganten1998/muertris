@@ -65,6 +65,8 @@ fn turns_and_indices() {
     assert_eq!((Dir::Left.dx(), Dir::Right.dx()), (-1, 1));
 }
 
+/// The old rule's entry place (`Rules::enter_above` off, engine 2): entering above is `spawn_above`, two rows
+/// higher, and the game drops it a row when it can (`pieces.rs`).
 #[test]
 fn every_piece_enters_in_the_top_two_visible_rows() {
     for v in VISIBLE_MIN..=VISIBLE_MAX {
@@ -163,14 +165,14 @@ fn an_i_against_the_left_wall_kicks_one_column_right() {
     let mut log = Log::default();
     let mut g = game(Rules::default(), still(), &[Piece::I], Board::new(), &mut log);
     assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Ccw), &mut log));
-    assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, 3, 18)));
+    assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, 3, 19)));
     assert!(cmd(&mut g, ms(20), Command::ShiftToWall(Dir::Left), &mut log));
-    assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, -1, 18)));
+    assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, -1, 19)));
     log.take();
     // (lying flat in place would cross the wall; the first kick, one column right, fits)
     assert!(cmd(&mut g, ms(30), Command::Rotate(Turn::Cw), &mut log));
     assert_eq!(log.take(), vec![Event::Rotated { turn: Turn::Cw, kick: 1 }]);
-    assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 0, 18)));
+    assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 0, 19)));
 }
 
 #[test]
@@ -179,11 +181,11 @@ fn a_t_against_the_right_wall_kicks_one_column_left() {
     let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
     assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Ccw), &mut log));
     assert!(cmd(&mut g, ms(20), Command::ShiftToWall(Dir::Right), &mut log));
-    assert_eq!(g.active(), Some(at(Piece::T, Rot::Left, 8, 19)));
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Left, 8, 20)));
     log.take();
     assert!(cmd(&mut g, ms(30), Command::Rotate(Turn::Cw), &mut log));
     assert_eq!(log.take(), vec![Event::Rotated { turn: Turn::Cw, kick: 1 }]);
-    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 7, 19)));
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 7, 20)));
 
     // Without kicks the same turn has nowhere to go.
     let rules = Rules { kicks: Kicks::None, ..Rules::default() };
@@ -193,7 +195,7 @@ fn a_t_against_the_right_wall_kicks_one_column_left() {
     log.take();
     assert!(!cmd(&mut g, ms(30), Command::Rotate(Turn::Cw), &mut log));
     assert!(log.take().is_empty());
-    assert_eq!(g.active(), Some(at(Piece::T, Rot::Left, 8, 19)));
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Left, 8, 20)));
 }
 
 #[test]
@@ -247,7 +249,7 @@ fn half_turns_in_the_air_on_the_floor_and_when_off() {
     log.take();
     assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Half), &mut log));
     assert_eq!(log.take(), vec![Event::Rotated { turn: Turn::Half, kick: 0 }]);
-    assert_eq!(g.active(), Some(at(Piece::T, Rot::Half, 3, 19)));
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Half, 3, 20)));
     assert!(cmd(&mut g, ms(20), Command::Rotate(Turn::Half), &mut log));
     cmd(&mut g, ms(30), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, -1)));
@@ -301,7 +303,7 @@ fn shifts_stop_at_the_walls() {
     assert!(log.take().is_empty());
     assert!(cmd(&mut g, ms(5), Command::ShiftToWall(Dir::Right), &mut log));
     assert_eq!(log.take(), vec![Event::Shifted { dir: Dir::Right, columns: 7 }]);
-    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 7, 19)));
+    assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 7, 20)));
 }
 
 #[test]

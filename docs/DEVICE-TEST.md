@@ -143,6 +143,18 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
 - [ ] Hold size (Small, Standard, Large, As the board) and Hold place (Left, top; Left, bottom; Right, above
       Next; Right, below Next) in Settings > Looks: each draws hold where it says, at its size, nothing
       overlapping the board, the statistics, Next or the pause mark, in portrait and landscape.
+- [ ] Next size (0.3.2, Settings > Looks): Standard (the default, as in 0.3.1), Large, Larger, As the board. Set
+      Rules > Previews to 6 and play a run at each size, glancing at Next from the corner of your eye while you
+      watch the board: say which size you can read there without looking over, and whether a larger one crowds
+      the screen. Try Larger and As the board with each Hold place, in portrait and landscape: all six pieces show,
+      nothing overlaps the clear words, hold or the pause mark; where the column is short the later pieces come
+      smaller than the first.
+- [ ] Entry above the field (0.3.2). Stack up the middle until there is one empty row at the top, then let an O
+      (or any piece) come: it enters over the well's top edge, drawn in the two rows over the frame, with its
+      ghost on the stack, and the run goes on (0.3.1 said Fin there). Move it aside and drop it. A piece that
+      locks with a cell still over the top ends the run with Fin; one that clears lines and comes back under
+      the top plays on. The rows over the well never smudge the frame or the header, and an initial rotation
+      or hold still works as a piece enters there. Note whether the entry feels right or too high.
 - [ ] Wallpaper (Settings > Looks): None, Marigolds, Papel picado, Candles, Talavera tiles, Petals. Each is a
       light gray pattern around the menus' block, the same on both sides and as many rows over it as under it;
       none on the pause card or in play. Right after a run ends or after a pause from play the wallpaper may come

@@ -365,8 +365,15 @@ pub use rng::Rng;
 pub type Micros = u64;
 pub const MS: Micros = 1_000;
 pub const SECOND: Micros = 1_000_000;
-/// Bumped whenever a change would make an old replay play differently.
-pub const ENGINE_VERSION: u16 = 1;
+/// Bumped whenever a change would make an old replay play differently. 2: the rules of 0.2 and 0.3.1;
+/// 3 (0.3.2): pieces enter above the field.
+pub const ENGINE_VERSION: u16 = 3;
+/// The oldest engine whose replays and suspended runs still play: engine 2's by `Rules::enter_above` off.
+pub const ENGINE_OLDEST: u16 = 2;
+/// Whether runs of an engine enter their pieces above the field (engine 3 on).
+pub const fn enters_above(engine: u16) -> bool;
+/// The rows over the visible field a piece in play may reach (0.3.2): 2.
+pub const ABOVE_ROWS: u8 = 2;
 ```
 
 ```rust
@@ -577,8 +584,9 @@ pub struct Rules {
     pub initial_hold: bool,      // hold held as a piece enters swaps it
     pub randomizer: Randomizer,
     pub spins: SpinRule,
+    pub enter_above: bool,       // 0.3.2: pieces enter above the field (5.2, Entry); off = engine 2's rule
 }
-impl Default for Rules { fn default() -> Rules; } // 22, Standard, true, true, false, false, Bag7, TPiece
+impl Default for Rules { fn default() -> Rules; } // 22, Standard, true, true, false, false, Bag7, TPiece, true
 
 /// What a mode may change between pieces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -614,7 +622,8 @@ pub struct HeldInput { pub turn: Option<Turn>, pub hold: bool }
 pub enum TopOut {
     /// The next piece had no room to enter.
     BlockOut,
-    /// A piece locked wholly above the visible rows and cleared nothing.
+    /// A piece locked with a cell above the visible rows once its clear is counted (`enter_above`), or, by the
+    /// old rule, wholly above them having cleared nothing.
     LockOut,
     /// Garbage pushed the stack, or the piece, past the top.
     PushedOut,
@@ -753,11 +762,22 @@ the const table:
 | J | 3 | (0,2) (0,1) (1,1) (2,1) |
 | L | 3 | (2,2) (0,1) (1,1) (2,1) |
 
-**Entry.** `spawn(v)` is (3, v - 3) for J, L, S, T, Z, (3, v - 4) for I and (4, v - 2) for O: every box's top
-meets the top visible row. With 22 visible rows every piece enters in the top two visible rows (rows 20 and 21),
-centred, J, L and T flat side down, and the I in row 20, the row of the T's flat side (the standard convention:
-the I uses only the lower of the two entry rows). A piece that does not fit there is a **block out**. If gravity
-is Instant the piece drops to the floor as it enters.
+**Entry.** Since 0.3.2 (engine 3, `Rules::enter_above`) a piece enters **above the field**, as modern titles do:
+its entry place is `spawn_above(v)`, `spawn(v)` two rows up, where every piece's lowest cells are in row v, the
+first hidden row (with 22 visible rows: rows 22 and 23, the I in row 22). If the row under it is free it drops
+one row at once, so on an open board it shows in the top visible row and the one over it, as it did before; on
+a stack one row from the top it stays where it entered, its lower cells in that last row or over it, and plays on
+(the owner's case: an O over a stack with one row of room no longer ends the game). An initial rotation or hold
+acts at the entry place, before the drop. Only a piece that does not fit its entry place is a **block out**. A
+piece in play never goes higher than `ABOVE_ROWS` (2) over the field: a move, turn or kick that would take a
+cell to row v + 2 or above is refused, so the piece in play is always drawn (8.4, the rows over the well). If
+gravity is Instant the piece drops to the floor as it enters.
+
+The rule before 0.3.2 (`enter_above` off, the rule engine 2's replays and suspended runs keep, 7.9): `spawn(v)` is
+(3, v - 3) for J, L, S, T, Z, (3, v - 4) for I and (4, v - 2) for O: every box's top meets the top visible row.
+With 22 visible rows every piece enters in the top two visible rows (rows 20 and 21), centred, J, L and T flat
+side down, and the I in row 20, the row of the T's flat side (the standard convention: the I uses only the lower
+of the two entry rows). A piece that does not fit there is a block out, and the piece in play may rise to row 39.
 
 **Standard kicks** (quarter turns), offsets (dx, dy) with y up, tried in order until one fits. J, L, S, T, Z:
 
@@ -834,7 +854,10 @@ without a twist) sets it back to 0; locks that clear nothing leave it. `streak_b
 that follows another. `clean_board`: the board is empty after the clear.
 
 **Garbage.** `add_garbage` pushes rows in at the bottom (each full but for its hole). A piece in play rides up
-with the stack; if that would take it, or any block, past row 39, the game ends with `PushedOut`. A garbage row
+with the stack; if that would take any block past row 39, the game ends with `PushedOut`. With `enter_above` the
+piece rides no higher than the rows over the field: there it stays as the stack comes up under it (landing on
+it), and if the stack would take its place, the game ends with `PushedOut`; by the old rule it rides on to row
+39. A garbage row
 added while rows are waiting to collapse is added after the collapse. Garbage that comes at the very moment the
 piece in play entered, while that piece is still where it settled, goes in under it instead: the piece enters
 again at its entry place over the new rows (no second `Spawned`; a block out if the place is taken now), as if
@@ -842,8 +865,11 @@ the rows had come before it. That is what a mode's answer to a lock meets with n
 dig race tops its rubble up after the clear that let the next piece in, and that piece must not be lifted out
 of view.
 
-**Top outs.** Block out (entry), lock out (a lock wholly at rows >= visible_rows that cleared nothing), pushed
-out (garbage). Each ends with `ToppedOut` and `Phase::Over`. `restart_board` replaces the board, keeps hold and
+**Top outs.** Block out (the entry place taken), lock out (a lock that leaves a cell above the field: with
+`enter_above`, any of its cells at row >= visible_rows once the rows its lock fills are taken away, so a lock over
+the top that clears lines and comes back under it plays on, and the game ends at the lock with its full rows left
+on the board; by the old rule, a lock wholly at rows >= visible_rows that cleared nothing), pushed out (garbage
+past the top, 5.2 Garbage). Each ends with `ToppedOut` and `Phase::Over`. `restart_board` replaces the board, keeps hold and
 the queue, ends combo and streak, and brings the next piece at once (`BoardRestarted`, `Spawned`).
 
 **Commands and phases.** Shift, turns, hard drop and hold act only in `Falling`; elsewhere they return false and
@@ -853,7 +879,9 @@ emit nothing (initial rotation and hold work through the held input). Nothing ac
 order: Ready's end, collapse, entry, gravity, lock. A `command(t, ..)` runs after every deadline at or before `t`.
 
 **Snapshot.** `encode` writes a version byte and every field, `decode` refuses a wrong version or any value out
-of range; `decode(encode(g)) == g`. `digest` hashes the snapshot.
+of range; `decode(encode(g)) == g`. `digest` hashes the snapshot. The version byte is also the entry rule:
+3 for a game whose pieces enter above the field, 2 for the old rule, the very bytes engine 2 wrote (so an engine
+2 replay ends on the digest it was recorded with); decode refuses a piece in play above the rows it may reach.
 
 ### 5.3 Tests the lane writes
 
@@ -1203,6 +1231,8 @@ pub struct Session { /* private */ }
 impl Session {
     pub const COUNTDOWN: Micros = 1_000 * MS;
     pub fn new(start: Start) -> Session;
+    /// A run of an engine from ENGINE_OLDEST to ENGINE_VERSION, by that engine's entry rule (7.9).
+    pub fn with_engine(start: Start, engine: u16) -> Session;
     pub fn press(&mut self, t: Micros, a: Action);
     pub fn release(&mut self, t: Micros, a: Action);
     pub fn release_all(&mut self, t: Micros);
@@ -1222,7 +1252,8 @@ impl Session {
     /// Practice only: back to the moment the last piece entered.
     pub fn can_undo(&self) -> bool;
     pub fn undo(&mut self, t: Micros) -> bool;
-    /// For suspending a run when the app leaves (7.11); `decode` refuses another ENGINE_VERSION.
+    /// For suspending a run when the app leaves (7.11), with the run's engine; `decode` refuses an engine outside
+    /// ENGINE_OLDEST..=ENGINE_VERSION.
     pub fn encode(&self) -> alloc::vec::Vec<u8>;
     pub fn decode(bytes: &[u8]) -> Option<Session>;
 }
@@ -1308,7 +1339,7 @@ pub struct Replay { pub header: ReplayHeader, pub events: alloc::vec::Vec<InputE
 impl Replay {
     pub fn encode(&self, out: &mut alloc::vec::Vec<u8>);
     pub fn decode(bytes: &[u8]) -> Option<Replay>;
-    /// Plays it again from the start; None for another ENGINE_VERSION.
+    /// Plays it again from the start by its own engine's rules; None outside ENGINE_OLDEST..=ENGINE_VERSION.
     pub fn player(&self) -> Option<ReplayPlayer>;
     /// Runs it to its end and compares the digest.
     pub fn verify(&self) -> bool;
@@ -1645,6 +1676,14 @@ the **last run of each mode** and the **best run of each board** (`ReplayStore`,
 not kept. Replays play back at 1x on the play screen (8.3), and `verify` is how the tests prove determinism: a
 session driven by random inputs at random times, replayed from its log, ends with the same digest.
 
+**Old engines.** 0.3.2 changed how pieces enter (engine 3, 5.2 Entry). The rule is not a setting: it is the
+engine's, kept in the header every replay and suspended run already carries. A replay or suspended run of engine
+2 (0.2 to 0.3.1) plays by `Session::with_engine(start, 2)`, whose game has `Rules::enter_above` off, so its pieces
+enter as they did when it was recorded and it ends on its digest (`tests/device_run.rs` plays a replay recorded on
+the Manta under 0.2 to its end). Its snapshot is written as version 2, byte for byte as engine 2 wrote it, and a
+resumed engine 2 run stays engine 2 to its end, its replay too. Records keep the engine they were set under. New
+runs are engine 3. An engine older than ENGINE_OLDEST (2) or newer than this one is refused.
+
 ### 7.10 Settings (ids are stable forever)
 
 Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `set`.
@@ -1683,6 +1722,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 42 | Show clear words | Looks | Look | toggle | on |
 | 43 | Hold size | Looks | Look | Small (1/2 of a board cell), Standard (3/5), Large (4/5), As the board (a whole cell) | Standard |
 | 44 | Hold place | Looks | Look | Left, top; Left, bottom; Right, above Next; Right, below Next | Left, top |
+| 47 | Next size | Looks | Look | Standard (the first 3/5 of a board cell, the others 1/2), Large (4/5, 3/5), Larger (a whole cell, 4/5), As the board (every one a whole cell); smaller where the column cannot hold them (8.4) | Standard |
 | 45 | Wallpaper | Looks | Look | None, Marigolds, Papel picado, Candles, Talavera tiles, Petals (the menus', 8.8) | Marigolds |
 | 46 | Screen border | Looks | Look | None, Verja, Catedral, Tracería (the menus', 8.8) | Verja |
 | 50 | Screen pace | Screen | Screen | 50..400 ms, typed (held to the host's floor: 50 plays as 100 on a host whose floor is 100, 8.5) | 200 |
@@ -1872,11 +1912,21 @@ results centre each of their pages in it.
 +---------------------------------------------------------------+
 ```
 
-- Cell size `c = min((H - header - 2 * MARGIN) / visible_rows, (W - 2 * side_min) / 10) * board_size% `,
-  integer pixels; `side_min` is 4.5 preview cells plus MARGIN. Preview cells are `c * 3 / 5` for the first next
-  piece and `c / 2` for the others; hold's is Hold size's share of `c` (below). On the Scribe in portrait
-  (1860 x 2480) that is a cell of about 96 px; in landscape (2480 x 1860) about 76 px; on the Manta (1920 x 2560)
-  about 100 px; on the Nomad (1404 x 1872) about 74 px. Layout tests cover these and a 1200 x 900 desktop body.
+- Cell size `c = min((H - header - 2 * MARGIN) / visible_rows, (H - header - GAP / 2 - MARGIN) / (visible_rows +
+  2), (W - 2 * side_min) / 10) * board_size%`, integer pixels; `side_min` is 4.5 preview cells plus MARGIN. The
+  middle term (0.3.2) keeps room for **the rows over the well**: two rows of cells standing on the well's top
+  edge, over the frame's top rules, where a piece entering above the field is drawn (5.2, Entry), at least half a
+  GAP under the header. The well sits centred under the header as before, and lower where that leaves too little
+  room over it. Preview cells are Next size's shares of `c` (below); hold's is Hold size's share of `c`. On the
+  Scribe in portrait (1860 x 2480) that is a cell of 93 px; in landscape (2480 x 1860) 68 px; on the Manta (1920 x
+  2560) 97 px (100 before 0.3.2); on the Nomad (1404 x 1872) 68 px; and 28 px in a 1200 x 900 desktop body
+  (`cells_are_the_sizes_design_expects`).
+- **The rows over the well** (0.3.2, `Layout.above`, part of the Board zone). A piece in play reaches at most two
+  rows over the field, so what of it is above the well is drawn there, a cell over each column, and its ghost
+  still shows in the well under it (or over it, should the piece stand on a stack that tall). Each cell there is
+  drawn on a square of paper, so the frame's top rules, which cross the first of these rows, stop under it and the
+  piece reads whole across the well's edge. Nothing else is drawn there: the rows are empty paper while no piece
+  is over the well. The end screen is as before ("Fin" over the well).
 - **Frame**: a thick-and-thin double rule (3 px and 1 px, 4 px apart) with small lozenge corners, all
   axis-aligned rectangles.
 - **Blocks**: a block is the cell less a 1-pixel gap per 12 pixels of cell (at least 1). Skins, each at most 6
@@ -1896,6 +1946,21 @@ results centre each of their pages in it.
   **Right, below Next** (the statistics take the whole left column; the clear words go under whichever of hold
   and Next is lower). The layout test lays every size and place out at every body size of this section, 22 and
   24 rows, board sizes 60 and 100, apart and inside (`every_body_size_lays_out_apart_and_inside`).
+- **Next** (0.3.2, Looks 47, Next size). The next pieces have no colour, so for peripheral vision they may be
+  drawn larger: **Standard** (the first 3/5 of a cell, the others 1/2: the look before 0.3.2 and the default),
+  **Large** (4/5, 3/5), **Larger** (a whole cell, 4/5), **As the board** (every one a whole cell). Each preview
+  cell is held to a quarter of the right column, so a wide piece fits. The zone is its label, then each piece's
+  two cells and half a cell after every piece but the last. **The fit rule** (`layout::next_cells`): the room for
+  Next is the right column under hold (when hold is above Next), less hold and a gap (when hold is below Next),
+  less a gap and the clear notice's five lines. While the previews asked for (Rules, Previews 0 to 6) do not fit
+  that room, the later pieces step down a share (1/1, 4/5, 3/5, 1/2), then the first (to 3/5); should even 3/5
+  and 1/2 not fit, the last pieces are left out (no body size of this section comes to that: at Standard the
+  zone keeps its room for six as it always has). So the first piece is never smaller than the others and never
+  stepped down while they still can be: in landscape with hold as large as a cell under Next, six previews As
+  the board show the first a whole cell and the others smaller. The layout test lays every Next size and every
+  count from 0 to 6 out with every hold size and place at every body size of this section, both field heights
+  and both board sizes, and finds every preview whole inside Next and Next apart from the rest
+  (`every_body_size_lays_out_apart_and_inside`, `next_sizes_grow_and_step_down_to_fit`).
 - **Ghost**: **Outline** (a 2 px outline inset 3 px), **Dots** (four dots a cell), **Corners** (four short
   corner marks). Never a faint copy of the piece.
 - **Grid**: None, **Dots** (a 2 x 2 dot at each empty cell's centre), **Lines** (1 px rules between columns
@@ -1998,7 +2063,7 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    pass the host brings sooner than a frame after the last that drew (12.10) changes nothing, and after a whole pass
    the app asks for what is left of the settle.
 2. **Zones, one per pass, paced.** The play screen is cut into zones: **Board** (the field, the piece, the
-   ghost, clear rows, the end banner), **Notice**, **Next**, **Hold**, **Stats**, and the **pulse** marks. The
+   ghost, clear rows, the end banner, and the rows over the well, 8.4), **Notice**, **Next**, **Hold**, **Stats**, and the **pulse** marks. The
    renderer keeps, for each zone, the content last drawn (`shown`) and when it last changed (`sent_at`). In each
    pass it builds the target content from `session.view()` and draws:
    - at most **one** zone from its target, of those that differ from `shown` and whose `sent_at` is at least

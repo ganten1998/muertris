@@ -10,8 +10,8 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use game_core::{
-    Active, Board, Command, Dir, Event, Game, HeldInput, Micros, Phase, Piece, RowMask, Sink, SoftDrop, Spin, Turn,
-    ENGINE_VERSION, MS, PREVIEW_MAX,
+    enters_above, Active, Board, Command, Dir, Event, Game, HeldInput, Micros, Phase, Piece, RowMask, Sink, SoftDrop,
+    Spin, Turn, ENGINE_OLDEST, ENGINE_VERSION, MS, PREVIEW_MAX,
 };
 use game_handling::{Action, Handler, Notice, Output, Outputs, Side, SoftSpeed};
 
@@ -253,16 +253,25 @@ impl Session {
     pub const COUNTDOWN: Micros = 1_000 * MS;
 
     pub fn new(start: Start) -> Session {
+        Session::with_engine(start, ENGINE_VERSION)
+    }
+
+    /// A run of an engine from ENGINE_OLDEST to ENGINE_VERSION, played by that engine's rules: a replay or a
+    /// suspended run of engine 2 enters its pieces as it did when it was recorded (`Rules::enter_above` off), so it
+    /// plays back exactly. Its replay keeps that engine.
+    pub fn with_engine(start: Start, engine: u16) -> Session {
+        let engine = engine.clamp(ENGINE_OLDEST, ENGINE_VERSION);
         let play_start = if start.countdown { Self::COUNTDOWN } else { 0 };
         let mut run = ModeRun::new(&start, play_start);
         let board = run.initial_board();
-        let game = Game::with_board(start.settings.rules(), run.timing(), start.seed, play_start, board);
+        let rules = game_core::Rules { enter_above: enters_above(engine), ..start.settings.rules() };
+        let game = Game::with_board(rules, run.timing(), start.seed, play_start, board);
         let handler = Handler::new(start.settings.handling());
         let mut header_settings = start.settings.clone();
         // (a replay keeps what plays the run back; key bindings do not)
         header_settings.bindings = Bindings::defaults();
         let header = ReplayHeader {
-            engine: ENGINE_VERSION,
+            engine,
             mode: start.mode,
             variant: run.variant,
             seed: start.seed,
@@ -729,14 +738,15 @@ impl Session {
         true
     }
 
-    /// For suspending a run when the app leaves (7.11); `decode` refuses another ENGINE_VERSION.
+    /// For suspending a run when the app leaves (7.11), with the run's engine; `decode` refuses an engine it cannot
+    /// play (older than ENGINE_OLDEST, newer than ENGINE_VERSION).
     ///
     /// Everything but handling's state and practice's undo entries: a run is suspended paused, after
     /// `release_all`, when a fresh handler is the same as the old one. A run encoded with keys held comes back
     /// with none held and its replay no longer valid.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        put_u16(&mut out, ENGINE_VERSION);
+        put_u16(&mut out, self.replay.header.engine);
         out.push(SESSION_FORMAT);
         let s = &self.start;
         out.push(s.mode as u8);
@@ -824,7 +834,8 @@ impl Session {
 
     pub fn decode(bytes: &[u8]) -> Option<Session> {
         let mut r = Reader::new(bytes);
-        if r.u16()? != ENGINE_VERSION || r.u8()? != SESSION_FORMAT {
+        let engine = r.u16()?;
+        if !(ENGINE_OLDEST..=ENGINE_VERSION).contains(&engine) || r.u8()? != SESSION_FORMAT {
             return None;
         }
         let mode = ModeId::from_index(r.u8()?)?;
@@ -835,7 +846,7 @@ impl Session {
         settings.decode_values(&mut r)?;
         let blen = r.varint()? as usize;
         settings.bindings = Bindings::decode(r.take(blen)?)?;
-        let mut s = Session::new(Start { mode, variant, seed, settings, countdown });
+        let mut s = Session::with_engine(Start { mode, variant, seed, settings, countdown }, engine);
 
         s.now = r.varint()?;
         s.shift = r.varint()?;
@@ -873,6 +884,10 @@ impl Session {
 
         let n = r.varint()? as usize;
         s.game = Game::decode(r.take(n)?)?;
+        // (the snapshot's entry rule is the engine's)
+        if s.game.rules().enter_above != enters_above(engine) {
+            return None;
+        }
         s.run = s.run.clone().decode(&mut r)?;
 
         let mut v = [0u64; 15];

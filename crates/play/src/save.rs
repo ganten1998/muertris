@@ -15,7 +15,7 @@
 
 use alloc::vec::Vec;
 
-use game_core::{ENGINE_VERSION, MS};
+use game_core::{ENGINE_OLDEST, ENGINE_VERSION, MS};
 
 use crate::codec::{fnv1a, put_u16, put_u32, put_varint, Reader};
 use crate::modes::ModeId;
@@ -284,7 +284,7 @@ impl SaveFile {
                 replay = Some(self.replays.put(bytes, false));
             }
         }
-        let rank = self.records.insert(outcome, stats, date, replay);
+        let rank = self.records.insert_of(session.replay().header.engine, outcome, stats, date, replay);
         self.tidy_replays();
         RunSaved { rank, replay: replay.filter(|&id| self.replays.get(id).is_some()) }
     }
@@ -351,10 +351,11 @@ fn decode_replays(payload: &[u8]) -> Option<ReplayStore> {
     Some(store)
 }
 
-/// A suspended run of another engine cannot be resumed, so it is not offered.
+/// A suspended run of an engine this one cannot play cannot be resumed, so it is not offered. (Engine 2's runs
+/// still play, by their own rules: `Session::with_engine`.)
 fn decode_suspend(payload: &[u8]) -> Option<Vec<u8>> {
     let mut r = Reader::new(payload);
-    if r.u16()? != ENGINE_VERSION {
+    if !(ENGINE_OLDEST..=ENGINE_VERSION).contains(&r.u16()?) {
         return None;
     }
     Some(payload[2..].to_vec())

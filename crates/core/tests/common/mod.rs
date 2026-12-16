@@ -101,6 +101,12 @@ pub fn cmd(g: &mut Game, t: Micros, c: Command, log: &mut Log) -> bool {
     g.command(t, c, log)
 }
 
+/// Where `piece`'s box stands once it has entered on an empty field of 22 rows: above the field, then a row down.
+pub fn entered(piece: Piece) -> (i8, i8) {
+    let (x, y) = piece.spawn_above(22);
+    (x, y - 1)
+}
+
 /// The piece in play as `piece`, `rot`, `x`, `y`.
 pub fn at(piece: Piece, rot: Rot, x: i8, y: i8) -> Active {
     Active { piece, rot, x, y }
@@ -224,6 +230,8 @@ pub fn random_rules(r: &mut Rng) -> Rules {
         initial_hold: chance(r, 30),
         randomizer: [Randomizer::Bag7, Randomizer::Bag14, Randomizer::History][r.below(3) as usize],
         spins: [SpinRule::TPiece, SpinRule::AllPieces, SpinRule::Off][r.below(3) as usize],
+        // (the old entry rule too: engine 2's replays still play by it)
+        enter_above: chance(r, 70),
     }
 }
 

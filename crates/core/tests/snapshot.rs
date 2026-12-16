@@ -35,8 +35,9 @@ fn sample_games() -> Vec<Game> {
     out
 }
 
-/// Byte offsets in the version 2 layout, for the refusals below. (The layout is versioned: a change to it
-/// changes SNAPSHOT_VERSION and these together.)
+/// Byte offsets in the layout of versions 2 and 3, for the refusals below. (The layout is versioned: a change to it
+/// changes SNAPSHOT_VERSION and these together. Version 3 is version 2's layout for a game whose pieces enter above
+/// the field: the version byte is the entry rule.)
 const VISIBLE_ROWS: usize = 1;
 const KICKS: usize = 2;
 const RANDOMIZER: usize = 7;
@@ -105,7 +106,8 @@ fn a_restored_game_plays_on_exactly_as_the_original() {
 #[test]
 fn damaged_snapshots_are_refused() {
     let games = sample_games();
-    let falling = games.iter().find(|g| g.phase() == Phase::Falling && g.hold().is_some()).unwrap();
+    let falling =
+        games.iter().find(|g| g.phase() == Phase::Falling && g.hold().is_some() && g.rules().enter_above).unwrap();
     let good = bytes(falling);
     assert!(Game::decode(&good).is_some());
     let refused = |what: &str, change: &dyn Fn(&mut Vec<u8>)| {
@@ -115,11 +117,19 @@ fn damaged_snapshots_are_refused() {
     };
     refused("nothing", &|b| b.clear());
     refused("the version before", &|b| b[0] = 1);
-    refused("another version", &|b| b[0] = 3);
+    refused("another version", &|b| b[0] = 4);
     refused("a trailing byte", &|b| b.push(0));
     for n in 0..LEN {
         assert!(Game::decode(&good[..n]).is_none(), "cut at {n}");
     }
+    // (the version byte is the entry rule: 2 reads the same bytes as a game of the old rule, and writes them back
+    // as they were, so a replay of engine 2 ends on the digest it was recorded with)
+    assert_eq!(good[0], 3, "a game entering above");
+    let mut classic = good.clone();
+    classic[0] = 2;
+    let g = Game::decode(&classic).expect("the old rule's version");
+    assert!(!g.rules().enter_above);
+    assert_eq!(bytes(&g), classic);
     refused("19 visible rows", &|b| b[VISIBLE_ROWS] = 19);
     refused("25 visible rows", &|b| b[VISIBLE_ROWS] = 25);
     refused("a third kick table", &|b| b[KICKS] = 2);

@@ -724,6 +724,8 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     out.push(("ui.txt", ui()));
     out.push(("finish.txt", finish()));
     out.push(("well.txt", well()));
+    out.push(("next.txt", next()));
+    out.push(("entry.txt", entry()));
     out
 }
 
@@ -901,6 +903,83 @@ fn well() -> Vec<String> {
         b.quit();
         back_to_title(&mut b);
     }
+    b.focus(4);
+    b.press(keys::ENTER);
+    b.expect("closed");
+    b.script
+}
+
+/// Next size (0.3.2, DESIGN.md 8.4): six previews, each a whole cell ("As the board") with hold at the left; then
+/// with hold as large as a cell under Next at the right, where the later pieces step down to fit; then "Larger"
+/// with hold over Next. A race of a few pieces for each, a picture.
+fn next() -> Vec<String> {
+    let mut b = Bot::new("Next size: six previews as large as a board cell, then with hold at the right, then Larger.");
+    b.expect_status();
+    open_page(&mut b, 1);
+    choose(&mut b, SettingId::Previews, 6);
+    back_to_title(&mut b);
+    let looks = [(3, 1, 0, "cell"), (3, 3, 3, "cell-hold-right-below"), (2, 2, 2, "larger-hold-right-above")];
+    for (size, hold_size, place, name) in looks {
+        open_page(&mut b, 2);
+        choose(&mut b, SettingId::NextSize, size);
+        choose(&mut b, SettingId::HoldSize, hold_size);
+        choose(&mut b, SettingId::HoldPlace, place);
+        b.png(&format!("looks-next-{name}.png"));
+        back_to_title(&mut b);
+        // (the race again: the mode list keeps its focus, so it is focused, not stepped to)
+        b.press(keys::ENTER);
+        b.run(400);
+        b.focus(2 * ModeId::Carrera as usize);
+        b.press(keys::ENTER);
+        b.run(400);
+        assert_eq!((b.screen(), b.app.mode), (Screen::ModeIntro, ModeId::Carrera));
+        b.begin();
+        for _ in 0..3 {
+            assert!(b.piece());
+        }
+        b.press(46);
+        b.run(300);
+        assert!(b.piece());
+        b.png(&format!("next-{name}.png"));
+        b.quit();
+        back_to_title(&mut b);
+    }
+    b.focus(4);
+    b.press(keys::ENTER);
+    b.expect("closed");
+    b.script
+}
+
+/// Entry above the field (0.3.2, DESIGN.md 5.2): pieces dropped where they enter, a stack in the middle that
+/// climbs to the top, until a piece enters over it partly above the well (a picture: the piece over the well's
+/// top edge, its ghost under it), and then on to the end (the ended board, "fin").
+fn entry() -> Vec<String> {
+    let mut b =
+        Bot::new("Entry above the field: a piece entering over a high stack, shown over the well, then the end.");
+    b.start(ModeId::Carrera as usize);
+    let rows = b.session().map_or(22, |s| s.view().visible_rows) as i8;
+    let mut over = false;
+    while b.drop_here() {
+        if !b.wait_piece() {
+            break;
+        }
+        let above = b.active().is_some_and(|a| a.cells().iter().any(|&(_, y)| y >= rows));
+        // (the stack's height in the middle columns, where the pieces enter)
+        let height = b.session().map_or(0, |s| {
+            (0..rows).rev().find(|&y| (3..=6).any(|x| s.view().board.get(x, y).raw() != 0)).map_or(0, |y| y + 1)
+        });
+        if above && height >= rows - 2 && !over {
+            over = true;
+            b.png("entry-above.png");
+        }
+    }
+    assert!(over, "no piece entered above a high stack");
+    b.run(300);
+    b.expect("status~ phase=ended");
+    b.png("entry-ended.png");
+    b.run(3_000);
+    assert_eq!(b.screen(), Screen::Results);
+    back_to_title(&mut b);
     b.focus(4);
     b.press(keys::ENTER);
     b.expect("closed");

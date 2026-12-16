@@ -177,6 +177,11 @@ strings! {
          columna.";
     S_HOLD_PLACE: "Hold place", "Lugar de la reserva";
     H_HOLD_PLACE: "Where the held piece sits beside the board.", "Dónde va la pieza guardada junto al tablero.";
+    S_NEXT_SIZE: "Next size", "Tamaño de Sigue";
+    H_NEXT_SIZE: "How large the coming pieces are drawn, as a share of a board cell: the first, then the others. If \
+                  their column cannot hold them all, the later ones are drawn smaller.",
+        "Qué tan grandes se dibujan las piezas que siguen, como parte de una celda del tablero: la primera y luego \
+         las demás. Si no caben todas en su columna, las últimas se dibujan más pequeñas.";
     S_WALLPAPER: "Wallpaper", "Textura de fondo";
     H_WALLPAPER: "A quiet pattern around the menus.", "Un dibujo discreto alrededor de los menús.";
     S_SCREEN_BORDER: "Screen border", "Borde de pantalla";
@@ -252,6 +257,7 @@ strings! {
     C_LINES: "Lines", "Líneas";
     C_SMALL: "Small", "Pequeña";
     C_LARGE: "Large", "Grande";
+    C_LARGER: "Larger", "Más grande";
     C_BOARD_CELL: "As the board", "Como el tablero";
     C_LEFT_TOP: "Left, top", "Izquierda, arriba";
     C_LEFT_BOTTOM: "Left, bottom", "Izquierda, abajo";

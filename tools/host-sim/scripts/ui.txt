@@ -57,6 +57,7 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
 press 106
 press 106
@@ -75,6 +76,7 @@ run 400
 press 28
 run 400
 expect status screen=settings-page focus=0
+press 108
 press 108
 press 108
 press 108
@@ -119,6 +121,7 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
 press 14
 run 400
@@ -148,6 +151,7 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
 press 14
 run 400
@@ -162,6 +166,7 @@ run 400
 press 28
 run 400
 expect status screen=settings-page focus=0
+press 108
 press 108
 press 108
 press 108
@@ -207,6 +212,7 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
 press 14
 run 400
@@ -236,8 +242,10 @@ press 108
 press 108
 press 108
 press 108
+press 108
 press 106
 press 106
+press 103
 press 103
 press 103
 press 103
