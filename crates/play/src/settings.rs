@@ -756,14 +756,16 @@ pub struct General {
 /// Room for every id a u8 can be: an id is an index.
 const IDS: usize = 256;
 
-/// DAS by default: longer than the time the panel takes to show a piece's first step (a fast refresh of about
-/// 190 ms, after the one before it ends). A player who holds a direction until the piece is seen to move lets go
-/// before the slide; a shorter DAS slides first, and the first picture of the move shows the piece at the wall
-/// (the owner's Manta run of 2026-12-14, played at DAS 50 and ARR instant: 27 of 54 moves crossed to the wall).
-pub const DAS_DEFAULT_MS: u32 = 300;
-/// ARR by default: a slide the panel can follow, about two columns a board refresh at the default pace, so a
-/// direction held a little long goes a column or two further, never across the board.
-pub const ARR_DEFAULT_MS: u32 = 100;
+/// DAS by default (0.3.3, the owner's ruling of 2026-12-16: lower defaults, played at DAS 100 and ARR 10). Still
+/// longer than a tap: the owner's Manta taps of 2026-12-14 lasted 53 to 91 ms, and at DAS 50 (with ARR instant)
+/// 27 of 54 moves crossed to the wall. 0.2.1 to 0.3.2 had 300, for a player who holds a direction until the
+/// panel shows the first step (a fast refresh of about 190 ms).
+pub const DAS_DEFAULT_MS: u32 = 100;
+/// ARR by default (0.3.3): a column every 10 ms once DAS is past, a quick slide. 0.2.1 to 0.3.2 had 100.
+pub const ARR_DEFAULT_MS: u32 = 10;
+/// The handling defaults of 0.2.1 to 0.3.2 (DAS, ARR): a save marked by those versions that still holds both
+/// exactly takes 0.3.3's defaults once (save.rs, HANDLING_MARK).
+pub const HANDLING_0_2_1: (u32, u32) = (300, 100);
 /// The handling defaults of 0.2.0 and before (DAS 133 ms, ARR instant, soft drop 20 x, DCD 0): replays and
 /// suspended runs written then left out the values at these.
 const HANDLING_BEFORE_0_2_1: [(SettingId, u32); 4] =
@@ -1049,7 +1051,7 @@ mod tests {
     fn defaults_and_clamping() {
         let mut s = Settings::defaults();
         // (the game's handling defaults are e-ink's, not handling's own: DAS_DEFAULT_MS)
-        let h = HandlingConfig { das: 300 * MS, arr: 100 * MS, ..HandlingConfig::default() };
+        let h = HandlingConfig { das: 100 * MS, arr: 10 * MS, ..HandlingConfig::default() };
         assert_eq!(s.handling(), h);
         assert_eq!(Settings::replay_base().handling(), HandlingConfig::default());
         assert_eq!(s.rules(), Rules::default());
@@ -1160,8 +1162,8 @@ mod tests {
     fn the_table_of_7_10() {
         let d = Settings::defaults();
         let want: [(SettingId, u32); 13] = [
-            (SettingId::Das, 300),
-            (SettingId::Arr, 100),
+            (SettingId::Das, 100),
+            (SettingId::Arr, 10),
             (SettingId::Sdf, 20),
             (SettingId::Dcd, 0),
             (SettingId::LockDelay, 500),
@@ -1392,7 +1394,7 @@ mod tests {
         // (the defaults write the four handling values alone)
         let mut out = Vec::new();
         Settings::defaults().encode_values(&mut out, true);
-        assert_eq!(out, [4, 1, 0xac, 0x02, 2, 100, 3, 20, 4, 0]);
+        assert_eq!(out, [4, 1, 100, 2, 10, 3, 20, 4, 0]);
         // An unknown id is skipped, an out-of-range value clamped.
         let bytes = [2, 200, 5, 1, 0xff, 0x7f];
         let mut back = Settings::defaults();

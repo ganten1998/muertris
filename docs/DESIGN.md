@@ -1777,6 +1777,9 @@ Old data keeps its meaning:
 - A save written before 0.2.1 has no Handling mark (`HANDLING_MARK` 0xfe at the end of the settings section): its
   Handling page takes the new defaults once, on load; the mark is written from then on, and a value set later
   is kept.
+- 0.3.3 lowers the defaults to DAS 100 ms and ARR 10 ms (the owner's ruling of 2026-12-16) and writes the mark
+  as 2. A save marked 1 (0.2.1 to 0.3.2) whose DAS and ARR are still exactly that era's defaults (300, 100)
+  takes the new ones once, on load; any other value is kept.
 
 **Default bindings** (`Bindings::defaults`; evdev codes; key 1, key 2, pad 1, pad 2):
 

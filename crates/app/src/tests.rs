@@ -1524,10 +1524,10 @@ fn ms_fields_are_typed_on_a_paired_keyboard() {
     let mut r = Rig::new(1860, 2480);
     to_handling(&mut r);
     // The field shows the value with its unit; Enter opens the pad on it, whose digits the first digit replaces.
-    assert!(r.h.texts().contains(&"300 ms"));
+    assert!(r.h.texts().contains(&"100 ms"));
     r.menu(MenuKey::Act);
     assert_eq!(r.screen(), "keypad");
-    assert_eq!(typed(&r), "300");
+    assert_eq!(typed(&r), "100");
     // (DAS is 50 to 500 ms: three digits at most)
     type_digits(&mut r, "1234");
     assert_eq!(typed(&r), "123");
@@ -1649,7 +1649,7 @@ fn a_value_out_of_range_is_refused_and_the_pad_stays_open() {
     assert_eq!(r.press(keys::ENTER), 1);
     assert_eq!(r.screen(), "keypad");
     assert!(r.h.texts().contains(&"Out of range: 50 to 500 ms"), "{:?}", r.h.texts());
-    assert_eq!(r.app.save.settings.get(SettingId::Das), 300);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), game_play::settings::DAS_DEFAULT_MS);
     // (a digit typed after says the range again)
     type_digits(&mut r, "0");
     assert!(r.h.texts().contains(&"From 50 to 500 ms"));
@@ -1666,7 +1666,7 @@ fn a_value_out_of_range_is_refused_and_the_pad_stays_open() {
     r.tap(keypad::FIELD_ID);
     r.press(keys::ENTER);
     assert_eq!(r.screen(), "keypad");
-    assert_eq!(r.app.save.settings.get(SettingId::Das), 300);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), game_play::settings::DAS_DEFAULT_MS);
     // The ends themselves are in range.
     type_digits(&mut r, "50");
     r.press(keys::ENTER);
