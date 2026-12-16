@@ -255,13 +255,15 @@ fn no_tracked_file_holds_a_word_to_avoid_or_an_em_dash() {
 
 #[test]
 fn the_list_holds_legal_md_s_terms() {
+    assert!(ALLOWED.iter().all(|a| WORDS.iter().any(|w| w.0 == a.1)));
     // Each word but two is one LEGAL.md names: the music named for a game type (named there in quotes) and the
-    // streak bonus's short form (added beside its long one).
-    let legal = std::fs::read_to_string(repo_root().join(SKIPPED)).unwrap().to_ascii_lowercase();
+    // streak bonus's short form (added beside its long one). LEGAL.md is not in the public repository (it went
+    // public on 2026-12-16 without it): this part runs in a checkout that has it, the private archive's.
+    let Ok(legal) = std::fs::read_to_string(repo_root().join(SKIPPED)) else { return };
+    let legal = legal.to_ascii_lowercase();
     let not_in_legal: Vec<&str> =
         WORDS.iter().filter(|(c, _)| find(legal.as_bytes(), &rot13(c), Match::Part).is_empty()).map(|w| w.0).collect();
     assert_eq!(not_in_legal, ["glcr n zhfvp", "o2o"]);
-    assert!(ALLOWED.iter().all(|a| WORDS.iter().any(|w| w.0 == a.1)));
 }
 
 #[test]

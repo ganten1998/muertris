@@ -94,10 +94,13 @@ fn at_das_50_and_arr_instant_a_tap_crosses_the_board() {
 }
 
 #[test]
-fn at_the_defaults_a_tap_is_one_column_and_a_press_held_until_seen_goes_a_column_or_two() {
+fn at_0_2_1_s_defaults_a_tap_is_one_column_and_a_press_held_until_seen_goes_a_column_or_two() {
+    // (DAS 300 and ARR 100, the defaults from 0.2.1 to 0.3.2)
     let r = run();
     let mut settings = r.header.settings.clone();
     settings.reset_page(game_play::settings::Page::Handling);
+    settings.set(SettingId::Das, 300);
+    settings.set(SettingId::Arr, 100);
     let m = moves(&r, settings);
     for mv in &m {
         if mv.held < 300 * MS {
@@ -107,4 +110,22 @@ fn at_the_defaults_a_tap_is_one_column_and_a_press_held_until_seen_goes_a_column
         }
     }
     assert!(m.iter().filter(|mv| mv.cols > 1).count() <= 6, "{m:#?}");
+}
+
+#[test]
+fn at_the_defaults_of_0_3_3_a_tap_is_one_column() {
+    // DAS 100 and ARR 10 (the owner's ruling of 2026-12-16). A press shorter than DAS is one column at most; this
+    // run's taps (59 to 101 ms) stay one column but for one that outlasted DAS by a millisecond. A press held
+    // longer slides on to the wall: the run's first presses, held until the panel showed the first step (166 to
+    // 427 ms), would cross the board at these defaults, as they did at 0.2.0's.
+    let r = run();
+    let mut settings = r.header.settings.clone();
+    settings.reset_page(game_play::settings::Page::Handling);
+    assert_eq!((settings.get(SettingId::Das), settings.get(SettingId::Arr)), (100, 10));
+    let m = moves(&r, settings);
+    for mv in &m {
+        if mv.held < 100 * MS {
+            assert!(mv.cols <= 1, "{mv:?}: held under DAS, at most one column");
+        }
+    }
 }

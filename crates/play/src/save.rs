@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! magic "GSAV", version 1, then sections: tag u8, length u32 LE, payload, check u32 LE (FNV-1a of the payload)
-//!   1 SETTINGS  (id u8, value varint) pairs; since 0.2.1 ending with (HANDLING_MARK, 1)
+//!   1 SETTINGS  (id u8, value varint) pairs; since 0.2.1 ending with (HANDLING_MARK, n): n 1 from 0.2.1, 2 from 0.3.3
 //!   2 BINDINGS  (action u8, slot u8, code u16 LE) triples
 //!   3 RECORDS   per board: mode, variant, standard, count, then each record as a length and varints
 //!   4 REPLAYS   (id u16, pinned u8, length u32, the replay's bytes)
@@ -22,7 +22,9 @@ use crate::modes::ModeId;
 use crate::records::Records;
 use crate::replay::{KEEP_MAX, MODE_AT};
 use crate::session::Session;
-use crate::settings::{setting_defs, Bindings, Page, SettingId, Settings};
+use crate::settings::{
+    setting_defs, Bindings, Page, SettingId, Settings, ARR_DEFAULT_MS, DAS_DEFAULT_MS, HANDLING_0_2_1,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Lifetime {
@@ -224,7 +226,7 @@ impl SaveFile {
             put_varint(&mut p, self.settings.get(d.id) as u64);
         }
         p.push(HANDLING_MARK);
-        put_varint(&mut p, 1);
+        put_varint(&mut p, HANDLING_MARK_NOW);
         section(&mut out, TAG_SETTINGS, &p);
         p.clear();
         self.settings.bindings.encode(&mut p);
@@ -313,23 +315,34 @@ fn section(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
 /// it). A section without it was written before the handling defaults changed for e-ink, while the handling values
 /// that made pieces cross the board (DAS 50, ARR instant on the owner's Manta) were being tried: its Handling page
 /// is read as the defaults, once, and the next save keeps whatever is set from then on.
+///
+/// Its value says which defaults the section was written under: 1 from 0.2.1 (DAS 300, ARR 100), 2 from 0.3.3
+/// (DAS 100, ARR 10). A section marked 1 whose DAS and ARR are still exactly 0.2.1's defaults takes 0.3.3's,
+/// once; any other value set is kept.
 const HANDLING_MARK: u8 = 0xfe;
+/// The mark's value this version writes.
+const HANDLING_MARK_NOW: u64 = 2;
 
 fn decode_settings(payload: &[u8]) -> Option<Settings> {
     let mut s = Settings::defaults();
     let mut r = Reader::new(payload);
-    let mut marked = false;
+    let mut mark = None;
     while !r.is_empty() {
         let id = r.u8()?;
         let v = r.varint()?;
         if id == HANDLING_MARK {
-            marked = true;
+            mark = Some(v);
         } else if let Some(id) = SettingId::from_u8(id) {
             s.set(id, v.min(u32::MAX as u64) as u32);
         }
     }
-    if !marked {
-        s.reset_page(Page::Handling);
+    match mark {
+        None => s.reset_page(Page::Handling),
+        Some(m) if m < HANDLING_MARK_NOW && (s.get(SettingId::Das), s.get(SettingId::Arr)) == HANDLING_0_2_1 => {
+            s.set(SettingId::Das, DAS_DEFAULT_MS);
+            s.set(SettingId::Arr, ARR_DEFAULT_MS);
+        }
+        Some(_) => {}
     }
     Some(s)
 }
@@ -667,6 +680,43 @@ mod tests {
         let bytes = f.encode();
         assert!(bytes.len() <= SaveFile::MAX);
         assert_eq!(f.suspended, None);
+    }
+
+    #[test]
+    fn a_save_still_at_0_2_1_s_handling_defaults_takes_0_3_3_s_once() {
+        // A settings section as 0.2.1 to 0.3.2 wrote it: every setting, then (HANDLING_MARK, 1).
+        let section_of = |das: u32, arr: u32, mark: u64| {
+            let mut s = Settings::defaults();
+            s.set(SettingId::Das, das);
+            s.set(SettingId::Arr, arr);
+            s.set(SettingId::Sdf, 30);
+            let mut p = Vec::new();
+            for d in setting_defs() {
+                p.push(d.id as u8);
+                put_varint(&mut p, s.get(d.id) as u64);
+            }
+            p.push(HANDLING_MARK);
+            put_varint(&mut p, mark);
+            let mut out = Vec::new();
+            out.extend_from_slice(MAGIC);
+            out.push(VERSION);
+            section(&mut out, TAG_SETTINGS, &p);
+            SaveFile::decode(&out).settings
+        };
+        let both = |s: &Settings| (s.get(SettingId::Das), s.get(SettingId::Arr));
+        // (still at the old defaults: the new ones, the rest of the page as it was)
+        let s = section_of(300, 100, 1);
+        assert_eq!(both(&s), (DAS_DEFAULT_MS, ARR_DEFAULT_MS));
+        assert_eq!(s.get(SettingId::Sdf), 30);
+        // (a value the player set is kept, and so is the old pair once 0.3.3 has written the mark)
+        assert_eq!(both(&section_of(250, 100, 1)), (250, 100));
+        assert_eq!(both(&section_of(300, 0, 1)), (300, 0));
+        assert_eq!(both(&section_of(300, 100, 2)), (300, 100));
+        // (and what this version writes reads back as written)
+        let mut f = SaveFile::default();
+        f.settings.set(SettingId::Das, 300);
+        f.settings.set(SettingId::Arr, 100);
+        assert_eq!(both(&SaveFile::decode(&f.encode()).settings), (300, 100));
     }
 
     #[test]
