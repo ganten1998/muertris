@@ -143,6 +143,7 @@ pub enum SettingId {
     Arr = 2,
     Sdf = 3,
     Dcd = 4,
+    ControlStyle = 5,
     LockDelay = 10,
     MoveResets = 11,
     EntryDelay = 12,
@@ -203,6 +204,7 @@ impl SettingId {
             2 => Arr,
             3 => Sdf,
             4 => Dcd,
+            5 => ControlStyle,
             10 => LockDelay,
             11 => MoveResets,
             12 => EntryDelay,
@@ -358,6 +360,8 @@ const fn choice(labels: &'static [TextId]) -> Kind {
     Kind::Choice(labels)
 }
 
+// (Arcade, 0.3.4: the hard drop key drops without locking; soft drop locks a piece on the stack)
+const CONTROL_STYLES: Kind = choice(&[TextId::C_STANDARD, TextId::C_ARCADE]);
 const KICKS: Kind = choice(&[TextId::C_KICKS_STANDARD, TextId::C_KICKS_NONE]);
 const RANDOMIZERS: Kind = choice(&[TextId::C_BAG7, TextId::C_BAG14, TextId::C_CLASSIC]);
 const TWISTS: Kind = choice(&[TextId::C_T_PIECE, TextId::C_ALL_PIECES, TextId::OFF]);
@@ -397,7 +401,7 @@ const DIG_ROWS: Kind = choice(&[TextId::V_10_ROWS, TextId::V_18_ROWS, TextId::V_
 const PACES: Kind = choice(&[TextId::V_GENTLE_PACE, TextId::V_STANDARD_PACE, TextId::V_FIERCE_PACE]);
 
 /// The number of settings.
-const DEF_COUNT: usize = 54;
+const DEF_COUNT: usize = 55;
 
 static DEFS: [SettingDef; DEF_COUNT] = {
     use Page as P;
@@ -428,6 +432,7 @@ static DEFS: [SettingDef; DEF_COUNT] = {
         ),
         def(I::Sdf, H, S::Handling, num(1, 41, 1, 5, Unit::Times, Some((41, X::INSTANT))), 20, X::S_SDF, X::H_SDF),
         def(I::Dcd, H, S::Handling, num(0, 200, 1, 10, Unit::Ms, None), 0, X::S_DCD, X::H_DCD),
+        def(I::ControlStyle, H, S::Handling, CONTROL_STYLES, 0, X::S_CONTROL_STYLE, X::H_CONTROL_STYLE),
         def(I::LockDelay, R, S::Rule, num(100, 2000, 1, 10, Unit::Ms, None), 500, X::S_LOCK_DELAY, X::H_LOCK_DELAY),
         def(
             I::MoveResets,
@@ -756,16 +761,18 @@ pub struct General {
 /// Room for every id a u8 can be: an id is an index.
 const IDS: usize = 256;
 
-/// DAS by default (0.3.3, the owner's ruling of 2026-12-16: lower defaults, played at DAS 100 and ARR 10). Still
-/// longer than a tap: the owner's Manta taps of 2026-12-14 lasted 53 to 91 ms, and at DAS 50 (with ARR instant)
-/// 27 of 54 moves crossed to the wall. 0.2.1 to 0.3.2 had 300, for a player who holds a direction until the
-/// panel shows the first step (a fast refresh of about 190 ms).
-pub const DAS_DEFAULT_MS: u32 = 100;
-/// ARR by default (0.3.3): a column every 10 ms once DAS is past, a quick slide. 0.2.1 to 0.3.2 had 100.
-pub const ARR_DEFAULT_MS: u32 = 10;
-/// The handling defaults of 0.2.1 to 0.3.2 (DAS, ARR): a save marked by those versions that still holds both
-/// exactly takes 0.3.3's defaults once (save.rs, HANDLING_MARK).
+/// DAS by default (0.3.4, the owner's ruling of 2026-12-16: DAS 70 ms, ARR instant). Longer than most taps on a
+/// keyboard; on e-ink it is not: the owner's Manta taps of 2026-12-14 lasted 53 to 91 ms, so a tap held past 70 ms
+/// goes to the wall (raise DAS there). 0.3.3 had 100, 0.2.1 to 0.3.2 had 300 (for a player who holds a direction
+/// until the panel shows the first step, a fast refresh of about 190 ms).
+pub const DAS_DEFAULT_MS: u32 = 70;
+/// ARR by default (0.3.4): instant, past DAS the piece goes to the wall. 0.3.3 had 10, 0.2.1 to 0.3.2 had 100.
+pub const ARR_DEFAULT_MS: u32 = 0;
+/// The handling defaults of 0.2.1 to 0.3.2 (DAS, ARR), the saves marked 1.
 pub const HANDLING_0_2_1: (u32, u32) = (300, 100);
+/// The handling defaults of 0.3.3 (DAS, ARR), the saves marked 2. A save still at exactly its own version's pair
+/// takes this version's defaults once (save.rs, HANDLING_MARK).
+pub const HANDLING_0_3_3: (u32, u32) = (100, 10);
 /// The handling defaults of 0.2.0 and before (DAS 133 ms, ARR instant, soft drop 20 x, DCD 0): replays and
 /// suspended runs written then left out the values at these.
 const HANDLING_BEFORE_0_2_1: [(SettingId, u32); 4] =
@@ -807,6 +814,12 @@ impl Settings {
             dcd: self.get(SettingId::Dcd) as u64 * MS,
             soft: if sdf >= 41 { SoftSpeed::Instant } else { SoftSpeed::Factor(sdf as u8) },
         }
+    }
+
+    /// The Arcade control style: the hard drop key drops without locking, and soft drop held locks a piece on the
+    /// stack at once.
+    pub fn arcade(&self) -> bool {
+        self.get(SettingId::ControlStyle) == 1
     }
 
     pub fn rules(&self) -> Rules {
@@ -1051,7 +1064,7 @@ mod tests {
     fn defaults_and_clamping() {
         let mut s = Settings::defaults();
         // (the game's handling defaults are e-ink's, not handling's own: DAS_DEFAULT_MS)
-        let h = HandlingConfig { das: 100 * MS, arr: 10 * MS, ..HandlingConfig::default() };
+        let h = HandlingConfig { das: 70 * MS, arr: 0, ..HandlingConfig::default() };
         assert_eq!(s.handling(), h);
         assert_eq!(Settings::replay_base().handling(), HandlingConfig::default());
         assert_eq!(s.rules(), Rules::default());
@@ -1161,11 +1174,12 @@ mod tests {
     #[test]
     fn the_table_of_7_10() {
         let d = Settings::defaults();
-        let want: [(SettingId, u32); 13] = [
-            (SettingId::Das, 100),
-            (SettingId::Arr, 10),
+        let want: [(SettingId, u32); 14] = [
+            (SettingId::Das, 70),
+            (SettingId::Arr, 0),
             (SettingId::Sdf, 20),
             (SettingId::Dcd, 0),
+            (SettingId::ControlStyle, 0),
             (SettingId::LockDelay, 500),
             (SettingId::MoveResets, 15),
             (SettingId::Previews, 5),
@@ -1391,10 +1405,11 @@ mod tests {
             back.decode_values(&mut Reader::new(&out)).unwrap();
             assert_eq!(back, s);
         }
-        // (the defaults write the four handling values alone)
+        // (the defaults write the five handling values alone)
         let mut out = Vec::new();
         Settings::defaults().encode_values(&mut out, true);
-        assert_eq!(out, [4, 1, 100, 2, 10, 3, 20, 4, 0]);
+        assert_eq!(out, [5, 1, 70, 2, 0, 3, 20, 4, 0, 5, 0]);
+        assert!(!Settings::defaults().arcade());
         // An unknown id is skipped, an out-of-range value clamped.
         let bytes = [2, 200, 5, 1, 0xff, 0x7f];
         let mut back = Settings::defaults();

@@ -10,8 +10,8 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use game_core::{
-    enters_above, Active, Board, Command, Dir, Event, Game, HeldInput, Micros, Phase, Piece, RowMask, Sink, SoftDrop,
-    Spin, Turn, ENGINE_OLDEST, ENGINE_VERSION, MS, PREVIEW_MAX,
+    enters_above, keeps_early_shift, knows_arcade, Active, Board, Command, Dir, Event, Game, HeldInput, Micros, Phase,
+    Piece, RowMask, Sink, SoftDrop, Spin, Turn, ENGINE_OLDEST, ENGINE_VERSION, MS, PREVIEW_MAX,
 };
 use game_handling::{Action, Handler, Notice, Output, Outputs, Side, SoftSpeed};
 
@@ -176,6 +176,14 @@ pub struct Session {
     presses_base: u32,
     standard: bool,
     undo: VecDeque<Snapshot>,
+    /// Engine 4: a direction pressed while no piece was in play, still the one held, whose press has moved nothing
+    /// yet; the next piece to enter takes that column if the direction is still held and not past DAS by then.
+    early: Option<Side>,
+    /// Whether the run's engine keeps `early` (engine 4 on).
+    keeps_early: bool,
+    /// The Arcade control style (engine 4 on): the hard drop key drops without locking, and while soft drop is
+    /// held a piece on the stack locks at once.
+    arcade: bool,
 }
 
 /// Where handling's outputs gather to become commands.
@@ -203,7 +211,17 @@ const fn dir(s: Side) -> Dir {
     }
 }
 
-/// Handling's output as the game's command (DESIGN.md 7.2: one to one).
+/// The side a direction action moves to.
+const fn side_of(a: Action) -> Option<Side> {
+    match a {
+        Action::Left => Some(Side::Left),
+        Action::Right => Some(Side::Right),
+        _ => None,
+    }
+}
+
+/// Handling's output as the game's command (DESIGN.md 7.2: one to one; the Arcade style's hard drop is the
+/// `absorb` exception).
 const fn command_of(o: Output) -> Command {
     match o {
         Output::Shift(s) => Command::Shift(dir(s)),
@@ -281,6 +299,7 @@ impl Session {
             digest: 0,
         };
         let standard = start.settings.is_standard_for(start.mode);
+        let arcade = knows_arcade(engine) && start.settings.arcade();
         let replay_valid = start.mode != ModeId::Taller;
         Session {
             start,
@@ -298,6 +317,9 @@ impl Session {
             presses_base: 0,
             standard,
             undo: VecDeque::new(),
+            early: None,
+            keeps_early: keeps_early_shift(engine),
+            arcade,
         }
     }
 
@@ -328,6 +350,14 @@ impl Session {
             self.handler.release(tg, a, &mut Gathered(&mut outs));
         }
         self.absorb(VecDeque::new(), outs);
+        if let (true, Some(side)) = (self.keeps_early, side_of(a)) {
+            if down {
+                // (the newest press wins; it waits for a piece only when there was none to move)
+                self.early = self.game.active().is_none().then_some(side);
+            } else if self.early == Some(side) {
+                self.early = None;
+            }
+        }
         self.count_presses();
         // (a run this input ended keeps the game as it was at its end: the replay's digest)
         if self.outcome.is_none() {
@@ -457,12 +487,39 @@ impl Session {
                 if let Some(n) = notice_of(&e) {
                     self.handler.notice(t, n, &mut Gathered(&mut outs));
                 }
+                if matches!(e, Event::Spawned { .. }) {
+                    // The press made before the piece entered moves it now, as it would have had the piece been
+                    // there; past DAS, auto shift has taken the piece on already.
+                    if let Some(side) = self.early.take() {
+                        if self.handler.direction() == Some(side) && !self.handler.charged() {
+                            outs.push_back((t, Output::Shift(side)));
+                        }
+                    }
+                }
             } else if let Some((t, o)) = outs.pop_front() {
-                self.game.command(t, command_of(o), &mut Heard(&mut events));
+                let c = match o {
+                    Output::HardDrop if self.arcade => Command::Drop,
+                    o => command_of(o),
+                };
+                self.game.command(t, c, &mut Heard(&mut events));
+            } else if self.arcade_lock_due() {
+                // Arcade: soft drop held, the piece on the stack locks (as it lands, or as soft drop is pressed)
+                if !self.game.command(self.game.now(), Command::Lock, &mut Heard(&mut events)) {
+                    return;
+                }
             } else {
                 return;
             }
         }
+    }
+
+    /// Arcade only: soft drop is held and the piece in play rests on the stack.
+    fn arcade_lock_due(&self) -> bool {
+        self.arcade
+            && self.outcome.is_none()
+            && self.game.phase() == Phase::Falling
+            && self.handler.held().contains(Action::SoftDrop)
+            && self.game.grounded()
     }
 
     /// One event: statistics, the notice, practice's snapshots and the mode's reaction.

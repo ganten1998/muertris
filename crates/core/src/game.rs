@@ -138,6 +138,11 @@ pub enum Command {
     /// Soft drop starts (Some) or stops (None).
     SoftDrop(Option<SoftDrop>),
     HardDrop,
+    /// The Arcade drop (engine 4): the piece in play goes to the floor and lands there without locking, so its
+    /// lock delay runs and it can still slide and turn. The rows count as soft drop rows.
+    Drop,
+    /// Locks the piece in play at once if it rests on the stack or the floor (the Arcade soft drop, engine 4).
+    Lock,
     Rotate(Turn),
     Hold,
 }
@@ -418,6 +423,8 @@ impl Game {
             Command::Shift(dir) => self.shift(t, dir, false, sink),
             Command::ShiftToWall(dir) => self.shift(t, dir, true, sink),
             Command::HardDrop => self.hard_drop(t, sink),
+            Command::Drop => self.drop_to_floor(t, sink),
+            Command::Lock => self.lock_grounded(t, sink),
             Command::Rotate(turn) => self.rotate(t, turn, sink),
             Command::Hold => self.hold_piece(t, sink),
         };
@@ -905,6 +912,34 @@ impl Game {
         }
         self.active = Some(g);
         self.lock(t, rows, sink);
+        true
+    }
+
+    /// The piece in play to the floor without locking: one `Fell` of every row as soft drop rows, then it lands
+    /// (a new lowest row gives its resets back, as a fall does). Nothing when it is on the floor already.
+    fn drop_to_floor(&mut self, t: Micros, sink: &mut dyn Sink) -> bool {
+        let (Some(a), Some(g)) = (self.active, self.ghost()) else {
+            return false;
+        };
+        let rows = (a.y - g.y) as u8;
+        if rows == 0 {
+            return false;
+        }
+        self.active = Some(g);
+        self.last_turn = None;
+        self.soft_rows = self.soft_rows.saturating_add(rows);
+        self.bump();
+        sink.event(&Event::Fell { rows, soft: true });
+        self.piece_moved(t, false, sink);
+        true
+    }
+
+    /// Locks the piece in play where it is, if it is grounded.
+    fn lock_grounded(&mut self, t: Micros, sink: &mut dyn Sink) -> bool {
+        if !self.grounded() {
+            return false;
+        }
+        self.lock(t, 0, sink);
         true
     }
 

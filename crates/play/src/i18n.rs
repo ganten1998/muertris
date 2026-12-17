@@ -111,6 +111,9 @@ strings! {
     S_DCD: "DCD", "DCD";
     H_DCD: "After a rotation, a hold or a new piece, sliding waits this long.",
         "Tras una rotación, un guardado o una pieza nueva, el deslizamiento espera este tiempo.";
+    S_CONTROL_STYLE: "Control style", "Estilo de control";
+    H_CONTROL_STYLE: "Arcade: hard drop takes the piece down without locking it, and soft drop locks a piece that rests on the stack.",
+        "Arcade: la caída fuerte baja la pieza sin fijarla, y la caída suave fija una pieza que descansa sobre la pila.";
     S_LOCK_DELAY: "Lock delay", "Retardo de fijación";
     H_LOCK_DELAY: "How long a piece rests on the stack before it locks.",
         "Cuánto descansa una pieza sobre la pila antes de fijarse.";
@@ -241,6 +244,7 @@ strings! {
     C_BAG7: "7-bag", "Bolsa de 7";
     C_BAG14: "14-bag", "Bolsa de 14";
     C_CLASSIC: "Classic", "Clásico";
+    C_ARCADE: "Arcade", "Arcade";
     C_T_PIECE: "T piece", "Pieza T";
     C_ALL_PIECES: "All pieces", "Todas las piezas";
     C_22_ROWS: "22 rows", "22 filas";

@@ -1524,10 +1524,10 @@ fn ms_fields_are_typed_on_a_paired_keyboard() {
     let mut r = Rig::new(1860, 2480);
     to_handling(&mut r);
     // The field shows the value with its unit; Enter opens the pad on it, whose digits the first digit replaces.
-    assert!(r.h.texts().contains(&"100 ms"));
+    assert!(r.h.texts().contains(&"70 ms"));
     r.menu(MenuKey::Act);
     assert_eq!(r.screen(), "keypad");
-    assert_eq!(typed(&r), "100");
+    assert_eq!(typed(&r), "70");
     // (DAS is 50 to 500 ms: three digits at most)
     type_digits(&mut r, "1234");
     assert_eq!(typed(&r), "123");
