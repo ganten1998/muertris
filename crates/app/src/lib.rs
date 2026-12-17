@@ -198,11 +198,12 @@ impl App {
         let start = host.clock_ms() as u32;
         self.call_begins();
         self.load(host);
-        let _ = c;
         let owed = match kind {
             event::KEY => {
                 self.mods = a;
-                screens::key(self, host, id.clamp(0, u16::MAX as i32) as u16, b != 0)
+                // (c: the key's own time on the app's clock, from the host's kernel or OS; 0 from a host that does not
+                // know it, or one older than Grimoire 2.5.0)
+                screens::key(self, host, id.clamp(0, u16::MAX as i32) as u16, b != 0, c as u32)
             }
             event::TAP => screens::tap(self, host, id),
             _ => 0,

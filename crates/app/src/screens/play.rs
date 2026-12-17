@@ -14,7 +14,7 @@
 //!   cleans what the fast refreshes left.
 //! - The save is never written while a run is live: at its end, at a pause, and when the app leaves.
 
-use game_core::Micros;
+use game_core::{Micros, MS};
 use game_handling::Action;
 use game_play::clock::GameClock;
 use game_play::modes::ModeId;
@@ -192,6 +192,7 @@ impl Run {
     /// host waited longer than the call took), and a direction already charged when it is read (its auto shifts were
     /// drawn as it was held, and run on until it is let go).
     pub fn release_time(&mut self, now: u32, code: u16, before: Option<(u32, u32)>) -> Micros {
+        // (for a host that does not time its keys: key_time comes first)
         let t = self.time(now);
         let Some((start, end)) = before else { return t };
         let (took, since) = (end.wrapping_sub(start), now.wrapping_sub(end));
@@ -210,6 +211,24 @@ impl Run {
             return t;
         }
         s.now().min(t)
+    }
+
+    /// The game time of a key the host timed itself (KEY's `c`: when the kernel or the OS saw it, on the app's clock):
+    /// `now`'s, less how long before `now` it came. So a key read late, after a drawing pass or a panel refresh, is
+    /// played when it was pressed or let go, and a tap is as long as the finger made it, read late or not. The session
+    /// plays nothing before its own time (a key the game already went past is played at that time). None when the host
+    /// gave no time (0), or one ahead of `now` or older than the clock's longest gap (not the app's clock): then the
+    /// time it was read, and `release_time`'s rule for a release.
+    pub fn key_time(&mut self, now: u32, at: u32) -> Option<Micros> {
+        if at == 0 {
+            return None;
+        }
+        // (ahead of now wraps to past the gap)
+        let age = now.wrapping_sub(at);
+        if age > GameClock::MAX_GAP_MS {
+            return None;
+        }
+        Some(self.time(now).saturating_sub(age as Micros * MS))
     }
 
     fn advance(&mut self, t: Micros) {
@@ -729,7 +748,7 @@ pub fn paint(host: &mut dyn Host, run: &Run, title: &str, lang: game_play::i18n:
 pub const PAUSE_ID: i32 = 0;
 
 /// A key on the play screen.
-pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
+pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool, at: u32) -> i32 {
     let now = host.clock_ms() as u32;
     let before = app.call_before;
     let Some(run) = &mut app.run else { return 0 };
@@ -755,8 +774,13 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
             // (the game clock is stopped for the host's clean: a press now is not played)
             return 0;
         }
-        // (a release read late is played as early as it may have come: Run::release_time)
-        let t = if down { run.time(now) } else { run.release_time(now, code, before) };
+        // (a key the host timed is played at its own time, Run::key_time; else a release read late is played as early
+        // as it may have come, Run::release_time)
+        let t = match run.key_time(now, at) {
+            Some(t) => t,
+            None if down => run.time(now),
+            None => run.release_time(now, code, before),
+        };
         // (the game up to this key first: a clear since the last pass that is due a rest starts it now, and
         // this key, after the clear, is not played)
         if !run.is_replay() && run.settings().screen().clean_every_lines > 0 {

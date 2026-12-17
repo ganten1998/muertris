@@ -153,6 +153,17 @@ signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `
   draw that found the key still down. A release read at once (the host waited longer than the call took) keeps
   its time, and so does a direction already charged (its auto shifts drawn as it was held). Presses keep their
   time: one read late starts DAS late, never early.
+- **A key is played at its own time (0.3.6).** Grimoire 2.5.0 gives each KEY event the key's own time in `c`, on
+  the app's clock: the kernel's on the Kindle, the OS's on a computer (Grimoire #586). A key the host timed is
+  played at that time (`Run::key_time`), pressed or let go, however late it was read: a hold is as long as the
+  finger made it, and a sequence of keys comes out the same whether the host was drawing, refreshing the panel or
+  idle. The session plays nothing before its own time, so a key the game already went past is played at that
+  time. A time of 0 (an older Grimoire) or one older than the clock's longest gap, 2 s, is not taken, and the
+  0.3.5 rule above decides. The owner's words (2026-12-17): "A good player sees a spot for a specific piece's
+  shape in their stack, then presses a sequence of inputs to get that specific spot in a specific orientation in
+  their stack. What happens between A (seeing the spot) and B (the spot being occupied as envisioned) doesn't
+  really matter, as long as that sequence can be quickly and RELIABLY be reproduced by a skilled or even novice
+  player."
 - The Supernote port feeds keyboards and controllers through the same `hidkeys` rules; its side strip's keys
   are filtered out before they reach the core.
 

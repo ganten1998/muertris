@@ -254,10 +254,11 @@ pub fn ask(app: &mut App, host: &mut dyn Host, ms: u32) {
     });
 }
 
-/// A key (`kit_event` KEY): `down` pressed, else let go.
-pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool) -> i32 {
+/// A key (`kit_event` KEY): `down` pressed, else let go; `at` its own time on the app's clock, 0 when the host does not
+/// say (only play times its keys).
+pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool, at: u32) -> i32 {
     match app.screen {
-        Screen::Play => return play::key(app, host, code, down),
+        Screen::Play => return play::key(app, host, code, down, at),
         Screen::Replay => return play::replay_key(app, host, code, down),
         Screen::Capture => return controls::capture_key(app, host, code, down),
         Screen::Keypad => return keypad::key(app, host, code, down),

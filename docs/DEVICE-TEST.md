@@ -59,6 +59,8 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
       wall at these defaults: note the DAS that feels right on this panel (100 or more keeps taps to a column).
 - [ ] Quick double and triple taps of Left or Right at DAS 80 (0.3.5): each tap moves one column, none slides
       to the wall, on the Kindle too; a hold of a quarter second still slides.
+- [ ] With Grimoire 2.5.0 (keys timed by the host, 0.3.6): the same taps and holds come out the same on the
+      Kindle as on the desktop, at DAS 70.
 - [ ] A direction pressed during the countdown or an entry delay and still held as the piece appears moves it one
       column as it appears (then to the wall once DAS is past); one let go before the piece appears moves
       nothing.
