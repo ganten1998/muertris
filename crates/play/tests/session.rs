@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use game_core::{Phase, Piece, Rot, Spin, MS, SECOND};
+use game_core::{Phase, Piece, Rot, Spin, ENGINE_VERSION, MS, SECOND};
 use game_handling::Action;
 use game_play::modes::ModeId;
 use game_play::session::{End, Session, Status};
@@ -52,6 +52,92 @@ fn a_direction_held_through_the_countdown_moves_the_first_piece_to_the_wall() {
     let b = s.view().active.unwrap();
     assert_ne!(b, a);
     assert!(b.cells().iter().map(|c| c.0).max() < Some(9), "a released direction no longer moves new pieces");
+}
+
+/// The columns the piece in play covers, left and right.
+fn span(s: &Session) -> (i8, i8) {
+    let a = s.view().active.expect("a piece in play");
+    let xs = a.cells().map(|c| c.0);
+    (*xs.iter().min().unwrap(), *xs.iter().max().unwrap())
+}
+
+#[test]
+fn a_direction_pressed_before_a_piece_enters_moves_it_one_column_as_it_enters() {
+    // (DAS 70, ARR instant by default; the first piece enters at the end of the 1 s countdown)
+    let plain = |engine: u16| {
+        let mut s = Session::with_engine(start(ModeId::Carrera, 1, 7, &[]), engine);
+        s.advance(SECOND);
+        span(&s)
+    };
+    let at_entry = plain(ENGINE_VERSION);
+    let pressed = |engine: u16, release: Option<u64>| {
+        let mut s = Session::with_engine(start(ModeId::Carrera, 1, 7, &[]), engine);
+        s.press(SECOND - 30 * MS, Action::Right);
+        if let Some(r) = release {
+            s.release(r * MS, Action::Right);
+        }
+        s.advance(SECOND);
+        let entered = span(&s);
+        s.advance(SECOND + 50 * MS);
+        (entered, span(&s))
+    };
+    // Still held as it enters, not yet past DAS: one column now, the wall once DAS is past (at 1,040 ms).
+    let (entered, later) = pressed(ENGINE_VERSION, None);
+    assert_eq!(entered, (at_entry.0 + 1, at_entry.1 + 1));
+    assert_eq!(later.1, 9);
+    // Let go before the piece entered: nothing (a press for a piece not yet seen does not move it).
+    let (entered, later) = pressed(ENGINE_VERSION, Some(990));
+    assert_eq!((entered, later), (at_entry, at_entry));
+    // A tap across the entry (pressed before, let go after, under DAS): the one column.
+    let (entered, later) = pressed(ENGINE_VERSION, Some(1_020));
+    assert_eq!((entered, later), ((at_entry.0 + 1, at_entry.1 + 1), (at_entry.0 + 1, at_entry.1 + 1)));
+    // Engine 3 plays its runs back as recorded: the early press moved nothing until DAS.
+    assert_eq!(plain(3), at_entry);
+    let (entered, later) = pressed(3, Some(1_020));
+    assert_eq!((entered, later), (at_entry, at_entry));
+}
+
+#[test]
+fn arcade_drops_without_locking_and_soft_drop_locks_a_piece_on_the_stack() {
+    let mut s = Session::new(start(ModeId::Carrera, 1, 7, &[(SettingId::ControlStyle, 1)]));
+    s.advance(SECOND);
+    let first = s.view().active.unwrap();
+    s.press(SECOND + 10 * MS, Action::HardDrop);
+    s.release(SECOND + 20 * MS, Action::HardDrop);
+    // Down on the floor and still in play: it can still slide, and its lock delay runs.
+    assert_eq!(s.game().pieces(), 0);
+    assert!(s.game().grounded());
+    let landed = s.view().active.unwrap();
+    assert_eq!(landed.piece, first.piece);
+    assert!(landed.y < first.y);
+    s.press(SECOND + 30 * MS, Action::Left);
+    s.release(SECOND + 40 * MS, Action::Left);
+    assert_eq!(s.view().active.unwrap().x, landed.x - 1);
+    // Soft drop locks it at once.
+    s.press(SECOND + 50 * MS, Action::SoftDrop);
+    assert_eq!(s.game().pieces(), 1);
+    // Held, it takes the next piece down and locks it the moment it lands: never seen resting on the stack.
+    let mut t = SECOND + 51 * MS;
+    while s.game().pieces() == 1 && t < 10 * SECOND {
+        s.advance(t);
+        assert!(!s.game().grounded() || s.game().pieces() > 1, "at {t}");
+        t += MS;
+    }
+    assert_eq!(s.game().pieces(), 2);
+    // The standard style: the hard drop key locks, and a piece on the stack waits for its lock delay.
+    let mut s = Session::new(start(ModeId::Carrera, 1, 7, &[]));
+    s.advance(SECOND);
+    s.press(SECOND + 10 * MS, Action::HardDrop);
+    assert_eq!(s.game().pieces(), 1);
+    s.press(SECOND + 20 * MS, Action::SoftDrop);
+    let mut grounded = 0;
+    let mut t = SECOND + 21 * MS;
+    while s.game().pieces() == 1 && t < 10 * SECOND {
+        s.advance(t);
+        grounded += s.game().grounded() as u32;
+        t += MS;
+    }
+    assert!(grounded >= 400, "rested {grounded} ms");
 }
 
 #[test]

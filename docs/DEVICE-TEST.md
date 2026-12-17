@@ -53,9 +53,16 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
       leaves the value as it was. With a controller: the D-pad moves over the keys, South presses one, West
       deletes, Start sets the value, East cancels. By touch: tap the digits and OK; tap the field to empty it.
       The same on Rules (lock delay, entry delay, line clear delay) and Screen (pace).
-- [ ] Handling at the defaults (0.3.3: DAS 100 ms, ARR 10 ms; a save still at 0.2.1's 300 and 100 takes them
-      once): a quick tap of Left or Right moves one column, nothing crosses the board from a tap; held past
-      0.1 s, the piece slides to the wall. Note the DAS and ARR that feel right on this panel.
+- [ ] Handling at the defaults (0.3.4: DAS 70 ms, ARR instant; a save still at its version's defaults, 0.3.3's
+      100 and 10 or 0.2.1's 300 and 100, takes them once): a quick tap of Left or Right moves one column; held
+      past 70 ms, the piece goes to the wall. On e-ink a tap often lasts 60 to 100 ms, so some taps reach the
+      wall at these defaults: note the DAS that feels right on this panel (100 or more keeps taps to a column).
+- [ ] A direction pressed during the countdown or an entry delay and still held as the piece appears moves it one
+      column as it appears (then to the wall once DAS is past); one let go before the piece appears moves
+      nothing.
+- [ ] Settings > Handling > Control style, Arcade: the hard drop key takes the piece down without locking (it
+      can still slide and turn), soft drop on a resting piece locks it, and soft drop held locks each piece as it
+      lands. Standard: as before.
 - [ ] A key held down does not move the piece faster than DAS and ARR say, on every keyboard tried (a host that
       passed the system's key repeat on would show here as a column a repeat).
 

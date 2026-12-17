@@ -292,7 +292,7 @@ mod tests {
             })
             .collect();
         // (DAS, ARR and DCD, at their defaults)
-        assert_eq!(fields, ["100 ms", "10 ms", "0 ms"]);
+        assert_eq!(fields, ["70 ms", "0 ms (Instant)", "0 ms"]);
         assert!(!items.iter().any(|i| matches!(&i.kind, crate::ui::Kind::Number { value } if value.ends_with("ms"))));
         // (ARR 0 says what 0 is; any whole value shows as it is)
         let arr = setting_def(SettingId::Arr);

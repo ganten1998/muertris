@@ -29,8 +29,10 @@ pub const MS: Micros = 1_000;
 pub const SECOND: Micros = 1_000_000;
 /// Bumped whenever a change would make an old replay play differently. 2: the I enters in the T's flat row,
 /// garbage at the moment a piece enters goes in under it, and a one-shot action acts on every key's press. 3 (0.3.2):
-/// pieces enter above the field and must lock inside it (`Rules::enter_above`).
-pub const ENGINE_VERSION: u16 = 3;
+/// pieces enter above the field and must lock inside it (`Rules::enter_above`). 4 (0.3.4): a direction pressed
+/// while no piece is in play and still held when the next one enters moves it one column as it enters; the Arcade
+/// control style (`Command::Drop`, `Command::Lock`).
+pub const ENGINE_VERSION: u16 = 4;
 /// The oldest engine whose replays and suspended runs still play: engine 2's play with `Rules::enter_above` off,
 /// exactly as they were recorded (DESIGN.md 7.9).
 pub const ENGINE_OLDEST: u16 = 2;
@@ -38,4 +40,16 @@ pub const ENGINE_OLDEST: u16 = 2;
 /// Whether the games of `engine` enter their pieces above the field (`Rules::enter_above`): from engine 3 on.
 pub const fn enters_above(engine: u16) -> bool {
     engine >= 3
+}
+
+/// Whether the games of `engine` keep a direction pressed before a piece entered for it (engine 4 on): a press
+/// while no piece is in play, still held and not yet past DAS as the next piece enters, moves it one column then.
+pub const fn keeps_early_shift(engine: u16) -> bool {
+    engine >= 4
+}
+
+/// Whether the games of `engine` may be played in the Arcade control style (engine 4 on: `Command::Drop`,
+/// `Command::Lock`).
+pub const fn knows_arcade(engine: u16) -> bool {
+    engine >= 4
 }

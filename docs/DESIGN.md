@@ -366,12 +366,17 @@ pub type Micros = u64;
 pub const MS: Micros = 1_000;
 pub const SECOND: Micros = 1_000_000;
 /// Bumped whenever a change would make an old replay play differently. 2: the rules of 0.2 and 0.3.1;
-/// 3 (0.3.2): pieces enter above the field.
-pub const ENGINE_VERSION: u16 = 3;
+/// 3 (0.3.2): pieces enter above the field. 4 (0.3.4): an early direction moves the next piece as it enters;
+/// the Arcade control style.
+pub const ENGINE_VERSION: u16 = 4;
 /// The oldest engine whose replays and suspended runs still play: engine 2's by `Rules::enter_above` off.
 pub const ENGINE_OLDEST: u16 = 2;
 /// Whether runs of an engine enter their pieces above the field (engine 3 on).
 pub const fn enters_above(engine: u16) -> bool;
+/// Whether runs of an engine keep a direction pressed before a piece entered for it (engine 4 on, 6.2).
+pub const fn keeps_early_shift(engine: u16) -> bool;
+/// Whether runs of an engine may be played in the Arcade control style (engine 4 on, 6.2).
+pub const fn knows_arcade(engine: u16) -> bool;
 /// The rows over the visible field a piece in play may reach (0.3.2): 2.
 pub const ABOVE_ROWS: u8 = 2;
 ```
@@ -1034,6 +1039,18 @@ impl Handler {
 - **Ties.** Outputs at one moment come in the order the inputs and notices arrived; repeats due at a moment come
   before an input at the same moment (the caller advances first).
 - **Config changes** apply from the next scheduling (a running DAS keeps its charge moment).
+- **A direction before the piece** (engine 4, 0.3.4; the session, not handling). A direction pressed while no
+  piece is in play (the countdown, an entry delay, a line clear delay) has nothing to shift, but its DAS runs. If
+  it is still the direction held when the next piece enters and DAS is not yet past, the piece enters and moves
+  one column at once, as it would have had it been there for the press; past DAS, auto shift takes it on as
+  above. A press let go before the piece entered moves nothing: a press for a piece not yet seen, often a late
+  one meant for the piece before, does not place the next. Engine 2 and 3 runs play without it.
+- **Control style** (setting 5, a Handling setting, so a run in either style keeps its records). Standard: the
+  hard drop key drops and locks; soft drop never locks. Arcade (engine 4): the hard drop key is
+  `Command::Drop`, which takes the piece to the floor without locking (its rows count as soft drop rows; its
+  lock delay runs, and it can still slide and turn); while soft drop is held, a piece resting on the stack locks
+  at once (`Command::Lock`): pressed on a resting piece, or as a falling piece lands. Initial rotation and hold
+  stay their own Rules settings.
 
 Tests: each rule above as an exact timeline of outputs (DAS 133, ARR 0 and 33, DCD 0 and 50, both directions,
 hand-over, DCD around spawns, charged spawns, soft drop, double presses from two inputs, release_all); the
@@ -1684,16 +1701,20 @@ the Manta under 0.2 to its end). Its snapshot is written as version 2, byte for 
 resumed engine 2 run stays engine 2 to its end, its replay too. Records keep the engine they were set under. New
 runs are engine 3. An engine older than ENGINE_OLDEST (2) or newer than this one is refused.
 
+0.3.4's engine 4 adds the early direction and the Arcade control style (6.2). Engine 3's runs play without
+either, so their replays and suspended runs end on their digests; a version before 0.3.4 refuses engine 4's.
+
 ### 7.10 Settings (ids are stable forever)
 
 Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `set`.
 
 | id | setting | page | scope | kind and range | default |
 |---|---|---|---|---|---|
-| 1 | DAS | Handling | Handling | 50..500 ms, typed | 300 |
-| 2 | ARR | Handling | Handling | 0..200 ms, typed; 0 "Instant" | 100 |
+| 1 | DAS | Handling | Handling | 50..500 ms, typed | 70 |
+| 2 | ARR | Handling | Handling | 0..200 ms, typed; 0 "Instant" | 0 |
 | 3 | Soft drop factor | Handling | Handling | 1..41 x, 41 "Instant" | 20 |
 | 4 | DCD | Handling | Handling | 0..200 ms, typed | 0 |
+| 5 | Control style | Handling | Handling | Standard, Arcade (6.2) | Standard |
 | 10 | Lock delay | Rules | Rule | 100..2000 ms, typed | 500 |
 | 11 | Move resets | Rules | Rule | 0..31, 31 "No limit" | 15 |
 | 12 | Entry delay | Rules | Rule | 0..500 ms, typed | 0 |
@@ -1780,6 +1801,10 @@ Old data keeps its meaning:
 - 0.3.3 lowers the defaults to DAS 100 ms and ARR 10 ms (the owner's ruling of 2026-12-16) and writes the mark
   as 2. A save marked 1 (0.2.1 to 0.3.2) whose DAS and ARR are still exactly that era's defaults (300, 100)
   takes the new ones once, on load; any other value is kept.
+- 0.3.4 sets them to DAS 70 ms and ARR instant (the owner's ruling of 2026-12-16) and writes the mark as 3. A
+  save whose DAS and ARR are still exactly the defaults of the version that marked it (mark 1: 300 and 100;
+  mark 2: 100 and 10) takes the new ones once; the same pair under another mark was set by the player and is
+  kept.
 
 **Default bindings** (`Bindings::defaults`; evdev codes; key 1, key 2, pad 1, pad 2):
 

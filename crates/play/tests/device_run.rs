@@ -113,19 +113,22 @@ fn at_0_2_1_s_defaults_a_tap_is_one_column_and_a_press_held_until_seen_goes_a_co
 }
 
 #[test]
-fn at_the_defaults_of_0_3_3_a_tap_is_one_column() {
-    // DAS 100 and ARR 10 (the owner's ruling of 2026-12-16). A press shorter than DAS is one column at most; this
-    // run's taps (59 to 101 ms) stay one column but for one that outlasted DAS by a millisecond. A press held
-    // longer slides on to the wall: the run's first presses, held until the panel showed the first step (166 to
-    // 427 ms), would cross the board at these defaults, as they did at 0.2.0's.
+fn at_the_defaults_of_0_3_4_a_tap_under_das_is_one_column() {
+    // DAS 70 and ARR instant (the owner's ruling of 2026-12-16, after 0.3.3's 100 and 10). A press shorter than DAS
+    // is one column at most. On e-ink that is a trade-off: this run's taps lasted 59 to 101 ms, and one held past
+    // 70 ms goes on to the wall, as do the first presses held until the panel showed the first step (166 to
+    // 427 ms). On e-ink, a DAS of 100 or more keeps such taps to one column.
     let r = run();
     let mut settings = r.header.settings.clone();
     settings.reset_page(game_play::settings::Page::Handling);
-    assert_eq!((settings.get(SettingId::Das), settings.get(SettingId::Arr)), (100, 10));
+    assert_eq!((settings.get(SettingId::Das), settings.get(SettingId::Arr)), (70, 0));
     let m = moves(&r, settings);
     for mv in &m {
-        if mv.held < 100 * MS {
+        if mv.held < 70 * MS {
             assert!(mv.cols <= 1, "{mv:?}: held under DAS, at most one column");
         }
     }
+    let taps = m.iter().filter(|mv| mv.held < 110 * MS).count();
+    let slid = m.iter().filter(|mv| mv.held < 110 * MS && mv.cols > 1).count();
+    assert!(slid > 0, "the trade-off: a tap past DAS slides ({slid} of {taps})");
 }
