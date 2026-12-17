@@ -549,6 +549,79 @@ fn a_hosts_auto_repeat_moves_a_piece_no_more_than_das_and_arr_do() {
     assert_eq!(x(&r), Some(x1 + 2));
 }
 
+/// The Kindle reads keys between passes, and a pass there takes about 50 ms: a quick tap's release comes a pass
+/// late. Read right after a call longer than the wait since, a release is played at the session's time, so the tap
+/// is not a hold (owner's report, 2026-12-17: double and triple taps shifted as holds with DAS 80 and 100).
+#[test]
+fn a_tap_read_late_after_a_long_pass_is_not_a_hold() {
+    let x = |r: &Rig| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.view().active.map(|a| a.x),
+        Driver::Replay(_) => None,
+    };
+    // A pass that took `ms` (RecHost's clock stands still in a call, the Kindle's does not).
+    let slow_pass = |r: &mut Rig, ms: u32| {
+        r.pass();
+        let start = r.h.clock as u32;
+        r.app.last_call = Some((start, start + ms));
+        r.advance(ms as i64);
+    };
+    let mut r = Rig::new(1860, 2480);
+    r.app.save.settings.set(SettingId::Das, 80);
+    r.app.save.settings.set(SettingId::Arr, 10);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    let x0 = x(&r).unwrap();
+    // Three taps, each press's pass 100 ms long and the release read 6 ms after it: three columns, no auto shift.
+    for i in 1..=3 {
+        r.down(keys::LEFT);
+        r.advance(2);
+        slow_pass(&mut r, 100);
+        r.advance(6);
+        r.up(keys::LEFT);
+        assert_eq!(x(&r), Some(x0 - i), "tap {i} moved one column");
+        r.advance(20);
+    }
+    // The same taps read at once, after the host waited longer than the pass took: their time is theirs.
+    r.advance(500);
+    r.pass();
+    let x1 = x(&r).unwrap();
+    r.down(keys::RIGHT);
+    r.advance(2);
+    slow_pass(&mut r, 30);
+    r.advance(68);
+    r.up(keys::RIGHT);
+    assert!(x(&r).unwrap() > x1 + 1, "held 100 ms, read at once: DAS 80 charged");
+}
+
+/// A direction already charged when its release is read late was held, and seen held: its auto shifts run on to
+/// the release as read, as a key read at once does.
+#[test]
+fn a_charged_direction_read_late_runs_to_its_release() {
+    let x = |r: &Rig| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.view().active.map(|a| a.x),
+        Driver::Replay(_) => None,
+    };
+    let mut r = Rig::new(1860, 2480);
+    r.app.save.settings.set(SettingId::Das, 80);
+    r.app.save.settings.set(SettingId::Arr, 50);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    let x0 = x(&r).unwrap();
+    r.down(keys::RIGHT);
+    // (a pass at 100 ms: the press's column, the charge's at 80)
+    r.advance(100);
+    r.pass();
+    assert_eq!(x(&r), Some(x0 + 2));
+    let start = r.h.clock as u32;
+    r.app.last_call = Some((start, start + 60));
+    r.advance(65);
+    r.up(keys::RIGHT);
+    // (released at 165: ARR 50's column at 130 too)
+    assert_eq!(x(&r), Some(x0 + 3));
+}
+
 #[test]
 fn restart_waits_for_its_hold() {
     let mut r = Rig::new(1860, 2480);

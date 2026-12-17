@@ -57,6 +57,8 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
       100 and 10 or 0.2.1's 300 and 100, takes them once): a quick tap of Left or Right moves one column; held
       past 70 ms, the piece goes to the wall. On e-ink a tap often lasts 60 to 100 ms, so some taps reach the
       wall at these defaults: note the DAS that feels right on this panel (100 or more keeps taps to a column).
+- [ ] Quick double and triple taps of Left or Right at DAS 80 (0.3.5): each tap moves one column, none slides
+      to the wall, on the Kindle too; a hold of a quarter second still slides.
 - [ ] A direction pressed during the countdown or an entry delay and still held as the piece appears moves it one
       column as it appears (then to the wall once DAS is past); one let go before the piece appears moves
       nothing.

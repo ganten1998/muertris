@@ -142,6 +142,17 @@ signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `
 - **No event time.** KEY carries the code, the modifiers and down/up; its `c` is 0. The app reads `clock_ms()`
   in the call and uses that as the input's time. The host reads at most 64 input events (or 8 ms of handling)
   before its tick, so the error is a few milliseconds plus however long the host was busy (12.2).
+- **A release read late is played early (0.3.5).** The host reads no keys while it runs one of the app's calls,
+  and a drawing pass on the Kindle takes about 50 ms (its log: `app_tick took 51 ms` through a run). A tap's
+  release, read after the pass its own press owed, measured a hold of the pass's length: over DAS 80 and 100,
+  so double and triple taps shifted as holds (the owner's report of 2026-12-17; the Kindle's replay shows key
+  times bunched about 100 ms apart, four events in one millisecond). The app keeps when each of its calls began
+  and returned (`App::last_call`). A release read right after a call that took at least as long as the wait
+  since it returned may have gone up at any moment since that call began, so it is played at the session's time,
+  as early as the game allows (`Run::release_time`): the hold is what the session saw, and DAS charges only on a
+  draw that found the key still down. A release read at once (the host waited longer than the call took) keeps
+  its time, and so does a direction already charged (its auto shifts drawn as it was held). Presses keep their
+  time: one read late starts DAS late, never early.
 - The Supernote port feeds keyboards and controllers through the same `hidkeys` rules; its side strip's keys
   are filtered out before they reach the core.
 

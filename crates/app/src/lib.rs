@@ -83,6 +83,11 @@ pub struct App {
     pub grays: ui::Grays,
     /// Where the Title drew its banner, and the cell, in its last pass.
     pub logo_at: Option<(i32, i32, i32)>,
+    /// When the app's last call (`app_draw` or `kit_event`) began and when it returned (the app's clock).
+    pub last_call: Option<(u32, u32)>,
+    /// `last_call` as it stood when the call being handled began: the call before this one, which tells a key
+    /// read late (it came right after a long call) from one read at once (`screens::play::Run::release_time`).
+    pub call_before: Option<(u32, u32)>,
 }
 
 impl Default for App {
@@ -122,7 +127,19 @@ impl App {
             asked: None,
             grays: ui::Grays::NONE,
             logo_at: None,
+            last_call: None,
+            call_before: None,
         }
+    }
+
+    /// A call begins: the last one becomes the one before it.
+    fn call_begins(&mut self) {
+        self.call_before = self.last_call;
+    }
+
+    /// The call that began at `start` returns.
+    fn call_returns(&mut self, host: &mut dyn Host, start: u32) {
+        self.last_call = Some((start, host.clock_ms() as u32));
     }
 
     /// Reads the save once, before anything is drawn or handled.
@@ -168,23 +185,30 @@ impl App {
 
     /// A drawing pass of the whole body (`app_draw`).
     pub fn draw(&mut self, host: &mut dyn Host, width: i32, height: i32) {
+        let start = host.clock_ms() as u32;
+        self.call_begins();
         self.load(host);
         self.body = (width, height);
         screens::draw(self, host, width, height);
+        self.call_returns(host, start);
     }
 
     /// An event (`kit_event`): nonzero when the picture changed and a pass is owed.
     pub fn event(&mut self, host: &mut dyn Host, kind: i32, id: i32, a: i32, b: i32, c: i32) -> i32 {
+        let start = host.clock_ms() as u32;
+        self.call_begins();
         self.load(host);
         let _ = c;
-        match kind {
+        let owed = match kind {
             event::KEY => {
                 self.mods = a;
                 screens::key(self, host, id.clamp(0, u16::MAX as i32) as u16, b != 0)
             }
             event::TAP => screens::tap(self, host, id),
             _ => 0,
-        }
+        };
+        self.call_returns(host, start);
+        owed
     }
 
     /// The app leaves (`app_stop`): a run in play or paused is suspended, and the save written.
