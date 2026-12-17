@@ -100,17 +100,17 @@ strings! {
 
     // Setting labels and their help lines (DESIGN.md 7.10).
     S_DAS: "DAS", "DAS";
-    H_DAS: "How long a direction is held before the piece slides on its own. The screen shows a move about 0.3 s after the press: under that, the slide starts before you see the first step.",
-        "Cuánto se mantiene una dirección antes de que la pieza se deslice sola. La pantalla muestra un movimiento unos 0,3 s después de pulsar: por debajo, el deslizamiento empieza antes de ver el primer paso.";
+    H_DAS: "How long a direction is held before the piece slides on its own, in frames of a 60th of a second. A tap shorter than DAS never slides: the tap meter shows how long yours are.",
+        "Cuánto se mantiene una dirección antes de que la pieza se deslice sola, en fotogramas de 1/60 de segundo. Un toque más corto que el DAS nunca desliza: el medidor de toques muestra cuánto duran los tuyos.";
     S_ARR: "ARR", "ARR";
-    H_ARR: "Time between slides while a direction is held. Instant sends the piece to the wall.",
-        "Tiempo entre deslizamientos al mantener una dirección. Instantáneo lleva la pieza a la pared.";
+    H_ARR: "Time between slides while a direction is held, in frames of a 60th of a second. Instant sends the piece to the wall.",
+        "Tiempo entre deslizamientos al mantener una dirección, en fotogramas de 1/60 de segundo. Instantáneo lleva la pieza a la pared.";
     S_SDF: "Soft drop factor", "Factor de caída suave";
     H_SDF: "How many times faster than gravity a soft drop falls. Instant goes to the floor without locking.",
         "Cuántas veces más rápido que la gravedad baja la caída suave. Instantáneo llega al suelo sin fijar.";
     S_DCD: "DCD", "DCD";
-    H_DCD: "After a rotation, a hold or a new piece, sliding waits this long.",
-        "Tras una rotación, un guardado o una pieza nueva, el deslizamiento espera este tiempo.";
+    H_DCD: "After a rotation, a hold or a new piece, sliding waits this long, in frames of a 60th of a second.",
+        "Tras una rotación, un guardado o una pieza nueva, el deslizamiento espera este tiempo, en fotogramas de 1/60 de segundo.";
     S_CONTROL_STYLE: "Control style", "Estilo de control";
     H_CONTROL_STYLE: "Arcade: hard drop takes the piece down without locking it, and soft drop locks a piece that rests on the stack.",
         "Arcade: la caída fuerte baja la pieza sin fijarla, y la caída suave fija una pieza que descansa sobre la pila.";

@@ -66,6 +66,8 @@ pub struct App {
     pub keys_fast: bool,
     /// A setting being typed on the number pad.
     pub keypad: Option<Entry>,
+    /// The tap meter's taps (Settings > Handling).
+    pub meter: screens::meter::Meter,
     /// The modifiers of the key being handled (`kit_event`'s `a`), for the character it types.
     pub mods: i32,
     /// When the last pass that may have been refreshed fast, or may have made the host's next passes fast, was
@@ -120,6 +122,7 @@ impl App {
             about_from: Screen::Settings,
             keys_fast: false,
             keypad: None,
+            meter: screens::meter::Meter::default(),
             mods: 0,
             fast_at: None,
             chained: false,

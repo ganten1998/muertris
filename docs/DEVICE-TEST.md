@@ -48,19 +48,24 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
       a new press and moves a column.
 - [ ] Typed milliseconds (0.3.0): on Settings > Handling, DAS, ARR and DCD show a field with "300 ms" and the like,
       and Left and Right do nothing there. Enter (or South, or a tap) opens the number pad on the setting's
-      value; type 185 on the keyboard and press Enter: DAS reads 185 ms. Type a digit on the page itself: the
+      value; type 185 on the keyboard and press Enter: DAS reads "185 ms (12 frames)". Type a digit on the page itself: the
       pad opens with that digit. Type 20 and press Enter: "Out of range: 50 to 500 ms" and the pad stays; Esc
       leaves the value as it was. With a controller: the D-pad moves over the keys, South presses one, West
       deletes, Start sets the value, East cancels. By touch: tap the digits and OK; tap the field to empty it.
       The same on Rules (lock delay, entry delay, line clear delay) and Screen (pace).
-- [ ] Handling at the defaults (0.3.4: DAS 70 ms, ARR instant; a save still at its version's defaults, 0.3.3's
-      100 and 10 or 0.2.1's 300 and 100, takes them once): a quick tap of Left or Right moves one column; held
-      past 70 ms, the piece goes to the wall. On e-ink a tap often lasts 60 to 100 ms, so some taps reach the
-      wall at these defaults: note the DAS that feels right on this panel (100 or more keeps taps to a column).
+- [ ] Handling at the defaults (0.3.7: DAS 100 ms, six frames, ARR instant; a save still at its version's
+      defaults, 0.3.4's 70 and 0, 0.3.3's 100 and 10 or 0.2.1's 300 and 100, takes them once): the DAS field
+      reads "100 ms (6 frames)". A quick tap of Left or Right moves one column, however fast the taps come; held
+      past about a tenth of a second, the piece goes to the wall. Type 70: the field reads "70 ms (5 frames)".
+- [ ] Settings > Handling > Tap meter: tap Left and Right a dozen times as in play. Each tap's length shows (in
+      ms, the newest eight), with the longest; "DAS 100 ms (6 frames) is longer than every tap", or how many taps
+      are as long as DAS. "Set DAS to ..." sets the shortest DAS longer than every tap (the focus is on it: Enter
+      sets it); then a run at that DAS: no tap slides. Clear the taps empties the list; Esc goes back to
+      Handling.
 - [ ] Quick double and triple taps of Left or Right at DAS 80 (0.3.5): each tap moves one column, none slides
       to the wall, on the Kindle too; a hold of a quarter second still slides.
 - [ ] With Grimoire 2.5.0 (keys timed by the host, 0.3.6): the same taps and holds come out the same on the
-      Kindle as on the desktop, at DAS 70.
+      Kindle as on the desktop, at the same DAS.
 - [ ] A direction pressed during the countdown or an entry delay and still held as the piece appears moves it one
       column as it appears (then to the wall once DAS is past); one let go before the piece appears moves
       nothing.

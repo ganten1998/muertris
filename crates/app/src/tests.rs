@@ -217,6 +217,14 @@ fn every_screen_is_reached_by_keys() {
             seen.insert(r.screen().to_string());
             assert_eq!(r.press(keys::ESC), 1);
             assert_eq!(r.screen(), "settings-page");
+            // (the tap meter's row under DAS's help; Esc leaves it too)
+            let meter = r.item(crate::text::text(r.app.lang, crate::text::Str::TapMeter));
+            r.focus_on(meter);
+            r.menu(MenuKey::Act);
+            assert_eq!(r.screen(), "meter");
+            seen.insert(r.screen().to_string());
+            assert_eq!(r.press(keys::ESC), 1);
+            assert_eq!(r.screen(), "settings-page");
         }
         // (walk the whole page, past its pager)
         while r.menu(MenuKey::Down) == 1 {}
@@ -291,10 +299,11 @@ fn every_screen_is_reached_by_keys() {
         "help",
         "about",
         "keypad",
+        "meter",
     ] {
         assert!(seen.contains(s), "{s} was never reached");
     }
-    assert_eq!(Screen::COUNT, 15, "every screen is in the list above but the replay's");
+    assert_eq!(Screen::COUNT, 16, "every screen is in the list above but the replay's");
 }
 
 /// Ends the run in play as a quit would, then opens its results as a finished run does.
@@ -1652,21 +1661,22 @@ fn typed(r: &Rig) -> String {
 fn ms_fields_are_typed_on_a_paired_keyboard() {
     let mut r = Rig::new(1860, 2480);
     to_handling(&mut r);
-    // The field shows the value with its unit; Enter opens the pad on it, whose digits the first digit replaces.
-    assert!(r.h.texts().contains(&"70 ms"));
+    // The field shows the value with its unit and the frames it counts; Enter opens the pad on it, whose digits the
+    // first digit replaces.
+    assert!(r.h.texts().contains(&"100 ms (6 frames)"));
     r.menu(MenuKey::Act);
     assert_eq!(r.screen(), "keypad");
-    assert_eq!(typed(&r), "70");
-    // (DAS is 50 to 500 ms: three digits at most)
+    assert_eq!(typed(&r), "100");
+    // (DAS is 50 to 500 ms: three digits at most; the frames show as the digits are typed)
     type_digits(&mut r, "1234");
     assert_eq!(typed(&r), "123");
-    assert!(r.h.texts().contains(&"123 ms"));
+    assert!(r.h.texts().contains(&"123 ms (8 frames)"), "{:?}", r.h.texts());
     assert_eq!(r.press(keys::BACKSPACE), 1);
     type_digits(&mut r, "7");
     assert_eq!(r.press(keys::ENTER), 1);
     assert_eq!(r.screen(), "settings-page");
     assert_eq!(r.app.save.settings.get(SettingId::Das), 127);
-    assert!(r.h.texts().contains(&"127 ms"));
+    assert!(r.h.texts().contains(&"127 ms (8 frames)"));
     // A digit typed on the focused field opens the pad with that digit; Esc cancels and changes nothing.
     type_digits(&mut r, "2");
     assert_eq!(r.screen(), "keypad");
@@ -1699,6 +1709,71 @@ fn ms_fields_are_typed_on_a_paired_keyboard() {
     again.draw(&mut r.h, 1860, 2480);
     assert_eq!(again.save.settings, saved, "the values typed are the values saved");
     assert_eq!((again.save.settings.get(SettingId::Das), again.save.settings.get(SettingId::Arr)), (200, 37));
+}
+
+#[test]
+fn the_tap_meter_times_taps_of_left_and_right_and_offers_a_das_longer_than_every_one() {
+    use crate::text::{text, Str};
+    let mut r = Rig::new(1860, 2480);
+    to_handling(&mut r);
+    let meter = r.item(text(r.app.lang, Str::TapMeter));
+    r.focus_on(meter);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "meter");
+    assert!(r.h.texts().contains(&"No taps yet."), "{:?}", r.h.texts());
+    let slot = |a: PlayAction| r.app.save.settings.bindings.slots[a as usize][0];
+    let (left, right) = (slot(PlayAction::Left), slot(PlayAction::Right));
+    // Two taps the host timed (KEY's c), read late: 64 ms and 112 ms long, whenever they were read. A release owes
+    // a pass; a press does not.
+    let now = r.h.clock;
+    assert_eq!(r.key_at(left, true, now - 300), 0);
+    assert_eq!(r.key_at(left, false, now - 236), 1);
+    r.key_at(right, true, now - 150);
+    assert_eq!(r.key_at(right, false, now - 38), 1);
+    r.pass();
+    assert_eq!(r.app.meter.taps, [64, 112]);
+    let texts = r.h.texts();
+    assert!(texts.contains(&"Taps: 64 112 ms"), "{texts:?}");
+    assert!(texts.contains(&"Longest of 2: 112 ms"));
+    assert!(texts.contains(&"Taps as long as DAS 100 ms (6 frames): 1 / 2"));
+    // The shortest DAS over every tap: 112 ms is under seven frames (116.7 ms), named 117 ms. Enter sets it.
+    assert!(texts.contains(&"Set DAS to 117 ms (7 frames)"));
+    assert_eq!(r.menu(MenuKey::Act), 1);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 117);
+    assert!(r.app.dirty);
+    assert!(r.h.texts().contains(&"DAS 117 ms (7 frames) is longer than every tap."), "{:?}", r.h.texts());
+    // A host that does not time its keys: the time each is read. Other keys work the panel, and a key down twice
+    // (a keyboard's repeat) is one tap.
+    r.down(left);
+    r.down(left);
+    r.advance(40);
+    assert_eq!(r.up(left), 1);
+    r.pass();
+    assert_eq!(r.app.meter.taps, [64, 112, 40]);
+    // Clear the taps, then Esc: back on the page, which shows the new DAS and writes the save when it is left.
+    let clear = r.item(text(r.app.lang, Str::MeterClear));
+    r.tap(clear as i32);
+    assert_eq!(r.app.meter.taps, [] as [u32; 0]);
+    assert!(r.h.texts().contains(&"No taps yet."));
+    assert_eq!(r.press(keys::ESC), 1);
+    assert_eq!(r.screen(), "settings-page");
+    assert!(r.h.texts().contains(&"117 ms (7 frames)"));
+    r.menu(MenuKey::Back);
+    assert!(!r.app.dirty);
+    // (in Spanish)
+    r.app.save.settings.set(SettingId::Language, 1);
+    r.app.relang();
+    r.app.meter.taps = vec![90];
+    meter_open_and_draw(&mut r);
+    let texts = r.h.texts();
+    assert!(texts.contains(&"DAS 117 ms (7 fotogramas) es más largo que cada toque."), "{texts:?}");
+    assert!(texts.contains(&"Poner el DAS en 100 ms (6 fotogramas)"), "{texts:?}");
+}
+
+fn meter_open_and_draw(r: &mut Rig) {
+    crate::screens::meter::open(&mut r.app);
+    r.pass();
+    assert_eq!(r.screen(), "meter");
 }
 
 #[test]

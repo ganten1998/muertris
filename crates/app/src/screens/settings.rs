@@ -1,15 +1,16 @@
 //! Settings (DESIGN.md 7.10, 8.3): the pages, and each page made from `setting_defs()`: a toggle is a row with a
 //! switch, a choice a select that steps, a number a select with "-" and "+" (Left and Right a step, Page Up and
 //! Page Down the big step), and a number in milliseconds a field typed in on the number pad (`keypad`: Enter or a
-//! tap opens it, a digit typed on the field opens it with that digit). Each setting's help is under it. The save
-//! is written on leaving a page.
+//! tap opens it, a digit typed on the field opens it with that digit). Each setting's help is under it. DAS, ARR
+//! and DCD show the frames they count (DESIGN.md 6.2), and the tap meter's row is under DAS's help. The save is
+//! written on leaving a page.
 
 use game_play::i18n::{self, Lang};
 use game_play::settings::{page_label, setting_def, setting_defs, unit_label, Kind, Page, SettingDef, SettingId};
 
 use crate::abi::Host;
 use crate::render::digits::Num;
-use crate::screens::{keypad, Screen};
+use crate::screens::{keypad, meter, Screen};
 use crate::text::{play_or, text, Str};
 use crate::ui::{Ev, Item, Pos};
 use crate::App;
@@ -89,15 +90,23 @@ pub fn value_words(lang: Lang, d: &SettingDef, v: u32) -> String {
 }
 
 /// A typed setting's value in its field: the number and "ms", and the word a special value has ("0 ms
-/// (Instant)").
+/// (Instant)"), or the frames DAS, ARR and DCD count ("100 ms (6 frames)").
 pub fn field_words(lang: Lang, d: &SettingDef, v: u32) -> String {
     let ms = unit_label(game_play::settings::Unit::Ms).map_or("ms", |t| i18n::text(lang, t));
     let words = value_words(lang, d, v);
-    if words.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("{v} {ms}")
-    } else {
+    let frames = game_handling::frames_of(v as u64 * 1_000);
+    if !words.starts_with(|c: char| c.is_ascii_digit()) {
         format!("{v} {ms} ({words})")
+    } else if counts_frames(d.id) && frames > 0 {
+        format!("{v} {ms} ({frames} {})", text(lang, if frames == 1 { Str::Frame } else { Str::Frames }))
+    } else {
+        format!("{v} {ms}")
     }
+}
+
+/// Whether a setting is counted in frames in play: DAS, ARR and DCD (engine 5 on).
+fn counts_frames(id: SettingId) -> bool {
+    matches!(id, SettingId::Das | SettingId::Arr | SettingId::Dcd)
 }
 
 /// The item for a setting, with its value now.
@@ -152,6 +161,7 @@ pub fn setting_step(app: &mut App, id: SettingId, ev: Ev) -> bool {
 enum Part {
     Setting(SettingId),
     Help,
+    Meter,
     Reset,
 }
 
@@ -161,6 +171,9 @@ fn parts(app: &App) -> Vec<Part> {
         v.push(Part::Setting(d.id));
         if !play_or(app.lang, d.help, "").is_empty() {
             v.push(Part::Help);
+        }
+        if d.id == SettingId::Das {
+            v.push(Part::Meter);
         }
     }
     v.push(Part::Reset);
@@ -188,6 +201,7 @@ pub fn page_items(app: &App) -> Vec<Item> {
                 setting_item(app, d)
             }
             Part::Help => Item::small(last.map_or("", |d| play_or(lang, d.help, ""))),
+            Part::Meter => Item::row(text(lang, Str::TapMeter)),
             Part::Reset => Item::button(text(lang, Str::ResetPage), false),
         })
         .collect()
@@ -205,6 +219,10 @@ pub fn page_on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
             Some(Part::Setting(id)) if setting_open(app, *id, ev, Screen::SettingsPage) => 1,
             Some(Part::Setting(id)) if setting_step(app, *id, ev) => {
                 app.dirty = true;
+                1
+            }
+            Some(Part::Meter) if matches!(ev, Ev::Act(_)) => {
+                meter::open(app);
                 1
             }
             Some(Part::Reset) if matches!(ev, Ev::Act(_)) => {
@@ -255,7 +273,9 @@ mod tests {
             let items = page_items(&app);
             let n = setting_defs().iter().filter(|d| d.page == page).count();
             assert!(n > 0, "{page:?}");
-            assert_eq!(items.iter().filter(|i| i.focusable()).count(), n + 1, "{page:?}");
+            // (and Reset, and on Handling the tap meter's row)
+            let more = if page == Page::Handling { 2 } else { 1 };
+            assert_eq!(items.iter().filter(|i| i.focusable()).count(), n + more, "{page:?}");
         }
     }
 
@@ -291,13 +311,17 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // (DAS, ARR and DCD, at their defaults)
-        assert_eq!(fields, ["70 ms", "0 ms (Instant)", "0 ms"]);
+        // (DAS, ARR and DCD, at their defaults, with the frames they count)
+        assert_eq!(fields, ["100 ms (6 frames)", "0 ms (Instant)", "0 ms"]);
         assert!(!items.iter().any(|i| matches!(&i.kind, crate::ui::Kind::Number { value } if value.ends_with("ms"))));
         // (ARR 0 says what 0 is; any whole value shows as it is)
         let arr = setting_def(SettingId::Arr);
         assert_eq!(field_words(Lang::En, arr, 0), "0 ms (Instant)");
-        assert_eq!(field_words(Lang::En, arr, 37), "37 ms");
+        assert_eq!(field_words(Lang::En, arr, 37), "37 ms (3 frames)");
+        assert_eq!(field_words(Lang::En, arr, 10), "10 ms (1 frame)");
+        assert_eq!(field_words(Lang::Es, arr, 33), "33 ms (2 fotogramas)");
+        assert_eq!(field_words(Lang::Es, setting_def(SettingId::Das), 70), "70 ms (5 fotogramas)");
+        // (lock delay and the other rules count time as it is, not frames)
         assert_eq!(field_words(Lang::Es, setting_def(SettingId::LockDelay), 1234), "1234 ms");
     }
 }

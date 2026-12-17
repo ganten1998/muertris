@@ -16,6 +16,7 @@ pub mod about;
 pub mod controls;
 pub mod help;
 pub mod keypad;
+pub mod meter;
 pub mod modes;
 pub mod pause;
 pub mod play;
@@ -53,10 +54,11 @@ pub enum Screen {
     Help,
     About,
     Keypad,
+    Meter,
 }
 
 impl Screen {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
 
     /// The screen's name in the status line tests read.
     pub fn name(self) -> &'static str {
@@ -76,11 +78,13 @@ impl Screen {
             Screen::Help => "help",
             Screen::About => "about",
             Screen::Keypad => "keypad",
+            Screen::Meter => "meter",
         }
     }
 }
 
-/// The items of a menu screen, as its module lists them; empty for the screens that draw themselves.
+/// The items of a menu screen, as its module lists them, and the tap meter's; empty for the other screens that draw
+/// themselves.
 pub fn items(app: &App, host: &mut dyn Host) -> Vec<Item> {
     match app.screen {
         Screen::ModeSelect => modes::select_items(app),
@@ -93,6 +97,7 @@ pub fn items(app: &App, host: &mut dyn Host) -> Vec<Item> {
         Screen::Controls => controls::items(app),
         Screen::Help => help::items(app),
         Screen::About => about::items(app, host),
+        Screen::Meter => meter::items(app),
         _ => Vec::new(),
     }
 }
@@ -174,6 +179,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         Screen::Pause => pause::draw(app, host, w, h),
         Screen::Capture => controls::capture_draw(app, host, w, h, deco),
         Screen::Keypad => keypad::draw(app, host, w, h, deco),
+        Screen::Meter => meter::draw(app, host, w, h, deco),
         _ => {
             let items = items(app, host);
             let t = title(app);
@@ -255,13 +261,14 @@ pub fn ask(app: &mut App, host: &mut dyn Host, ms: u32) {
 }
 
 /// A key (`kit_event` KEY): `down` pressed, else let go; `at` its own time on the app's clock, 0 when the host does not
-/// say (only play times its keys).
+/// say (play and the tap meter time their keys).
 pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool, at: u32) -> i32 {
     match app.screen {
         Screen::Play => return play::key(app, host, code, down, at),
         Screen::Replay => return play::replay_key(app, host, code, down),
         Screen::Capture => return controls::capture_key(app, host, code, down),
         Screen::Keypad => return keypad::key(app, host, code, down),
+        Screen::Meter => return meter::key(app, host, code, down, at),
         _ => {}
     }
     // (a menu acts on presses; a release, or a key pressed in play and let go here, does nothing)
@@ -313,6 +320,7 @@ pub fn tap(app: &mut App, host: &mut dyn Host, id: i32) -> i32 {
         Screen::Play | Screen::Replay => play::tap(app, host, id),
         Screen::Capture => controls::capture_tap(app, host, id),
         Screen::Keypad => keypad::tap(app, host, id),
+        Screen::Meter => meter::tap(app, host, id),
         Screen::Title => title::tap(app, host, id),
         _ => {
             let items = items(app, host);

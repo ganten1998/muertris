@@ -62,8 +62,26 @@ fn span(s: &Session) -> (i8, i8) {
 }
 
 #[test]
+fn from_engine_5_das_counts_frames_and_older_engines_keep_their_microseconds() {
+    // A press at 1,005 ms with DAS 100 (ARR instant). Engine 4 charges 100 ms on, at 1,105 ms. Engine 5 waits six
+    // frames from the first at or after the press (frame 61, at 1,016.7 ms): frame 67, at 1,116.7 ms.
+    let right_after = |engine: u16, t: u64| {
+        let mut s = Session::with_engine(start(ModeId::Carrera, 1, 7, &[]), engine);
+        s.advance(SECOND);
+        s.press(SECOND + 5 * MS, Action::Right);
+        s.advance(t);
+        span(&s).1
+    };
+    assert!(right_after(4, 1_104 * MS) < 9);
+    assert_eq!(right_after(4, 1_105 * MS), 9);
+    assert!(right_after(5, 1_116 * MS) < 9);
+    assert_eq!(right_after(5, 1_117 * MS), 9);
+    assert_eq!(game_handling::frame_time(67), 1_116_666);
+}
+
+#[test]
 fn a_direction_pressed_before_a_piece_enters_moves_it_one_column_as_it_enters() {
-    // (DAS 70, ARR instant by default; the first piece enters at the end of the 1 s countdown)
+    // (DAS 100, ARR instant by default; the first piece enters at the end of the 1 s countdown)
     let plain = |engine: u16| {
         let mut s = Session::with_engine(start(ModeId::Carrera, 1, 7, &[]), engine);
         s.advance(SECOND);
@@ -78,10 +96,11 @@ fn a_direction_pressed_before_a_piece_enters_moves_it_one_column_as_it_enters() 
         }
         s.advance(SECOND);
         let entered = span(&s);
-        s.advance(SECOND + 50 * MS);
+        s.advance(SECOND + 100 * MS);
         (entered, span(&s))
     };
-    // Still held as it enters, not yet past DAS: one column now, the wall once DAS is past (at 1,040 ms).
+    // Still held as it enters, not yet past DAS: one column now, the wall once DAS is past (six frames from the first
+    // at or after the press at 970 ms: frame 59, so frame 65, at 1,083 ms).
     let (entered, later) = pressed(ENGINE_VERSION, None);
     assert_eq!(entered, (at_entry.0 + 1, at_entry.1 + 1));
     assert_eq!(later.1, 9);

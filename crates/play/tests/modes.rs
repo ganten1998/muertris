@@ -319,6 +319,34 @@ fn taller_rubble_and_gravity_options() {
 }
 
 #[test]
+fn after_an_undo_das_still_counts_frames_of_the_game_s_time() {
+    // An undo puts the game's clock back and makes a new handler: it counts frames as the run did, on the grid of
+    // the game's time (the session's less the time the undo took back).
+    let mut s = Session::new(start(ModeId::Taller, 0, 6, &[]));
+    s.advance(SECOND);
+    let keys = plan(s.game(), SECOND).unwrap();
+    tap(&mut s, SECOND, &keys);
+    let t = SECOND + 300 * MS;
+    s.advance(t);
+    assert!(s.undo(t));
+    let shift = t - s.game().now();
+    assert!(shift > 0, "the undo took time back");
+    // (a press 1 ms after a frame's start, in whole milliseconds as the session logs inputs: every third frame
+    // starts on a whole 50 ms. Six frames from the next one is 115.7 ms on; exact timing would charge at 100 ms)
+    let at = (s.game().now() / (50 * MS) + 1) * 50 * MS + MS;
+    let charge = game_handling::frames_after(at, 6);
+    assert_eq!(charge - at, 115_666);
+    let right = |s: &Session| s.view().active.unwrap().cells().iter().map(|c| c.0).max().unwrap();
+    s.press(at + shift, Action::Right);
+    s.advance(at + shift + 110 * MS);
+    assert!(right(&s) < 9, "not charged at 110 ms");
+    s.advance(charge + shift - 1);
+    assert!(right(&s) < 9, "not charged before the frame");
+    s.advance(charge + shift);
+    assert_eq!(right(&s), 9, "charged on the frame");
+}
+
+#[test]
 fn taller_undo_goes_back_one_piece_at_a_time() {
     let mut s = Session::new(start(ModeId::Taller, 0, 6, &[]));
     assert!(!s.can_undo());
