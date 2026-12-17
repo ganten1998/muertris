@@ -27,6 +27,7 @@ Contents:
 13. Later: the native Kindle front-end
 14. Lane contracts
 15. Words
+16. Designer feedback
 
 ---
 
@@ -2680,3 +2681,149 @@ same way. Other games' names are kept out of the repository altogether: the chec
 word per line, from the file `MUERTRIS_EXTRA_WORDS` names or else `~/.config/muertris/words`, and checks those
 words in every tracked file, LEGAL.md included; with neither file it says so and checks the rest. The check also
 fails on an em dash in any tracked text file but LEGAL.md.
+
+---
+
+## 16. Designer feedback
+
+The owner's design decisions for Muertris, in their own words, newest first, dated in the owner's time (US
+Central). Grimoire keeps the same words, with Grimoire's and Grimacs's, in its docs/DESIGNER-FEEDBACK.md. A change
+that touches one of these follows it, or asks the owner first.
+
+Quotes are verbatim, typos included. Square brackets mark the only edits: other games are never named in this
+repository (section 15), so a bracket says what stood there. Each entry says what the decision set.
+
+**2026-12-17, the guiding words.**
+
+> open issues for all of them - let's get Grimacs to an incredible state for being an "app" of our "app." I want
+> people to fall in love with having handwritten notes and text files side-by-side, then having the zettel-kasten
+> visuals as the candy. A few more things - does the desktop app have a landscape mode? If not, it needs one with a
+> keybind. Next, for Muertris - something is just off even on the last desktop build with latest version of
+> Muertris, on 70 DAS (something I can definitely manage on other platforms like [another game's platform] (not to
+> be named outside this chat), I still get accidental repeats to the other side, there has to be some way to get
+> this to work. Think of it like a [falling-block game] player - The game's visuals are already secondary. A good
+> player sees a spot for a specific piece's shape in their stack, then presses a sequence of inputs to get that
+> specific spot in a specific orientation in their stack. What happens between A (seeing the spot) and B (the spot
+> being occupied as envisioned) doesn't really matter, as long as that sequence can be quickly and RELIABLY be
+> reproduced by a skilled or even novice player. Add a designer feedback section that quotes this prompt and any
+> other design decisions I have explicitly made on Grimoire (Muertris and Grimacs especially).
+
+Set: Grimoire passes each key's own time to apps (Grimoire #586) and 0.3.6 plays a key at that time (section
+2.3, "A key is played at its own time"), so a sequence of keys comes out the same however busy the device was.
+
+**2026-12-17, the Kindle.**
+
+> Ok -- I have been testing. The gameplay experience is different for sure on Kindle. I tried with 50ms and 100ms
+> screen time (I'm not sure that 50ms is even possible for the kindle?) and even with a higher DAS of 100 ish, I
+> would still get accidental holds of keys registered by Muertris when rapidly double or triple tapping a key - I'm
+> fairly certain this is on the software end, and can be addressed, no? Additionally, when the ghost piece moves
+> over a placed piece that has a "hump," for a frame or two, the ghost piece morphs into something else - a
+> different shape. Noticeable mostly on the kindle. Let's make the best possible Muertris experience we can - It's
+> a staple of the app store now.
+
+Set: a key read late is played when it happened (0.3.5, 0.3.6, Grimoire #586); a drawing pass waits until the last fast
+refresh has shown, so the ghost is never seen half drawn (Grimoire #567).
+
+**2026-12-16, handling defaults and an arcade style.**
+
+> Next set the default DAS 70ms and the default ARR instant. Also take a look at if buffering a direction before
+> piece spawn should affect placement (inspo [three other games, not named] (include a [an arcade series] control
+> style while you're at it.)
+
+Set: DAS 70 ms and ARR 0 by default; a direction held before entry moves the piece at entry; the Arcade control
+style (0.3.4).
+
+**2026-12-16, into the Store.**
+
+> let's put muertris on the app store
+
+Asked how, the owner chose "Rewrite history, then go public" and "Now, on 2.3.0 and later". Set: the public
+repository and the Store entry (0.3.3).
+
+**2026-12-16, lower handling defaults.**
+
+> change the default handling values to lower as well in muertris
+
+**2026-12-15, the next pieces and the top.**
+
+> in muertris, I need a setting for the size not just of the hold, but the next pieces - they aren't colored, so
+> they must be bigger so peripheral vision can handle them. Also reaching the top seems dodgy - I had a square mino
+> near the top with one line of space and it said fin - likely because the next piece couldn't "spawn" - in modern
+> titles, they can spawn above, but have to end below the top boundary.
+
+Set: Looks > Next size; a piece enters above the well and ends only when its entry place is taken (0.3.2).
+
+**2026-12-15, menus, logo, borders, skins.**
+
+> the millisecond values for handling must be text fields -- smashing the plus minus is a hassle. next - center every
+> menu - horizontally and vertically -- then design a logo for muetris - inspired by the "Grimacs" Ascii - Give me 10
+> takes of your best effort and let me choose via a slideshow on desktop. Also - the centered elements can and
+> should have an ornate design for borders as well as textures for the wallpaper.
+
+> Also when paused - Resume stays black-focused even when the selection is moved to quit to menu - they both become
+> highlighted. and if not already, we need options for hold piece size and placement on the hud
+
+> also the calavera theme is a big miss - just do other shapes and symbols/patterns for another skin
+
+> the finish screen needs centering too!!
+
+> oh and the calavera behind the grid doesn't go a way for a while - it interferes with draw - just make the grid not
+> have a background
+
+> Gotico is the best - I just wish there were more bells and whistles on the screen borders - maybe an ornate border?
+
+> border 8
+
+Set: typed millisecond fields; every menu centred both ways; the Gotico logo; the Verja screen border (default);
+no skulls, skeletons or bones anywhere, in skins, ornaments or logos; the well has no background, ever (0.3.0 to
+0.3.2).
+
+**2026-12-15, pace.**
+
+> Also is 100ms the lowest screen frequency we can set? Muertris was sluggish last time.
+
+Set: Screen pace down to 50 ms where the host allows it (0.2.2).
+
+**2026-12-14, the Supernote.**
+
+> 2. Muertris is playable, but pieces seem to slide out of control even with different handling settings. Also the
+> menu buttons can be less long - centered means everything - and the game mode names when playing look bad with the
+> gothic font. Fix those please.
+
+Set: one short centred column of menu buttons; mode names in the game's own pixel capitals (0.2.1).
+
+**2026-12-12, speed and the UI.**
+
+> I want Muertris to be faster - it's laggy on input i think
+
+> while i test, redo the UI - the skulls under the line or whatever are weird, and any toggle is highlighted black
+> over the switches drawn, making them obscured. Next, make the main menu centered on the page - it doesn't need to
+> be top bound. Since we have back buttons already, ESC shouldn't escape all the way to the Main grim menu, it should
+> activate the back key. Next the 100ms screen pace is better, but not good enough for semi-real [falling-block]
+> play, esp if we planned multiplayer. Additionally there should be a default skin which differentiates the colors
+> with approximate grayscale equivalents - or just make them colored in case of a color port down the line.
+
+Set: Esc is Back in the app; a key is drawn at once; the Tones skin (its own palette, by tone) as the default
+(0.2.0).
+
+**2026-12-12, the game.**
+
+> Continue and finish muertris - the inspiration (unspoken) is [another game, not named], so it should have modes,
+> and minimal graphics + pleasing sound if any at all. It must also have standard competitive [falling-block]
+> toggles in settings. DAS, ARR, ghost piece on or not, so forth, and it must be compatible with basic competitive
+> [falling-block] commands on the keyboard the user is connected to, on both platforms.
+
+> muertris is fine
+
+Set: eight modes, the handling settings, a Grimoire app package for every device; the name stays.
+
+**2026-10-27, the brief.**
+
+> an app which more or less uses its [Grimoire's] aesthetic/design philosophy, and reuses grimoire's controller
+> connectivity/bluetooth and anything else that would help it -- Muertris -- same package handling and update
+> system, a [falling-block] clone that is meant to play as good and as fluid as we can get it on an actual scribe
+> screen (careful about refreshes and when to do them and knowledgeable about limitations. Needs counter and non
+> counterclockwise rotation, hold, soft drop, hard drop, and adjustable visuals and das arr etc values within
+> reason.
+
+> ALL RUST all from the new get-go
