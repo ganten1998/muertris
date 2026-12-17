@@ -68,6 +68,14 @@ impl Rig {
         self.event(event::KEY, code as i32, 0, 0)
     }
 
+    /// A key pressed or let go that the host timed itself: `at` ms on the app's clock (KEY's c).
+    fn key_at(&mut self, code: u16, down: bool, at: i64) -> i32 {
+        self.h.begin_call();
+        let r = self.app.event(&mut self.h, event::KEY, code as i32, 0, down as i32, at as u32 as i32);
+        assert_eq!(self.h.stopped, None);
+        r
+    }
+
     /// A key pressed and let go; a pass when the press owed one (as the host does).
     fn press(&mut self, code: u16) -> i32 {
         let r = self.down(code);
@@ -547,6 +555,127 @@ fn a_hosts_auto_repeat_moves_a_piece_no_more_than_das_and_arr_do() {
     r.up(keys::RIGHT);
     // (693 ms held: the press, the charge at 500 ms; 1 + 1 columns)
     assert_eq!(x(&r), Some(x1 + 2));
+}
+
+/// The Kindle reads keys between passes, and a pass there takes about 50 ms: a quick tap's release comes a pass
+/// late. Read right after a call longer than the wait since, a release is played at the session's time, so the tap
+/// is not a hold (owner's report, 2026-12-17: double and triple taps shifted as holds with DAS 80 and 100).
+#[test]
+fn a_tap_read_late_after_a_long_pass_is_not_a_hold() {
+    let x = |r: &Rig| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.view().active.map(|a| a.x),
+        Driver::Replay(_) => None,
+    };
+    // A pass that took `ms` (RecHost's clock stands still in a call, the Kindle's does not).
+    let slow_pass = |r: &mut Rig, ms: u32| {
+        r.pass();
+        let start = r.h.clock as u32;
+        r.app.last_call = Some((start, start + ms));
+        r.advance(ms as i64);
+    };
+    let mut r = Rig::new(1860, 2480);
+    r.app.save.settings.set(SettingId::Das, 80);
+    r.app.save.settings.set(SettingId::Arr, 10);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    let x0 = x(&r).unwrap();
+    // Three taps, each press's pass 100 ms long and the release read 6 ms after it: three columns, no auto shift.
+    for i in 1..=3 {
+        r.down(keys::LEFT);
+        r.advance(2);
+        slow_pass(&mut r, 100);
+        r.advance(6);
+        r.up(keys::LEFT);
+        assert_eq!(x(&r), Some(x0 - i), "tap {i} moved one column");
+        r.advance(20);
+    }
+    // The same taps read at once, after the host waited longer than the pass took: their time is theirs.
+    r.advance(500);
+    r.pass();
+    let x1 = x(&r).unwrap();
+    r.down(keys::RIGHT);
+    r.advance(2);
+    slow_pass(&mut r, 30);
+    r.advance(68);
+    r.up(keys::RIGHT);
+    assert!(x(&r).unwrap() > x1 + 1, "held 100 ms, read at once: DAS 80 charged");
+}
+
+/// A key the host timed (KEY's c, Grimoire 2.5.0) is played at its own time, however late it was read: a tap read
+/// after a long wait is a tap, and a press read late counts its hold from when it went down. A time older than the
+/// clock's longest gap is not the app's clock, and the time the key was read is taken (owner's report, 2026-12-17:
+/// a sequence of inputs must come out the same however the host was busy).
+#[test]
+fn a_key_the_host_timed_is_played_at_its_own_time() {
+    let x = |r: &Rig| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.view().active.map(|a| a.x),
+        Driver::Replay(_) => None,
+    };
+    let mut r = Rig::new(1860, 2480);
+    r.app.save.settings.set(SettingId::Das, 80);
+    r.app.save.settings.set(SettingId::Arr, 10);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    let x0 = x(&r).unwrap();
+    // A 40 ms tap whose release was read 100 ms after its press, at once after a short call: by its read time a
+    // hold past DAS 80 (release_time keeps a key read at once), by its own a tap.
+    let t0 = r.h.clock;
+    r.key_at(keys::LEFT, true, t0);
+    r.advance(2);
+    r.pass();
+    let start = r.h.clock as u32;
+    r.app.last_call = Some((start, start + 30));
+    r.advance(98);
+    r.key_at(keys::LEFT, false, t0 + 40);
+    assert_eq!(x(&r), Some(x0 - 1), "a 40 ms tap: one column");
+    // A press read 50 ms late, let go 90 ms after it went down: a hold past DAS 80, though read 40 ms apart.
+    r.advance(500);
+    r.pass();
+    let x1 = x(&r).unwrap();
+    let t1 = r.h.clock;
+    r.advance(50);
+    r.key_at(keys::RIGHT, true, t1);
+    r.advance(40);
+    r.key_at(keys::RIGHT, false, t1 + 90);
+    assert!(x(&r).unwrap() > x1 + 1, "held 90 ms by its own times: DAS 80 charged");
+    // A time from another clock (older than the gap): the key's read time, a 30 ms tap.
+    r.advance(500);
+    r.pass();
+    let x2 = x(&r).unwrap();
+    r.key_at(keys::LEFT, true, r.h.clock - 10_000);
+    r.advance(30);
+    r.key_at(keys::LEFT, false, r.h.clock - 10_000);
+    assert_eq!(x(&r), Some(x2 - 1), "a stale time is not taken");
+}
+
+/// A direction already charged when its release is read late was held, and seen held: its auto shifts run on to
+/// the release as read, as a key read at once does.
+#[test]
+fn a_charged_direction_read_late_runs_to_its_release() {
+    let x = |r: &Rig| match &r.app.run.as_ref().unwrap().driver {
+        Driver::Live(s) => s.view().active.map(|a| a.x),
+        Driver::Replay(_) => None,
+    };
+    let mut r = Rig::new(1860, 2480);
+    r.app.save.settings.set(SettingId::Das, 80);
+    r.app.save.settings.set(SettingId::Arr, 50);
+    from_title_to_play(&mut r);
+    r.advance(1_200);
+    r.pass();
+    let x0 = x(&r).unwrap();
+    r.down(keys::RIGHT);
+    // (a pass at 100 ms: the press's column, the charge's at 80)
+    r.advance(100);
+    r.pass();
+    assert_eq!(x(&r), Some(x0 + 2));
+    let start = r.h.clock as u32;
+    r.app.last_call = Some((start, start + 60));
+    r.advance(65);
+    r.up(keys::RIGHT);
+    // (released at 165: ARR 50's column at 130 too)
+    assert_eq!(x(&r), Some(x0 + 3));
 }
 
 #[test]

@@ -652,6 +652,11 @@ impl Session {
         self.now
     }
 
+    /// The direction held past DAS, its auto shifts running, if one is.
+    pub fn charged(&self) -> Option<Side> {
+        self.handler.direction().filter(|_| self.handler.charged())
+    }
+
     pub fn status(&self) -> Status {
         if self.outcome.is_some() {
             Status::Finished
