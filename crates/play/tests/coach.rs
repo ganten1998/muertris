@@ -252,7 +252,7 @@ fn the_save_keeps_the_book_and_the_next_program_follows_it() {
     f.finish_run(&s, 1);
     assert_eq!(f.lifetime.games[ModeId::Escuela as usize], 1);
     let book = f.coach.book(true);
-    assert_eq!((book.next, book.misses[1], book.weak()), (3, 1, vec![1]));
+    assert_eq!((book.next, book.misses(1), book.weak()), (3, 1, vec![1]));
     assert!(f.coach.book(false).next == 0, "half turns off keeps its own book");
     // Kept in the file.
     let g = SaveFile::decode(&f.encode());

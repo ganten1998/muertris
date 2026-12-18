@@ -405,29 +405,51 @@ pub fn solve(rules: &Rules) -> Solution {
 
 /// What the coach remembers of a player for one setting of half turns (DESIGN.md 7.13): how far the default program
 /// has come, and each place's mistakes and correct drills since its last.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Book {
     /// The default program's next drill; SPOTS once it has been played through.
     pub next: u16,
-    /// Each place's mistakes, all time.
-    pub misses: Vec<u16>,
-    /// Each place's correct drills in a row since its last mistake, up to STREAK_OUT.
-    pub streak: Vec<u8>,
+    /// Each place's mistakes, all time; empty until the first drill is recorded (a player who never opens the coach
+    /// keeps nothing on the heap for it).
+    misses: Vec<u16>,
+    /// Each place's correct drills in a row since its last mistake, up to STREAK_OUT; empty as `misses` is.
+    streak: Vec<u8>,
 }
 
-impl Default for Book {
-    fn default() -> Book {
-        Book { next: 0, misses: vec![0; SPOTS], streak: vec![0; SPOTS] }
+impl PartialEq for Book {
+    fn eq(&self, o: &Book) -> bool {
+        self.next == o.next && (0..SPOTS as u8).all(|i| self.misses(i) == o.misses(i) && self.streak(i) == o.streak(i))
     }
 }
 
+impl Eq for Book {}
+
 impl Book {
+    /// Place `i`'s mistakes, all time.
+    pub fn misses(&self, i: u8) -> u16 {
+        self.misses.get(i as usize).copied().unwrap_or(0)
+    }
+
+    /// Place `i`'s correct drills in a row since its last mistake.
+    pub fn streak(&self, i: u8) -> u8 {
+        self.streak.get(i as usize).copied().unwrap_or(0)
+    }
+
+    /// Room for every place's counts, once there is one to keep.
+    fn grow(&mut self) {
+        if self.misses.len() < SPOTS {
+            self.misses.resize(SPOTS, 0);
+            self.streak.resize(SPOTS, 0);
+        }
+    }
+
     /// A drill of place `i`: a mistake counts and starts its streak again, a correct one adds to its streak.
     pub fn record(&mut self, i: u8, correct: bool) {
         let i = i as usize;
         if i >= SPOTS {
             return;
         }
+        self.grow();
         if correct {
             self.streak[i] = (self.streak[i] + 1).min(STREAK_OUT);
         } else {
@@ -438,14 +460,13 @@ impl Book {
 
     /// Whether place `i` is on the weak list: missed, and not yet right STREAK_OUT times in a row since.
     pub fn is_weak(&self, i: u8) -> bool {
-        let i = i as usize;
-        i < SPOTS && self.misses[i] > 0 && self.streak[i] < STREAK_OUT
+        (i as usize) < SPOTS && self.misses(i) > 0 && self.streak(i) < STREAK_OUT
     }
 
     /// The weak places, the most missed first (then in program order).
     pub fn weak(&self) -> Vec<u8> {
         let mut v: Vec<u8> = (0..SPOTS as u8).filter(|&i| self.is_weak(i)).collect();
-        v.sort_by_key(|&i| (core::cmp::Reverse(self.misses[i as usize]), i));
+        v.sort_by_key(|&i| (core::cmp::Reverse(self.misses(i)), i));
         v
     }
 
@@ -462,12 +483,12 @@ impl Book {
 
     fn encode(&self, out: &mut Vec<u8>) {
         put_varint(out, self.next as u64);
-        let marked: Vec<usize> = (0..SPOTS).filter(|&i| self.misses[i] > 0 || self.streak[i] > 0).collect();
+        let marked: Vec<u8> = (0..SPOTS as u8).filter(|&i| self.misses(i) > 0 || self.streak(i) > 0).collect();
         put_varint(out, marked.len() as u64);
         for i in marked {
-            out.push(i as u8);
-            put_varint(out, self.misses[i] as u64);
-            out.push(self.streak[i]);
+            out.push(i);
+            put_varint(out, self.misses(i) as u64);
+            out.push(self.streak(i));
         }
     }
 
@@ -484,6 +505,7 @@ impl Book {
             if i >= SPOTS {
                 return None;
             }
+            b.grow();
             b.misses[i] = misses;
             b.streak[i] = streak.min(STREAK_OUT);
         }
@@ -512,7 +534,7 @@ impl CoachBooks {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.books.iter().all(|b| *b == Book::default())
+        self.books.iter().all(|b| b.next == 0 && b.misses.is_empty())
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) {
@@ -607,7 +629,7 @@ impl Program {
             let mut left: Vec<(u8, u8)> = weak
                 .iter()
                 .filter(|&&i| spot(i).map(|s| s.0) == Some(p))
-                .map(|&i| (i, STREAK_OUT - book.streak[i as usize].min(STREAK_OUT)))
+                .map(|&i| (i, STREAK_OUT - book.streak(i).min(STREAK_OUT)))
                 .collect();
             while left.iter().any(|e| e.1 > 0) {
                 for e in left.iter_mut().filter(|e| e.1 > 0) {
@@ -889,7 +911,7 @@ mod tests {
         b.record(9, false);
         b.record(9, true);
         assert!(b.is_weak(9));
-        assert_eq!((b.misses[9], b.streak[9]), (4, 1));
+        assert_eq!((b.misses(9), b.streak(9)), (4, 1));
     }
 
     #[test]
@@ -971,7 +993,7 @@ mod tests {
         let mut out = Vec::new();
         c.encode(&mut out);
         assert_eq!(CoachBooks::decode(&out), Some(c.clone()));
-        assert_eq!(c.book(true).misses[4], 1);
+        assert_eq!(c.book(true).misses(4), 1);
         assert_eq!(CoachBooks::decode(&[2, 2]), None, "a newer layout");
         assert_eq!(CoachBooks::decode(&out[..out.len() - 1]), None);
     }
