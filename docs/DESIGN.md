@@ -2785,6 +2785,18 @@ that touches one of these follows it, or asks the owner first.
 Quotes are verbatim, typos included. Square brackets mark the only edits: other games are never named in this
 repository (section 15), so a bracket says what stood there. Each entry says what the decision set.
 
+**2026-12-18, the field's height and the lock out.**
+
+> Also needed - make sure the grid is the standard height if not already, and make it such that pieces which spawn
+> over the line do not end the game until they are "Locked."
+
+> Yes, you can do all of that.
+
+The field was 22 rows by default, and a lock that left any cell over the field ended the game: seven of the
+owner's last eight runs ended so, on one or two cells. Set (0.3.9, engine 6): 20 rows by default (22 and 24 stay
+settings), and a game ends at a lock only when the whole piece lies above the field; cells a lock leaves over it
+stay in the rows over the well (5.2, Top outs).
+
 **2026-12-17, the desktop's frame rate.**
 
 > also is framerate limited heavily on the desktop version? It feels like it is but if so we need desktop to be
