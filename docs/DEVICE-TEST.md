@@ -57,11 +57,16 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
       defaults, 0.3.4's 70 and 0, 0.3.3's 100 and 10 or 0.2.1's 300 and 100, takes them once): the DAS field
       reads "100 ms (6 frames)". A quick tap of Left or Right moves one column, however fast the taps come; held
       past about a tenth of a second, the piece goes to the wall. Type 70: the field reads "70 ms (5 frames)".
-- [ ] Settings > Handling > Tap meter: tap Left and Right a dozen times as in play. Each tap's length shows (in
-      ms, the newest eight), with the longest; "DAS 100 ms (6 frames) is longer than every tap", or how many taps
-      are as long as DAS. "Set DAS to ..." sets the shortest DAS longer than every tap (the focus is on it: Enter
-      sets it); then a run at that DAS: no tap slides. Clear the taps empties the list; Esc goes back to
-      Handling.
+- [ ] Settings > Handling > Tap meter (0.3.8): with no run kept it says to play one. Play a run with quick taps
+      and changes of direction, then open it: "In play, the longest of N taps", the slips if any ("Slides let go
+      at once and taken back"), and "DAS 100 ms (6 frames) is longer than every tap", or how many taps are as long
+      as DAS. "Set DAS to ..." sets the shortest DAS longer than every tap and slip in play (the focus is on it:
+      Enter sets it); then a run at that DAS: no tap slides, no slam when changing direction. Taps of Left and
+      Right made on the meter show small (in ms, the newest eight) and change nothing offered; Clear the taps
+      empties them; Esc goes back to Handling.
+- [ ] On the desktop (Grimoire answering its display's frame): play moves as smoothly as the display refreshes,
+      whatever Screen pace says; no pulse mark under the stats; Screen clean never pauses play; menus show their
+      shading at once.
 - [ ] Quick double and triple taps of Left or Right at DAS 80 (0.3.5): each tap moves one column, none slides
       to the wall, on the Kindle too; a hold of a quarter second still slides.
 - [ ] With Grimoire 2.5.0 (keys timed by the host, 0.3.6): the same taps and holds come out the same on the

@@ -159,7 +159,10 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     if answers {
         app.asked = None;
     }
-    let fast = chained || (app.keys_fast && app.fast_at.is_some_and(|t| now.wrapping_sub(t) < GRAYS_WAIT_MS));
+    // (an instant screen, a computer's, shows every gray: no pass of it is fast)
+    let instant = pacer::instant(pacer::host_floor(host.metric(metric::REDRAW_MIN)));
+    let fast =
+        !instant && (chained || (app.keys_fast && app.fast_at.is_some_and(|t| now.wrapping_sub(t) < GRAYS_WAIT_MS)));
     if fast {
         app.fast_at = Some(now);
     }

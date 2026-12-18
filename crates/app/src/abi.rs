@@ -564,7 +564,7 @@ pub struct RecHost {
     /// What `metric(KEYS_FAST)` answers: 1 on a host that draws keys fast while the app animates, else -1.
     pub keys_fast: i32,
     /// What `metric(REDRAW_MIN)` answers (-1 by `new`, as an older Grimoire); `request_redraw` holds a request to
-    /// the floor it gives (`pacer::host_floor`: the answer from 50 to 100 ms, else 100), as such a host does.
+    /// the floor it gives (`pacer::host_floor`: the answer from 4 to 100 ms, else 100), as such a host does.
     pub redraw_min: i32,
     /// The theme `metric(THEME)` answers: 0 Gothic, 1 Classic.
     pub theme: i32,

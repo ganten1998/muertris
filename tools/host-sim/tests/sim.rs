@@ -417,7 +417,8 @@ fn a_redraw_is_held_to_100_ms_one_stands_and_the_soonest() {
 /// A host whose floor is 50 (`--redraw-min 50`: the Supernote port after Grimoire #542) answers the kit's metric
 /// REDRAW_MIN (52) with 50 and holds a request to 50 ms, not 100. Asked 50 ms ahead, a pass comes at the first tick
 /// at or after that, the second of the loop's 30 ms waits: every 60 ms, chained, so Fast. A host without the
-/// option answers -1 and holds the request to 100 ms (a pass every 120 ms); one that answers 100 does the same.
+/// option answers -1 and holds the request to 100 ms (a pass every 120 ms); one that answers 100 does the same. One
+/// that answers 30, a computer's screen, takes the request as asked.
 #[test]
 fn a_host_whose_floor_is_50_brings_a_pass_asked_50_ahead_every_60_ms() {
     let asks = module(
@@ -434,7 +435,7 @@ fn a_host_whose_floor_is_50_brings_a_pass_asked_50_ahead_every_60_ms() {
             (call $fill (i32.mul (i32.rem_u (global.get $n) (i32.const 50)) (i32.const 20))
               (i32.const 0) (i32.const 10) (i32.const 10) (i32.const 0))))"#,
     );
-    for (redraw_min, after, every) in [(50, 50u32, 60u64), (-1, 100, 120), (100, 100, 120), (30, 100, 120)] {
+    for (redraw_min, after, every) in [(50, 50u32, 60u64), (-1, 100, 120), (100, 100, 120), (30, 50, 60)] {
         let opts = Options { redraw_min, ..Options::new(SIZE) };
         let mut sim = Sim::load_with(&asks, opts).unwrap();
         sim.launch();
@@ -449,7 +450,10 @@ fn a_host_whose_floor_is_50_brings_a_pass_asked_50_ahead_every_60_ms() {
         let modes: Vec<Mode> = sim.refreshes().skip(2).map(|r| r.mode).collect();
         assert!(!modes.is_empty() && modes.iter().all(|&m| m == Mode::Fast), "host {redraw_min}: {modes:?}");
     }
-    assert_eq!([50, 75, 100, -1, 0, 49, 101].map(host_sim::redraw_floor), [50, 75, 100, 100, 100, 100, 100]);
+    assert_eq!(
+        [50, 75, 100, -1, 0, 3, 4, 8, 49, 101].map(host_sim::redraw_floor),
+        [50, 75, 100, 100, 100, 100, 4, 8, 49, 100]
+    );
 }
 
 /// `expect gaps <MS` and `expect paced MS` read the drawing passes since the mark: their times, and what each says

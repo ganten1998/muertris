@@ -9,7 +9,9 @@
 //!   50 on a host whose floor is 50) in every pass while the run is live, each refreshed fast. Pause and a restart
 //!   return 1.
 //! - Each pass runs the session to the clock, builds every zone's target, and draws as the pacer plans
-//!   (`render::pacer`): one zone sent at most, the rest as shown, or a pulse mark.
+//!   (`render::pacer`): one zone sent at most, the rest as shown, or a pulse mark. On an instant screen (a
+//!   computer's: `pacer::instant`) every zone that changed goes at every pass, asked for at the host's floor, the
+//!   screen's own refresh, whatever Screen pace says.
 //! - Rests (pause, the end of a run, the optional cleaning rest) change nothing and ask for nothing, so the host
 //!   cleans what the fast refreshes left.
 //! - The save is never written while a run is live: at its end, at a pause, and when the app leaves.
@@ -79,6 +81,9 @@ pub struct Run {
     pub restart_down: Option<u32>,
     /// A cleaning rest runs until then.
     pub rest_until: Option<u32>,
+    /// The host's screen shows each frame as soon as it is sent (`pacer::instant`), as of the last pass: it needs no
+    /// clean.
+    pub instant: bool,
     /// Lines at the last cleaning rest.
     pub cleaned_lines: u32,
     /// When the run ended, and how.
@@ -113,6 +118,7 @@ impl Run {
             first: true,
             restart_down: None,
             rest_until: None,
+            instant: false,
             cleaned_lines: 0,
             ended: None,
             held: false,
@@ -239,13 +245,14 @@ impl Run {
     }
 
     /// A cleaning rest starts when the lines have passed a multiple of the setting's N since the last look (a live
-    /// run that is playing, not a replay): every key is let go, the game clock stops and the rest runs `REST_MS`
-    /// from `now`. Looked at before each game key is played and in each pass, so the rest begins with the first
+    /// run that is playing, not a replay, on e-ink: never on an instant screen): every key is let go, the game clock
+    /// stops and the rest runs `REST_MS` from `now`. Looked at before each game key is played and in each pass, so the rest begins with the first
     /// event after the clear, not with the next pass a key later. True when one started.
     fn start_clean_rest(&mut self, now: u32) -> bool {
         let lines = self.session().stats().lines;
         let n = self.settings().screen().clean_every_lines as u32;
         let due = !self.is_replay()
+            && !self.instant
             && n > 0
             && self.live()
             && self.session().status() == Status::Playing
@@ -466,10 +473,13 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let replay = app.screen == Screen::Replay;
     let now = host.clock_ms() as u32;
     app.keys_fast = host.metric(crate::abi::metric::KEYS_FAST) == 1;
-    // (a play pass may be refreshed fast: the menus after it wait to draw their grays, `screens::GRAYS_WAIT_MS`)
-    app.fast_at = Some(now);
-    // (the least time the host lets the app ask for a pass at: 50 where it allows it, else 100)
+    // (the least time the host lets the app ask for a pass at: 50 where it allows it, else 100; under 50 the
+    // screen's own refresh, a computer's)
     let floor = pacer::host_floor(host.metric(crate::abi::metric::REDRAW_MIN));
+    let instant = pacer::instant(floor);
+    // (a play pass may be refreshed fast: the menus after it wait to draw their grays, `screens::GRAYS_WAIT_MS`;
+    // an instant screen shows every gray)
+    app.fast_at = if instant { None } else { Some(now) };
     let lang = app.lang;
     let gap = {
         let Some(run) = (if replay { app.replay.as_mut() } else { app.run.as_mut() }) else {
@@ -543,11 +553,13 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     }
     let metrics = read_metrics(host);
     let Some(run) = (if replay { app.replay.as_mut() } else { app.run.as_mut() }) else { return };
-    // A cleaning rest after the clear that passes a multiple of N lines (if no key since has started it).
+    // A cleaning rest after the clear that passes a multiple of N lines (if no key since has started it), on e-ink.
+    run.instant = instant;
     run.start_clean_rest(now);
     let prefs = run.settings().screen();
-    // (Screen pace held to the host's floor: 50 on a host that holds requests to 100 plays as 100)
-    run.pace = pacer::effective_pace(prefs.pace_ms as u32, floor);
+    // (Screen pace held to the host's floor: 50 on a host that holds requests to 100 plays as 100. An instant
+    // screen plays at its floor, whatever the pace)
+    run.pace = if instant { floor } else { pacer::effective_pace(prefs.pace_ms as u32, floor) };
     let looks = run.settings().looks();
     let rows = run.session().view().visible_rows;
     let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), next_look(&looks), &metrics);
@@ -559,7 +571,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     // the moment it is made and counts a pass as chained (refreshed fast) only when it comes within 150 ms of
     // the start of the tick before it, so every millisecond this pass spends before asking delays the next and
     // can cost it its fast refresh (DESIGN.md 8.5, rule 1).
-    if let Some(ms) = next_pass(run, now) {
+    if let Some(ms) = next_pass(run, now, instant) {
         host.request_redraw(ms);
     }
     let target = {
@@ -578,11 +590,12 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
             first: run.first,
             pulse: prefs.pulse,
             keyed,
+            instant,
         },
     );
     run.pacer.apply(plan, now, pace);
     match plan {
-        Plan::All => run.shown = target.clone(),
+        Plan::All | Plan::Every => run.shown = target.clone(),
         Plan::Send(z) => run.shown.take(z, &target),
         Plan::Piece => run.shown.take(Zone::Board, &target),
         _ => {}
@@ -600,6 +613,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     };
     let sent = match plan {
         Plan::All => "all",
+        Plan::Every => "every",
         Plan::Send(Zone::Board) => "board",
         Plan::Send(Zone::Notice) => "notice",
         Plan::Send(Zone::Next) => "next",
@@ -633,14 +647,21 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
 
 /// The pass a play pass asks for next, if any: the rest's end, the results' moment, the settling pass after one
 /// that draws everything (the pass whose `first` is set, or what is left of its settle), else the next frame while
-/// the run is live (100 ms, or the run's pace when it is shorter: `pacer::frame_ms`).
-fn next_pass(run: &Run, now: u32) -> Option<i32> {
+/// the run is live (100 ms, or the run's pace when it is shorter: `pacer::frame_ms`). On an instant screen nothing
+/// settles: the next frame is the run's pace, the host's floor.
+fn next_pass(run: &Run, now: u32, instant: bool) -> Option<i32> {
     if let Some(until) = run.rest_until {
         Some((until.wrapping_sub(now) as i32).max(pacer::frame_ms(run.pace) as i32))
     } else if let Some((at, _)) = run.ended {
         Some((ENDED_MS - now.wrapping_sub(at).min(ENDED_MS)) as i32)
     } else if run.live() {
-        Some(if run.first { SETTLE_MS } else { run.pacer.next_ms(now, run.pace) as i32 })
+        Some(if instant {
+            run.pace as i32
+        } else if run.first {
+            SETTLE_MS
+        } else {
+            run.pacer.next_ms(now, run.pace) as i32
+        })
     } else {
         None
     }

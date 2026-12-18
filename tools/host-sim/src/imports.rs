@@ -27,11 +27,12 @@ pub const SETTING_KEY_MAX: usize = 64;
 pub const VERSION_MAX: usize = 32;
 pub const REDRAW_MIN_MS: i32 = 100;
 pub const REDRAW_MAX_MS: i32 = 86_400_000;
-/// The least floor a host may have for asked-for passes: the Supernote port's (Grimoire #542).
-pub const REDRAW_FLOOR_LEAST_MS: i32 = 50;
+/// The least floor a host may have for asked-for passes: a computer's screen of 250 Hz (a panel's least is the
+/// Supernote port's 50, Grimoire #542).
+pub const REDRAW_FLOOR_LEAST_MS: i32 = 4;
 
 /// A host's floor for asked-for passes from what it answers for the kit's metric `REDRAW_MIN` (52): the answer from
-/// 50 to 100 ms; an older Grimoire answers -1 and holds requests to `REDRAW_MIN_MS`, as does anything else.
+/// 4 to 100 ms; an older Grimoire answers -1 and holds requests to `REDRAW_MIN_MS`, as does anything else.
 pub fn redraw_floor(answer: i32) -> i32 {
     if (REDRAW_FLOOR_LEAST_MS..=REDRAW_MIN_MS).contains(&answer) {
         answer
