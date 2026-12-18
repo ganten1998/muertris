@@ -74,6 +74,13 @@ impl Queue {
         self.ahead[i.min(PREVIEW_MAX - 1)]
     }
 
+    /// Puts `p` in the place of the i-th piece to come, for i < PREVIEW_MAX (`Game::put_next`).
+    pub fn put(&mut self, i: usize, p: Piece) {
+        if i < PREVIEW_MAX.min(self.len) {
+            self.ahead[i] = p;
+        }
+    }
+
     pub fn take(&mut self) -> Piece {
         let p = self.ahead[0];
         self.ahead.copy_within(1..self.len, 0);

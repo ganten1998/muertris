@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use game_core::{
     Board, Cell, Command, Dir, Event, Game, HeldInput, Phase, Piece, Rot, Rules, SoftDrop, Timing, TopOut, Turn,
+    PREVIEW_MAX,
 };
 
 fn spawned(piece: Piece, from_hold: bool, initial_turn: Option<Turn>) -> Event {
@@ -713,6 +714,92 @@ fn restart_board_before_the_start_only_replaces_the_board() {
     g.advance(ms(100), &mut log);
     assert_eq!(g.phase(), Phase::Falling);
     assert!(!g.board().get(0, 0).is_empty());
+}
+
+// ---- the coach's calls (game-play's Escuela): pieces put ahead, the board emptied under the piece in play
+
+#[test]
+fn put_next_deals_the_pieces_asked_for_ahead_of_the_randomizer() {
+    let mut log = Log::default();
+    let first = [Piece::T, Piece::I, Piece::L, Piece::S];
+    let mut g = game(std_rules(), still(), &first, Board::new(), &mut log);
+    g.put_next(0, Piece::O);
+    g.put_next(1, Piece::O);
+    // (out of the previews' reach: nothing)
+    g.put_next(PREVIEW_MAX, Piece::Z);
+    assert_eq!((g.next(0), g.next(1), g.next(2)), (Piece::O, Piece::O, Piece::S));
+    log.take();
+    cmd(&mut g, ms(10), Command::HardDrop, &mut log);
+    assert_eq!(log.take()[1..], [spawned(Piece::O, false, None)]);
+    cmd(&mut g, ms(20), Command::HardDrop, &mut log);
+    assert_eq!(log.take()[1..], [spawned(Piece::O, false, None)]);
+    // (behind them, the randomizer's pieces as it dealt them)
+    assert_eq!(g.next(0), Piece::S);
+    // Before the start, the first piece too.
+    let mut g = Game::new(std_rules(), still(), seed_for(std_rules().randomizer, &first), ms(100));
+    g.put_next(0, Piece::J);
+    g.advance(ms(100), &mut log);
+    assert_eq!(g.active().map(|a| a.piece), Some(Piece::J));
+}
+
+#[test]
+fn clear_board_empties_the_field_and_the_piece_in_play_stays() {
+    // A T resting on a plateau, its lock delay running: the plateau goes, the T stays where it is and falls again
+    // (gravity from this moment), with no new piece.
+    let b = board(&["#########.", "#########.", "#########.", "#########."]);
+    let mut log = Log::default();
+    let timing = Timing { gravity: game_core::Gravity::Every(ms(100)), ..Timing::default() };
+    let mut g = game(std_rules(), timing, &[Piece::T, Piece::O], b, &mut log);
+    cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
+    cmd(&mut g, ms(20), Command::SoftDrop(None), &mut log);
+    let rest = g.active().unwrap();
+    assert!(g.grounded() && g.lock_due().is_some());
+    log.take();
+    g.clear_board(ms(30), &mut log);
+    assert_eq!(log.take(), vec![Event::BoardRestarted]);
+    assert!(g.board().is_empty());
+    assert_eq!((g.active(), g.lock_due(), g.next_deadline()), (Some(rest), None, Some(ms(130))));
+    assert_eq!((g.phase(), g.next(0), g.pieces()), (Phase::Falling, Piece::O, 0));
+    // A piece in the air keeps its fall as it was.
+    let mut g = game(std_rules(), timing, &[Piece::T], board(&["#........."]), &mut log);
+    let due = g.next_deadline();
+    log.take();
+    g.clear_board(ms(50), &mut log);
+    assert_eq!(log.take(), vec![Event::BoardRestarted]);
+    assert_eq!(g.next_deadline(), due);
+    // (after the end, nothing)
+    let mut over = Board::new();
+    over.set(4, 22, Cell::GARBAGE);
+    let mut g = game(std_rules(), still(), &[Piece::T], over, &mut log);
+    log.take();
+    g.clear_board(ms(10), &mut log);
+    assert!(log.take().is_empty() && !g.board().is_empty());
+}
+
+#[test]
+fn the_rules_answer_with_the_games_own_entry_fit_and_turns() {
+    // On an empty field and on a stack, each piece's entry and every turn by the rules are what the game does.
+    for b in [Board::new(), board(&["....##....", "...####...", "..######.."])] {
+        for rules in [std_rules(), Rules { half_turns: false, kicks: game_core::Kicks::None, ..Rules::default() }] {
+            for p in Piece::ALL {
+                let mut log = Log::default();
+                let g = game(rules, still(), &[p], b.clone(), &mut log);
+                let (x, y) = rules.entry_place(p);
+                let entered = rules.entry_drop(&b, at(p, Rot::Spawn, x, y));
+                assert_eq!(g.active(), Some(entered), "{p:?}");
+                for turn in [Turn::Cw, Turn::Ccw, Turn::Half] {
+                    let mut h = g.clone();
+                    let turned = cmd(&mut h, ms(10), Command::Rotate(turn), &mut log);
+                    let by_rules = rules.turned(&b, entered, turn);
+                    assert_eq!(turned, by_rules.is_some(), "{p:?} {turn:?}");
+                    if let Some((a, _)) = by_rules {
+                        assert_eq!(h.active(), Some(a), "{p:?} {turn:?}");
+                        assert!(rules.fits(&b, &a));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

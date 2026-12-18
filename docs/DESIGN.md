@@ -574,6 +574,8 @@ impl Queue {
     pub fn new(randomizer: Randomizer, seed: u64) -> Queue; // Rng::new(seed, streams::PIECES)
     /// The i-th piece to come (0 = the next), for i < PREVIEW_MAX.
     pub fn peek(&self, i: usize) -> Piece;
+    /// Puts `p` in the place of the i-th piece to come, for i < PREVIEW_MAX (`Game::put_next`).
+    pub fn put(&mut self, i: usize, p: Piece);
     pub fn take(&mut self) -> Piece;
     pub fn randomizer(&self) -> Randomizer;
 }
@@ -631,6 +633,19 @@ pub struct Rules {
                                  // off = engines 3 to 5's lock out of any cell above
 }
 impl Default for Rules { fn default() -> Rules; } // 20, Standard, true, true, false, false, Bag7, TPiece, true, true
+
+/// The engine's own tests and moves, which `Game` itself uses, for a caller that works out moves without a game
+/// (the coach's solver, 7.13).
+impl Rules {
+    /// Clear of the walls, the floor and the stack, and under the ceiling (the rows over the field, entering above).
+    pub fn fits(&self, board: &Board, a: &Active) -> bool;
+    /// Where `piece`'s box enters (5.2, Entry), before its one-row drop.
+    pub const fn entry_place(&self, piece: Piece) -> (i8, i8);
+    /// That drop: one row down when the row under it is free (entering above), else where it is.
+    pub fn entry_drop(&self, board: &Board, a: Active) -> Active;
+    /// A turn: the first kick that fits and its index; None when none fits or the rules refuse it.
+    pub fn turned(&self, board: &Board, a: Active, turn: Turn) -> Option<(Active, u8)>;
+}
 
 /// What a mode may change between pieces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -750,6 +765,12 @@ impl Game {
     pub fn add_garbage(&mut self, t: Micros, holes: &[u8], sink: &mut dyn Sink);
     /// After a top out (or at any time): a fresh board and play goes on with the next piece (calm modes).
     pub fn restart_board(&mut self, t: Micros, board: Board, sink: &mut dyn Sink);
+    /// Advances to `t`, then empties the board and nothing else: the piece in play stays (falling again if it
+    /// rested on what went), no new piece (`BoardRestarted`). The coach's drills (7.13).
+    pub fn clear_board(&mut self, t: Micros, sink: &mut dyn Sink);
+    /// The i-th piece to come (i < PREVIEW_MAX) is `piece` from now on, in the randomizer's place: the coach's
+    /// program (7.13).
+    pub fn put_next(&mut self, i: usize, piece: Piece);
     /// Ends the game at `t` (a goal reached, time up, the player quit): Phase::Stopped.
     pub fn stop(&mut self, t: Micros);
 
@@ -922,7 +943,10 @@ lines and comes back under it plays on, and a lock out ends the game at the lock
 board. By the old rule, a lock wholly at rows >= visible_rows that cleared nothing), pushed out (garbage past the
 top, 5.2 Garbage). The owner's runs of 0.3.7 and 0.3.8 had ended seven times in eight on a lock that left one or
 two cells over the field. Each ends with `ToppedOut` and `Phase::Over`. `restart_board` replaces the board, keeps hold and
-the queue, ends combo and streak, and brings the next piece at once (`BoardRestarted`, `Spawned`).
+the queue, ends combo and streak, and brings the next piece at once (`BoardRestarted`, `Spawned`). The coach's two
+calls (0.3.10, 7.13) change no rule and no engine: `clear_board` empties the board under the piece in play, which
+stays where it is (`BoardRestarted` alone; a piece that rested on what went falls again from that moment), and
+`put_next(i, piece)` puts a piece in the place of the i-th to come, the randomizer's pieces behind it as dealt.
 
 **Commands and phases.** Shift, turns, hard drop and hold act only in `Falling`; elsewhere they return false and
 emit nothing (initial rotation and hold work through the held input). Nothing acts in `Over` or `Stopped`.

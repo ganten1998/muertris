@@ -108,6 +108,48 @@ impl Rules {
         let top = self.ceiling();
         a.cells().iter().all(|&(_, y)| y < top)
     }
+
+    /// Whether the piece in play may stand at `a` on `board`: clear of the walls, the floor and the stack, and under
+    /// the ceiling (entering above, the rows over the field the screen shows are as far up as it goes: a shift, a
+    /// turn or a kick that would take a cell higher does not fit). The game's own test, for a caller that works out
+    /// moves without a game (the coach's solver: game-play's `finesse`).
+    pub fn fits(&self, board: &Board, a: &Active) -> bool {
+        board.fits(a) && self.under_ceiling(a)
+    }
+
+    /// Where `piece`'s box enters: above the field (its lowest cells in the first hidden row) or, under the old
+    /// rule, with its top at the top visible row.
+    pub const fn entry_place(&self, piece: Piece) -> (i8, i8) {
+        if self.enter_above {
+            piece.spawn_above(self.visible_rows)
+        } else {
+            piece.spawn(self.visible_rows)
+        }
+    }
+
+    /// A piece entering above the field at `a` drops one row at once when the row under it is free (into the top
+    /// visible row, as a piece from above it does in the modern games); under the old rule it stays where it
+    /// entered.
+    pub fn entry_drop(&self, board: &Board, a: Active) -> Active {
+        if self.enter_above && self.fits(board, &a.moved(0, -1)) {
+            a.moved(0, -1)
+        } else {
+            a
+        }
+    }
+
+    /// The piece at `a` on `board` turned by `turn`: the first kick that fits (DESIGN.md 5.2) and its index, or None
+    /// when none does or the rules refuse the turn (a half turn without `half_turns`).
+    pub fn turned(&self, board: &Board, a: Active, turn: Turn) -> Option<(Active, u8)> {
+        if turn == Turn::Half && !self.half_turns {
+            return None;
+        }
+        let rot = a.rot.turned(turn);
+        kick_offsets(self.kicks, a.piece, a.rot, turn).iter().enumerate().find_map(|(i, &(dx, dy))| {
+            let b = Active { piece: a.piece, rot, x: a.x + dx, y: a.y + dy };
+            self.fits(board, &b).then_some((b, i as u8))
+        })
+    }
 }
 
 /// What a mode may change between pieces.
@@ -551,6 +593,41 @@ impl Game {
         self.advance(t, sink);
     }
 
+    /// Advances to `t`, then empties the board and nothing else: the piece in play stays where it is (falling again
+    /// if it rested on what went), and the queue, hold, the timers and the chains go on (`BoardRestarted`, no new
+    /// piece). Rows waiting to clear go with the rest (their collapse still comes, and moves nothing). The coach's
+    /// drills each start on an empty field this way, at the moment of the lock before them (game-play's Escuela).
+    pub fn clear_board(&mut self, t: Micros, sink: &mut dyn Sink) {
+        let t = t.max(self.now);
+        self.advance(t, sink);
+        if matches!(self.phase, Phase::Over(_) | Phase::Stopped) {
+            return;
+        }
+        self.board = Board::new();
+        self.clearing = 0;
+        self.pending = [0; ROWS];
+        self.pending_len = 0;
+        self.pending_over = false;
+        self.bump();
+        sink.event(&Event::BoardRestarted);
+        if self.lock_due.is_some() && !self.grounded() {
+            // (it rested on what went: in the air again from this moment, as a move off the stack leaves it)
+            self.lock_due = None;
+            self.piece_moved(t, false, sink);
+        }
+        self.advance(t, sink);
+    }
+
+    /// The `i`-th piece to come (`i < PREVIEW_MAX`) is `piece` from now on, in the place of the one the randomizer
+    /// dealt there: the coach's drills come in their program's order (game-play's Escuela). The pieces behind it are
+    /// the randomizer's as before.
+    pub fn put_next(&mut self, i: usize, piece: Piece) {
+        if i < PREVIEW_MAX && self.queue.peek(i) != piece {
+            self.queue.put(i, piece);
+            self.bump();
+        }
+    }
+
     /// Ends the game at `t` (a goal reached, time up, the player quit): Phase::Stopped.
     pub fn stop(&mut self, t: Micros) {
         self.advance(t, &mut ());
@@ -593,7 +670,7 @@ impl Game {
     /// ceiling (entering above, the rows over the field the screen shows are as far up as it goes: a shift, a turn
     /// or a kick that would take a cell higher does not fit).
     fn fits(&self, a: &Active) -> bool {
-        self.board.fits(a) && self.rules.under_ceiling(a)
+        self.rules.fits(&self.board, a)
     }
 
     /// Where a hard drop would put the piece in play.
@@ -900,23 +977,15 @@ impl Game {
         let Some(a) = self.active else {
             return false;
         };
-        if turn == Turn::Half && !self.rules.half_turns {
+        let Some((b, kick)) = self.rules.turned(&self.board, a, turn) else {
             return false;
-        }
-        let rot = a.rot.turned(turn);
-        for (i, &(dx, dy)) in kick_offsets(self.rules.kicks, a.piece, a.rot, turn).iter().enumerate() {
-            let b = Active { piece: a.piece, rot, x: a.x + dx, y: a.y + dy };
-            if self.fits(&b) {
-                let kick = i as u8;
-                self.active = Some(b);
-                self.last_turn = Some(LastTurn { half: turn == Turn::Half, kick });
-                self.bump();
-                sink.event(&Event::Rotated { turn, kick });
-                self.piece_moved(t, true, sink);
-                return true;
-            }
-        }
-        false
+        };
+        self.active = Some(b);
+        self.last_turn = Some(LastTurn { half: turn == Turn::Half, kick });
+        self.bump();
+        sink.event(&Event::Rotated { turn, kick });
+        self.piece_moved(t, true, sink);
+        true
     }
 
     fn hard_drop(&mut self, t: Micros, sink: &mut dyn Sink) -> bool {
@@ -1001,24 +1070,14 @@ impl Game {
         self.enter(t, piece, from_hold, turn, sink);
     }
 
-    /// Where `piece`'s box enters: above the field (its lowest cells in the first hidden row) or, under the old
-    /// rule, with its top at the top visible row.
+    /// Where `piece`'s box enters (`Rules::entry_place`).
     fn entry_place(&self, piece: Piece) -> (i8, i8) {
-        if self.rules.enter_above {
-            piece.spawn_above(self.rules.visible_rows)
-        } else {
-            piece.spawn(self.rules.visible_rows)
-        }
+        self.rules.entry_place(piece)
     }
 
-    /// A piece entering above the field drops one row at once when the row under it is free (into the top visible
-    /// row, as a piece from above it does in the modern games); under the old rule it stays where it entered.
+    /// The one-row drop of a piece entering above the field (`Rules::entry_drop`).
     fn entry_drop(&self, a: Active) -> Active {
-        if self.rules.enter_above && self.fits(&a.moved(0, -1)) {
-            a.moved(0, -1)
-        } else {
-            a
-        }
+        self.rules.entry_drop(&self.board, a)
     }
 
     /// `piece` enters at its spawn place at `t`, turned by `turn` if that fits without kicks, and drops its one
