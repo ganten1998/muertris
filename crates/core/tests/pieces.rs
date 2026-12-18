@@ -18,7 +18,7 @@ fn spawned(piece: Piece, from_hold: bool, initial_turn: Option<Turn>) -> Event {
 fn hold_swaps_once_per_piece() {
     let mut log = Log::default();
     let first = [Piece::T, Piece::L, Piece::S];
-    let mut g = game(Rules::default(), still(), &first, Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &first, Board::new(), &mut log);
     log.take();
     assert!(g.hold_available());
     cmd(&mut g, ms(5), Command::Rotate(Turn::Cw), &mut log);
@@ -48,7 +48,7 @@ fn hold_swaps_once_per_piece() {
 #[test]
 fn hold_off_in_the_rules_refuses() {
     let mut log = Log::default();
-    let rules = Rules { hold: false, ..Rules::default() };
+    let rules = Rules { hold: false, ..std_rules() };
     let mut g = game(rules, still(), &[Piece::T], Board::new(), &mut log);
     log.take();
     assert!(!g.hold_available());
@@ -62,7 +62,7 @@ fn a_hold_resets_the_new_piece() {
     // The new piece starts afresh: no lock delay, no soft rows, gravity from the hold's moment.
     let mut log = Log::default();
     let timing = Timing { gravity: game_core::Gravity::Every(ms(100)), ..Timing::default() };
-    let mut g = game(Rules::default(), timing, &[Piece::T, Piece::I], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T, Piece::I], Board::new(), &mut log);
     cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
     assert!(g.lock_due().is_some());
     cmd(&mut g, ms(20), Command::SoftDrop(None), &mut log);
@@ -77,7 +77,7 @@ fn a_hold_resets_the_new_piece() {
 // ---- initial rotation and initial hold
 
 fn irs() -> Rules {
-    Rules { initial_rotation: true, initial_hold: true, ..Rules::default() }
+    Rules { initial_rotation: true, initial_hold: true, ..std_rules() }
 }
 
 /// A game whose first pieces are `first`, with `held` held before the start.
@@ -101,7 +101,7 @@ fn a_turn_held_as_a_piece_enters_turns_it() {
     // (off in the rules, or a half turn when half turns are off: the piece enters unturned)
     let mut log = Log::default();
     let held = HeldInput { turn: Some(Turn::Cw), hold: true };
-    let g = held_game(Rules::default(), &[Piece::J], Board::new(), held, &mut log);
+    let g = held_game(std_rules(), &[Piece::J], Board::new(), held, &mut log);
     assert_eq!(log.take(), vec![spawned(Piece::J, false, None)]);
     assert_eq!(g.active().unwrap().rot, Rot::Spawn);
     let rules = Rules { half_turns: false, ..irs() };
@@ -187,7 +187,7 @@ fn hold_held_as_a_piece_enters_swaps_it() {
 #[test]
 fn an_entry_delay_of_zero_brings_the_next_piece_at_once() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T, Piece::O], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T, Piece::O], Board::new(), &mut log);
     log.take();
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     let events = log.take();
@@ -200,7 +200,7 @@ fn an_entry_delay_of_zero_brings_the_next_piece_at_once() {
 fn an_entry_delay_waits_before_the_next_piece() {
     let mut log = Log::default();
     let timing = Timing { entry_delay: ms(200), clear_entry_delay: ms(50), ..still() };
-    let mut g = game(Rules::default(), timing, &[Piece::T, Piece::O], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T, Piece::O], Board::new(), &mut log);
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     log.take();
     assert_eq!((g.phase(), g.active(), g.next_deadline()), (Phase::Entry, None, Some(ms(210))));
@@ -219,7 +219,7 @@ fn a_clear_delay_keeps_the_rows_then_collapses_them() {
     let mut log = Log::default();
     let timing = Timing { clear_delay: ms(300), clear_entry_delay: ms(100), entry_delay: ms(999), ..still() };
     let b = board(&["###....###", "#.#.#.#.#."]);
-    let mut g = game(Rules::default(), timing, &[Piece::I, Piece::O], b, &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::I, Piece::O], b, &mut log);
     log.take();
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     let r = log.take().iter().find_map(|e| if let Event::Locked(r) = e { Some(*r) } else { None }).unwrap();
@@ -240,7 +240,7 @@ fn a_clear_delay_keeps_the_rows_then_collapses_them() {
 fn without_delays_lock_collapse_and_entry_happen_at_one_moment() {
     let mut log = Log::default();
     let b = board(&["###....###"]);
-    let mut g = game(Rules::default(), still(), &[Piece::I, Piece::O], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I, Piece::O], b, &mut log);
     log.take();
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     let events = log.take();
@@ -253,7 +253,7 @@ fn without_delays_lock_collapse_and_entry_happen_at_one_moment() {
 #[test]
 fn a_command_at_the_start_acts_on_the_first_piece() {
     let mut log = Log::default();
-    let mut g = Game::new(Rules::default(), still(), seed_for(Rules::default().randomizer, &[Piece::L]), ms(1_000));
+    let mut g = Game::new(std_rules(), still(), seed_for(std_rules().randomizer, &[Piece::L]), ms(1_000));
     assert!(!cmd(&mut g, ms(999), Command::Shift(Dir::Left), &mut log));
     assert!(cmd(&mut g, ms(1_000), Command::Shift(Dir::Left), &mut log));
     assert_eq!(log.take(), vec![spawned(Piece::L, false, None), Event::Shifted { dir: Dir::Left, columns: 1 }]);
@@ -262,7 +262,7 @@ fn a_command_at_the_start_acts_on_the_first_piece() {
 #[test]
 fn a_time_before_now_changes_nothing() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), Timing::default(), &[Piece::L], Board::new(), &mut log);
+    let mut g = game(std_rules(), Timing::default(), &[Piece::L], Board::new(), &mut log);
     g.advance(ms(1_500), &mut log);
     let before = g.clone();
     g.advance(ms(1_000), &mut log);
@@ -280,7 +280,7 @@ fn a_piece_with_no_room_to_enter_is_a_block_out() {
     let mut log = Log::default();
     let mut b = Board::new();
     b.set(4, 22, Cell::GARBAGE);
-    let mut g = game(Rules::default(), still(), &[Piece::T], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], b, &mut log);
     assert_eq!(log.take(), vec![Event::ToppedOut(TopOut::BlockOut)]);
     assert_eq!((g.phase(), g.active(), g.next_deadline()), (Phase::Over(TopOut::BlockOut), None, None));
     // (nothing acts after the end)
@@ -293,7 +293,7 @@ fn a_piece_with_no_room_to_enter_is_a_block_out() {
 
 /// The rule before 0.3.2 (engine 2's replays and suspended runs): a piece entered in the top visible rows.
 fn classic() -> Rules {
-    Rules { enter_above: false, ..Rules::default() }
+    Rules { enter_above: false, ..std_rules() }
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn a_block_out_after_a_lock() {
     assert_eq!(g.pieces(), 1);
     // Entering above: the T comes down a row onto the column, its point in row 21, and the L enters over it, in
     // play (it can be moved off the column).
-    let mut g = game(Rules::default(), still(), &[Piece::T, Piece::L], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T, Piece::L], b, &mut log);
     log.take();
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     let events = log.take();
@@ -333,7 +333,7 @@ fn a_piece_enters_above_a_stack_one_line_from_the_top_and_plays_on() {
     let rows: Vec<&str> = core::iter::repeat_n("..#######.", 21).collect();
     let b = board(&rows);
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::O, Piece::T], b.clone(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::O, Piece::T], b.clone(), &mut log);
     assert_eq!(log.take(), vec![spawned(Piece::O, false, None), Event::Landed]);
     // (above the field in rows 22 and 23, then a row down into row 21: it shows one row over the well's top)
     assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 4, 21)));
@@ -357,14 +357,23 @@ fn a_piece_enters_above_a_stack_one_line_from_the_top_and_plays_on() {
 }
 
 #[test]
-fn a_lock_with_a_cell_above_the_field_is_a_lock_out() {
+fn a_lock_with_a_cell_above_the_field_plays_on_and_was_a_lock_out() {
     // A stack up to row 20 but for the wells at the walls: the T comes down a row onto it, its flat side in row
-    // 21 (the top visible row) and its point in row 22, over the field. Locked there, it is a lock out though
-    // three of its four cells are in the field.
+    // 21 (the top visible row) and its point in row 22, over the field. Locked there, three of its four cells in
+    // the field, the game goes on (0.3.9, engine 6): the point stays in the row over the field. The O after it
+    // enters where that point is: it has no room, a block out.
     let rows: Vec<&str> = core::iter::repeat_n(".########.", 21).collect();
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], board(&rows), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T, Piece::O], board(&rows), &mut log);
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, 20)));
+    log.take();
+    cmd(&mut g, ms(10), Command::HardDrop, &mut log);
+    let events = log.take();
+    assert!(matches!(events[0], Event::Locked(r) if r.lines == 0 && r.hard_rows == 0));
+    assert_eq!(events[1..], [Event::ToppedOut(TopOut::BlockOut)]);
+    assert_eq!(g.board().get(4, 22).piece(), Some(Piece::T), "the T's point, over the field");
+    // Engines 3 to 5: any cell left above the field was a lock out.
+    let mut g = game(any_cell(), still(), &[Piece::T, Piece::O], board(&rows), &mut log);
     log.take();
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     let events = log.take();
@@ -373,7 +382,7 @@ fn a_lock_with_a_cell_above_the_field_is_a_lock_out() {
     assert_eq!(g.phase(), Phase::Over(TopOut::LockOut));
     // An I, which comes down whole into row 21, locks in the field: no lock out, and the next piece enters (over
     // the I, where it cannot drop its row).
-    let mut g = game(Rules::default(), still(), &[Piece::I, Piece::O], board(&rows), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I, Piece::O], board(&rows), &mut log);
     assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, 19)));
     log.take();
     cmd(&mut g, ms(20), Command::HardDrop, &mut log);
@@ -383,6 +392,48 @@ fn a_lock_with_a_cell_above_the_field_is_a_lock_out() {
     assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 4, 22)));
 }
 
+/// The owner's runs of 0.3.7 and 0.3.8 (2026-12-17 and 18, Kindle, Manta and a computer): seven of eight ended on
+/// a lock that left one or two cells over the field. Now such a lock plays on, its cells in the rows over the
+/// field, and only a piece locked wholly above the field ends the game there.
+#[test]
+fn a_piece_over_the_field_ends_the_game_only_locked_wholly_above_it() {
+    // Columns 8 and 9 stand to row 20: an O taken to the right wall rests on them in rows 21 and 22, half over
+    // the field. It plays on, and the T after it enters in the middle, where there is room.
+    let rows: Vec<&str> = core::iter::repeat_n("........##", 21).collect();
+    let mut log = Log::default();
+    let mut g = game(std_rules(), still(), &[Piece::O, Piece::T, Piece::I], board(&rows), &mut log);
+    log.take();
+    assert!(cmd(&mut g, ms(10), Command::ShiftToWall(Dir::Right), &mut log));
+    assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 8, 21)));
+    log.take();
+    assert!(cmd(&mut g, ms(20), Command::HardDrop, &mut log));
+    let events = log.take();
+    assert!(matches!(events[0], Event::Locked(r) if r.lines == 0 && r.hard_rows == 0), "{events:?}");
+    assert_eq!(events[1..], [spawned(Piece::T, false, None)]);
+    assert_eq!(g.phase(), Phase::Falling);
+    for (x, y) in [(8, 21), (9, 21), (8, 22), (9, 22)] {
+        assert_eq!(g.board().get(x, y).piece(), Some(Piece::O), "({x}, {y})");
+    }
+    // The same lock by engines 3 to 5's rule: a lock out.
+    let mut g = game(any_cell(), still(), &[Piece::O, Piece::T], board(&rows), &mut log);
+    cmd(&mut g, ms(10), Command::ShiftToWall(Dir::Right), &mut log);
+    log.take();
+    cmd(&mut g, ms(20), Command::HardDrop, &mut log);
+    assert_eq!(log.take()[1..], [Event::ToppedOut(TopOut::LockOut)]);
+    // The middle columns standing to row 21, the top visible row: the I enters in row 22 and cannot drop its row.
+    // Locked there, wholly over the field, it is a lock out by both rules.
+    let rows: Vec<&str> = core::iter::repeat_n("...####...", 22).collect();
+    for rules in [std_rules(), any_cell()] {
+        let mut g = game(rules, still(), &[Piece::I, Piece::O], board(&rows), &mut log);
+        assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, 20)));
+        log.take();
+        cmd(&mut g, ms(10), Command::HardDrop, &mut log);
+        let events = log.take();
+        assert!(matches!(events[0], Event::Locked(r) if r.lines == 0), "{events:?}");
+        assert_eq!(events[1..], [Event::ToppedOut(TopOut::LockOut)]);
+    }
+}
+
 #[test]
 fn a_lock_above_the_field_that_clears_back_under_its_top_plays_on() {
     // Row 21 full but for the T's flat side, the stack under it: the T locks with its point in row 22, over the
@@ -390,7 +441,7 @@ fn a_lock_above_the_field_that_clears_back_under_its_top_plays_on() {
     let mut rows = vec!["###...####"];
     rows.extend(core::iter::repeat_n("#########.", 21));
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T, Piece::O], board(&rows), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T, Piece::O], board(&rows), &mut log);
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, 20)));
     log.take();
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
@@ -409,7 +460,7 @@ fn a_piece_in_play_goes_no_higher_than_the_rows_over_the_field() {
     // 20 and 21 of column 5, the kicks two columns over (taken) or two rows up (rows 22 to 25: too high).
     let rows: Vec<&str> = core::iter::repeat_n("#########.", 22).collect();
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::I], board(&rows), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I], board(&rows), &mut log);
     assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, 20)));
     assert!(!cmd(&mut g, ms(10), Command::Rotate(Turn::Cw), &mut log));
     assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, 20)));
@@ -449,13 +500,41 @@ fn a_lock_wholly_above_the_field_is_a_lock_out() {
     assert_eq!(log.take()[1..], [Event::ToppedOut(TopOut::BlockOut)]);
 }
 
+/// Locked out only wholly above the field, the stack may stand in the rows over it, which the screen shows; rubble
+/// that would lift any of it past them ends the game. Engines 3 to 5's stack never stood there but by rubble, and
+/// rode on to the board's top.
+#[test]
+fn garbage_that_lifts_the_stack_past_the_rows_over_the_field_is_a_pushed_out() {
+    // A block in row 23, the last row over the field (of 22): one row of rubble lifts it out of sight.
+    let mut b = Board::new();
+    b.set(0, 23, Cell::GARBAGE);
+    let mut log = Log::default();
+    let mut g = game(std_rules(), still(), &[Piece::T], b.clone(), &mut log);
+    log.take();
+    g.add_garbage(ms(10), &[5], &mut log);
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 1 }, Event::ToppedOut(TopOut::PushedOut)]);
+    // (one row lower, it stays in sight)
+    let mut lower = Board::new();
+    lower.set(0, 22, Cell::GARBAGE);
+    let mut g = game(std_rules(), still(), &[Piece::T], lower, &mut log);
+    log.take();
+    g.add_garbage(ms(10), &[5], &mut log);
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 1 }]);
+    assert_eq!(g.phase(), Phase::Falling);
+    // Engines 3 to 5: it rides on.
+    let mut g = game(any_cell(), still(), &[Piece::T], b, &mut log);
+    log.take();
+    g.add_garbage(ms(10), &[5], &mut log);
+    assert_eq!(log.take(), vec![Event::Garbage { rows: 1 }]);
+}
+
 #[test]
 fn garbage_past_the_top_is_a_pushed_out() {
     // The stack: a block in the top row goes past it.
     let mut log = Log::default();
     let mut b = Board::new();
     b.set(0, 39, Cell::GARBAGE);
-    let mut g = game(Rules::default(), still(), &[Piece::T], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], b, &mut log);
     log.take();
     g.add_garbage(ms(10), &[5], &mut log);
     assert_eq!(log.take(), vec![Event::Garbage { rows: 1 }, Event::ToppedOut(TopOut::PushedOut)]);
@@ -482,7 +561,7 @@ fn restart_board_after_a_top_out_plays_on() {
     b.set(4, 22, Cell::GARBAGE);
     b.set(4, 21, Cell::GARBAGE);
     let first = [Piece::T, Piece::I, Piece::L];
-    let mut g = Game::with_board(Rules::default(), still(), seed_for(Rules::default().randomizer, &first), 0, b);
+    let mut g = Game::with_board(std_rules(), still(), seed_for(std_rules().randomizer, &first), 0, b);
     // (the block out swallowed the T; the queue goes on from the I)
     g.advance(0, &mut log);
     assert_eq!(g.phase(), Phase::Over(TopOut::BlockOut));
@@ -499,7 +578,7 @@ fn restart_board_keeps_hold_and_the_queue_and_ends_the_chains() {
     let mut log = Log::default();
     let b = board(&["###....###"]);
     let first = [Piece::I, Piece::S, Piece::Z, Piece::J];
-    let mut g = game(Rules::default(), still(), &first, b, &mut log);
+    let mut g = game(std_rules(), still(), &first, b, &mut log);
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     assert_eq!(g.combo(), Some(0));
     cmd(&mut g, ms(20), Command::Hold, &mut log);
@@ -514,7 +593,7 @@ fn restart_board_keeps_hold_and_the_queue_and_ends_the_chains() {
 #[test]
 fn restart_board_before_the_start_only_replaces_the_board() {
     let mut log = Log::default();
-    let mut g = Game::new(Rules::default(), still(), 1, ms(100));
+    let mut g = Game::new(std_rules(), still(), 1, ms(100));
     g.restart_board(ms(50), board(&["#........."]), &mut log);
     assert_eq!(log.take(), vec![Event::BoardRestarted]);
     assert_eq!(g.phase(), Phase::Ready);
@@ -526,7 +605,7 @@ fn restart_board_before_the_start_only_replaces_the_board() {
 #[test]
 fn stop_ends_the_game_and_keeps_a_top_out() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), Timing::default(), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), Timing::default(), &[Piece::T], Board::new(), &mut log);
     g.stop(ms(2_500));
     assert_eq!((g.phase(), g.next_deadline(), g.now()), (Phase::Stopped, None, ms(2_500)));
     assert_eq!(g.active().map(|a| a.y), Some(18), "the piece stays where it was, two rows down");
@@ -539,7 +618,7 @@ fn stop_ends_the_game_and_keeps_a_top_out() {
 
     let mut b = Board::new();
     b.set(4, 22, Cell::GARBAGE);
-    let mut g = game(Rules::default(), still(), &[Piece::T], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], b, &mut log);
     g.stop(ms(10));
     assert_eq!(g.phase(), Phase::Over(TopOut::BlockOut));
 }

@@ -32,8 +32,9 @@ pub const SECOND: Micros = 1_000_000;
 /// pieces enter above the field and must lock inside it (`Rules::enter_above`). 4 (0.3.4): a direction pressed
 /// while no piece is in play and still held when the next one enters moves it one column as it enters; the Arcade
 /// control style (`Command::Drop`, `Command::Lock`). 5 (0.3.7): DAS, ARR and DCD count whole frames of a 60th of a
-/// second (`counts_frames`).
-pub const ENGINE_VERSION: u16 = 5;
+/// second (`counts_frames`). 6 (0.3.9): a lock ends the game only when the whole piece lies above the field
+/// (`Rules::whole_lock_out`), and rubble that pushes any of the stack past the rows over the field pushes it out.
+pub const ENGINE_VERSION: u16 = 6;
 /// The oldest engine whose replays and suspended runs still play: engine 2's play with `Rules::enter_above` off,
 /// exactly as they were recorded (DESIGN.md 7.9).
 pub const ENGINE_OLDEST: u16 = 2;
@@ -53,6 +54,22 @@ pub const fn keeps_early_shift(engine: u16) -> bool {
 /// session's start (engine 5 on: `game_handling::Timing::Frames`); before, in microseconds.
 pub const fn counts_frames(engine: u16) -> bool {
     engine >= 5
+}
+
+/// Whether the games of `engine` end at a lock only when the whole piece lies above the field (engine 6 on:
+/// `Rules::whole_lock_out`); before, when any cell of it did.
+pub const fn locks_out_whole(engine: u16) -> bool {
+    engine >= 6
+}
+
+/// The field's height in the games of `engine` at the height setting's first choice, its default: 20 rows from
+/// engine 6 on, 22 before (a replay keeps the setting's choice, not its rows).
+pub const fn first_height(engine: u16) -> u8 {
+    if engine >= 6 {
+        20
+    } else {
+        22
+    }
 }
 
 /// Whether the games of `engine` may be played in the Arcade control style (engine 4 on: `Command::Drop`,

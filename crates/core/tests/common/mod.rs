@@ -101,6 +101,17 @@ pub fn cmd(g: &mut Game, t: Micros, c: Command, log: &mut Log) -> bool {
     g.command(t, c, log)
 }
 
+/// The rules the tests play by: the defaults, on a field of 22 rows (the default height until 0.3.9), which their
+/// boards, rows and entry places are drawn for.
+pub fn std_rules() -> Rules {
+    Rules { visible_rows: 22, ..Rules::default() }
+}
+
+/// `std_rules` with engines 3 to 5's lock out: any cell left above the field once the full rows have gone.
+pub fn any_cell() -> Rules {
+    Rules { whole_lock_out: false, ..std_rules() }
+}
+
 /// Where `piece`'s box stands once it has entered on an empty field of 22 rows: above the field, then a row down.
 pub fn entered(piece: Piece) -> (i8, i8) {
     let (x, y) = piece.spawn_above(22);
@@ -221,7 +232,7 @@ pub fn random_timing(r: &mut Rng) -> Timing {
 }
 
 pub fn random_rules(r: &mut Rng) -> Rules {
-    Rules {
+    let mut rules = Rules {
         visible_rows: VISIBLE_MIN + r.below((VISIBLE_MAX - VISIBLE_MIN + 1) as u32) as u8,
         kicks: if chance(r, 85) { Kicks::Standard } else { Kicks::None },
         half_turns: chance(r, 70),
@@ -232,7 +243,11 @@ pub fn random_rules(r: &mut Rng) -> Rules {
         spins: [SpinRule::TPiece, SpinRule::AllPieces, SpinRule::Off][r.below(3) as usize],
         // (the old entry rule too: engine 2's replays still play by it)
         enter_above: chance(r, 70),
-    }
+        whole_lock_out: false,
+    };
+    // (and the lock out of any cell above, engines 3 to 5's)
+    rules.whole_lock_out = rules.enter_above && chance(r, 60);
+    rules
 }
 
 fn random_op(r: &mut Rng) -> Op {

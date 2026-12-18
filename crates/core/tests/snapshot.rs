@@ -107,7 +107,7 @@ fn a_restored_game_plays_on_exactly_as_the_original() {
 fn damaged_snapshots_are_refused() {
     let games = sample_games();
     let falling =
-        games.iter().find(|g| g.phase() == Phase::Falling && g.hold().is_some() && g.rules().enter_above).unwrap();
+        games.iter().find(|g| g.phase() == Phase::Falling && g.hold().is_some() && g.rules().whole_lock_out).unwrap();
     let good = bytes(falling);
     assert!(Game::decode(&good).is_some());
     let refused = |what: &str, change: &dyn Fn(&mut Vec<u8>)| {
@@ -117,18 +117,24 @@ fn damaged_snapshots_are_refused() {
     };
     refused("nothing", &|b| b.clear());
     refused("the version before", &|b| b[0] = 1);
-    refused("another version", &|b| b[0] = 4);
+    refused("another version", &|b| b[0] = 5);
     refused("a trailing byte", &|b| b.push(0));
     for n in 0..LEN {
         assert!(Game::decode(&good[..n]).is_none(), "cut at {n}");
     }
-    // (the version byte is the entry rule: 2 reads the same bytes as a game of the old rule, and writes them back
-    // as they were, so a replay of engine 2 ends on the digest it was recorded with)
-    assert_eq!(good[0], 3, "a game entering above");
+    // (the version byte is the entry and lock out rules: 3 and 2 read the same bytes as a game of engines 3 to 5
+    // and one of the old rule, and write them back as they were, so their replays end on the digests they were
+    // recorded with)
+    assert_eq!(good[0], 4, "a game entering above, locked out wholly above");
+    let mut any_cell = good.clone();
+    any_cell[0] = 3;
+    let g = Game::decode(&any_cell).expect("engines 3 to 5's version");
+    assert!(g.rules().enter_above && !g.rules().whole_lock_out);
+    assert_eq!(bytes(&g), any_cell);
     let mut classic = good.clone();
     classic[0] = 2;
     let g = Game::decode(&classic).expect("the old rule's version");
-    assert!(!g.rules().enter_above);
+    assert!(!g.rules().enter_above && !g.rules().whole_lock_out);
     assert_eq!(bytes(&g), classic);
     refused("19 visible rows", &|b| b[VISIBLE_ROWS] = 19);
     refused("25 visible rows", &|b| b[VISIBLE_ROWS] = 25);

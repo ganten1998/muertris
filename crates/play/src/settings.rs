@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use game_core::{Kicks, Randomizer, Rules, SpinRule, MS};
+use game_core::{first_height, Kicks, Randomizer, Rules, SpinRule, ENGINE_VERSION, MS};
 use game_handling::{Action, HandlingConfig, SoftSpeed};
 
 use crate::codec::{put_u16, put_varint, Reader};
@@ -365,7 +365,8 @@ const CONTROL_STYLES: Kind = choice(&[TextId::C_STANDARD, TextId::C_ARCADE]);
 const KICKS: Kind = choice(&[TextId::C_KICKS_STANDARD, TextId::C_KICKS_NONE]);
 const RANDOMIZERS: Kind = choice(&[TextId::C_BAG7, TextId::C_BAG14, TextId::C_CLASSIC]);
 const TWISTS: Kind = choice(&[TextId::C_T_PIECE, TextId::C_ALL_PIECES, TextId::OFF]);
-const HEIGHTS: Kind = choice(&[TextId::C_22_ROWS, TextId::C_24_ROWS]);
+// (0 was 22 rows, the default until 0.3.9: a save at the default takes the new one, 20; 22 moved to the end)
+const HEIGHTS: Kind = choice(&[TextId::C_20_ROWS, TextId::C_24_ROWS, TextId::C_22_ROWS]);
 const GHOSTS: Kind = choice(&[TextId::C_OUTLINE, TextId::C_DOTS, TextId::C_CORNERS]);
 // (0 was Solid, the old default: a save at the default takes the new one; Solid moved to the end)
 // (the fourth was Calavera until 0.3.0: a save holding it reads as Symbols, which took its number)
@@ -824,9 +825,21 @@ impl Settings {
         self.get(SettingId::ControlStyle) == 1
     }
 
+    /// The rules of a new run.
     pub fn rules(&self) -> Rules {
+        self.rules_of(ENGINE_VERSION)
+    }
+
+    /// The rules these settings give a run of `engine` (its own entry and lock out rules aside: `Session::
+    /// with_engine`): the height setting's first choice was 22 rows until engine 6, so a replay of an older engine
+    /// keeps its field.
+    pub fn rules_of(&self, engine: u16) -> Rules {
         Rules {
-            visible_rows: if self.get(SettingId::FieldHeight) == 1 { 24 } else { 22 },
+            visible_rows: match self.get(SettingId::FieldHeight) {
+                1 => 24,
+                2 => 22,
+                _ => first_height(engine),
+            },
             kicks: if self.get(SettingId::Kicks) == 1 { Kicks::None } else { Kicks::Standard },
             half_turns: self.on(SettingId::HalfTurns),
             hold: self.on(SettingId::Hold),
@@ -842,9 +855,10 @@ impl Settings {
                 2 => SpinRule::Off,
                 _ => SpinRule::TPiece,
             },
-            // (every new run enters above the field; a replay or a suspended run of engine 2 is played by the old
-            // rule: `Session::with_engine`)
+            // (every new run enters above the field and locks out only wholly above it; a replay or a suspended run
+            // of an older engine is played by its own rules: `Session::with_engine`)
             enter_above: true,
+            whole_lock_out: true,
         }
     }
 

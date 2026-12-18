@@ -51,10 +51,11 @@ fn play_layout(body: (i32, i32)) -> Layout {
         title_line: m(metric::LINE_TITLE),
         button: m(metric::ICON_BUTTON),
     };
-    let looks = Settings::defaults().looks();
+    let settings = Settings::defaults();
+    let looks = settings.looks();
     let hold = HoldLook { size: looks.hold_size, place: looks.hold_place };
     let next = NextLook { size: looks.next_size, count: looks.previews };
-    layout(body, 22, looks.board_scale_pct, hold, next, &metrics)
+    layout(body, settings.rules().visible_rows, looks.board_scale_pct, hold, next, &metrics)
 }
 
 /// The board's looks with the default settings and `grid`.
@@ -362,12 +363,14 @@ fn the_end_banner_is_centred_on_the_well_refreshed_fast_then_cleaned() {
                                 }
                             }
                             assert!(x0 <= x1, "{at}: no word in the banner");
-                            // (the word's ink centred on the well: across within 4 px, down within 12, a glyph's
-                            // ink sitting above its line's foot)
+                            // (the word's ink centred on the well: across within 4 px, or a tenth of the ink's
+                            // height for a larger word, the ink of a word's glyphs not being centred on their
+                            // advances (an F's lies left of it); down within 12, a glyph's ink sitting above its
+                            // line's foot)
                             let dx = (x0 + x1 + 1 - (2 * l.well.x + l.well.w)) / 2;
                             let dy = (y0 + y1 + 1 - (2 * l.well.y + l.well.h)) / 2;
                             assert!(
-                                dx.abs() <= 4 && dy.abs() <= 12,
+                                dx.abs() <= 4.max((y1 + 1 - y0) / 10) && dy.abs() <= 12,
                                 "{at}: the word at {x0}..{x1}, {y0}..{y1} in {:?}",
                                 l.well
                             );

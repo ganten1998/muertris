@@ -3,9 +3,7 @@
 mod common;
 
 use common::*;
-use game_core::{
-    Board, Command, Dir, Event, Gravity, MoveResets, Phase, Piece, Rot, Rules, SoftDrop, Timing, Turn, SECOND,
-};
+use game_core::{Board, Command, Dir, Event, Gravity, MoveResets, Phase, Piece, Rot, SoftDrop, Timing, Turn, SECOND};
 
 fn every(iv: u64) -> Timing {
     Timing { gravity: Gravity::Every(iv), ..Timing::default() }
@@ -14,7 +12,7 @@ fn every(iv: u64) -> Timing {
 #[test]
 fn gravity_rows_fall_exactly_on_time() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), every(ms(250)), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), every(ms(250)), &[Piece::T], Board::new(), &mut log);
     log.take();
     assert_eq!(g.next_deadline(), Some(ms(250)));
     g.advance(ms(250) - 1, &mut log);
@@ -37,7 +35,7 @@ fn a_long_advance_lands_and_locks_at_the_right_moments() {
     // lock follows 500 ms later, whatever the steps.
     let run = |step: u64| {
         let mut log = Log::default();
-        let mut g = game(Rules::default(), every(ms(250)), &[Piece::T], Board::new(), &mut log);
+        let mut g = game(std_rules(), every(ms(250)), &[Piece::T], Board::new(), &mut log);
         let mut t = 0;
         while t < ms(6_000) {
             t = (t + step).min(ms(6_000));
@@ -59,7 +57,7 @@ fn a_long_advance_lands_and_locks_at_the_right_moments() {
 #[test]
 fn soft_drop_never_delays_a_row_due_sooner() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), every(SECOND), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), every(SECOND), &[Piece::T], Board::new(), &mut log);
     log.take();
     // Factor 20 of one second is 50 ms: on at 300 ms, the next row comes at 350 ms, not at 1 s.
     assert!(cmd(&mut g, ms(300), Command::SoftDrop(Some(SoftDrop::Factor(20))), &mut log));
@@ -90,7 +88,7 @@ fn soft_drop_factor_divides_the_gravity_and_without_gravity_a_second() {
     ] {
         let mut log = Log::default();
         let timing = Timing { gravity, ..Timing::default() };
-        let mut g = game(Rules::default(), timing, &[Piece::L], Board::new(), &mut log);
+        let mut g = game(std_rules(), timing, &[Piece::L], Board::new(), &mut log);
         let t0 = 0;
         cmd(&mut g, t0, Command::SoftDrop(Some(SoftDrop::Factor(factor))), &mut log);
         let first = g.next_deadline().unwrap();
@@ -100,14 +98,14 @@ fn soft_drop_factor_divides_the_gravity_and_without_gravity_a_second() {
     // Without gravity and without soft drop, nothing is due.
     let mut log = Log::default();
     let timing = Timing { gravity: Gravity::None, ..Timing::default() };
-    let g = game(Rules::default(), timing, &[Piece::L], Board::new(), &mut log);
+    let g = game(std_rules(), timing, &[Piece::L], Board::new(), &mut log);
     assert_eq!(g.next_deadline(), None);
 }
 
 #[test]
 fn soft_drop_counts_its_rows_and_instant_takes_the_piece_down_at_once() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T, Piece::O], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T, Piece::O], Board::new(), &mut log);
     log.take();
     cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Factor(10))), &mut log);
     g.advance(ms(310), &mut log);
@@ -127,7 +125,7 @@ fn soft_drop_counts_its_rows_and_instant_takes_the_piece_down_at_once() {
 fn a_soft_drop_held_through_the_entry_delay_works_on_the_next_piece() {
     let mut log = Log::default();
     let timing = Timing { entry_delay: ms(200), ..still() };
-    let mut g = game(Rules::default(), timing, &[Piece::T, Piece::I], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T, Piece::I], Board::new(), &mut log);
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     assert_eq!(g.phase(), Phase::Entry);
     // (soft drop goes on while no piece is in play)
@@ -148,7 +146,7 @@ fn a_soft_drop_held_through_the_entry_delay_works_on_the_next_piece() {
 #[test]
 fn hard_drop_counts_its_rows_and_locks_at_once() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::J, Piece::S], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::J, Piece::S], Board::new(), &mut log);
     cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Factor(40))), &mut log);
     g.advance(ms(10) + 2 * 25_000, &mut log);
     log.take();
@@ -167,7 +165,7 @@ fn hard_drop_counts_its_rows_and_locks_at_once() {
 fn instant_gravity_puts_every_piece_on_the_floor_as_it_enters() {
     let mut log = Log::default();
     let timing = Timing { gravity: Gravity::Instant, ..Timing::default() };
-    let mut g = game(Rules::default(), timing, &[Piece::T, Piece::Z], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T, Piece::Z], Board::new(), &mut log);
     assert_eq!(
         log.take(),
         vec![
@@ -189,7 +187,7 @@ fn instant_gravity_sends_a_piece_to_the_wall_one_column_at_a_time() {
     let mut log = Log::default();
     let timing = Timing { gravity: Gravity::Instant, ..Timing::default() };
     let b = board(&["##..######"]);
-    let mut g = game(Rules::default(), timing, &[Piece::O], b.clone(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::O], b.clone(), &mut log);
     assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 4, 1)));
     log.take();
     // (over column 3 it still rests on column 4; over columns 2 and 3 it drops into the well)
@@ -201,7 +199,7 @@ fn instant_gravity_sends_a_piece_to_the_wall_one_column_at_a_time() {
     assert_eq!(g.lock_due(), Some(ms(502)));
 
     // With slower gravity the same command crosses the well to the wall.
-    let mut g = game(Rules::default(), still(), &[Piece::O], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::O], b, &mut log);
     log.take();
     assert!(cmd(&mut g, ms(2), Command::ShiftToWall(Dir::Left), &mut log));
     assert_eq!(log.take(), vec![Event::Shifted { dir: Dir::Left, columns: 4 }]);
@@ -211,7 +209,7 @@ fn instant_gravity_sends_a_piece_to_the_wall_one_column_at_a_time() {
 #[test]
 fn set_timing_changes_gravity_at_once_and_the_rest_later() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), every(SECOND), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), every(SECOND), &[Piece::T], Board::new(), &mut log);
     log.take();
     g.set_timing(ms(300), every(ms(100)), &mut log);
     assert_eq!(g.next_deadline(), Some(ms(400)));
@@ -224,7 +222,7 @@ fn set_timing_changes_gravity_at_once_and_the_rest_later() {
 #[test]
 fn a_piece_locks_a_lock_delay_after_it_lands() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), every(ms(10)), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), every(ms(10)), &[Piece::T], Board::new(), &mut log);
     // (21 rows of 10 ms)
     g.advance(ms(210), &mut log);
     assert!(g.grounded());
@@ -241,7 +239,7 @@ fn a_piece_locks_a_lock_delay_after_it_lands() {
 fn moves_on_the_ground_reset_the_lock_delay_up_to_the_limit() {
     let mut log = Log::default();
     let timing = Timing { move_resets: MoveResets::Limit(3), ..every(ms(10)) };
-    let mut g = game(Rules::default(), timing, &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T], Board::new(), &mut log);
     g.advance(ms(210), &mut log);
     assert_eq!(g.lock_due(), Some(ms(710)));
     cmd(&mut g, ms(300), Command::Shift(Dir::Left), &mut log);
@@ -263,7 +261,7 @@ fn moves_on_the_ground_reset_the_lock_delay_up_to_the_limit() {
 fn unlimited_resets_never_run_out() {
     let mut log = Log::default();
     let timing = Timing { move_resets: MoveResets::Unlimited, ..every(ms(10)) };
-    let mut g = game(Rules::default(), timing, &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T], Board::new(), &mut log);
     g.advance(ms(200), &mut log);
     let mut t = ms(200);
     for i in 0..100 {
@@ -281,7 +279,7 @@ fn reaching_a_lower_row_gives_the_resets_back() {
     let timing = Timing { move_resets: MoveResets::Limit(1), ..every(ms(10)) };
     // (a plateau four rows high under the entry place, open floor to its right)
     let b = board(&["######....", "######....", "######....", "######...."]);
-    let mut g = game(Rules::default(), timing, &[Piece::T], b, &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T], b, &mut log);
     g.advance(ms(170), &mut log);
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, 3)));
     assert_eq!(g.lock_due(), Some(ms(670)));
@@ -310,7 +308,7 @@ fn landing_again_with_no_resets_left_locks_at_once() {
     let run = |limit: MoveResets| {
         let mut log = Log::default();
         let timing = Timing { move_resets: limit, ..every(ms(10)) };
-        let mut g = game(Rules::default(), timing, &[Piece::I], b.clone(), &mut log);
+        let mut g = game(std_rules(), timing, &[Piece::I], b.clone(), &mut log);
         g.advance(ms(200), &mut log);
         assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, -1)));
         // (the I enters in row 22, drops to 21 at once and lands after 20 rows)
@@ -334,7 +332,7 @@ fn landing_again_with_no_resets_left_locks_at_once() {
     // (with no resets at all, the first landing still has its full delay)
     let mut log = Log::default();
     let timing = Timing { move_resets: MoveResets::Limit(0), ..every(ms(10)) };
-    let mut g = game(Rules::default(), timing, &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T], Board::new(), &mut log);
     g.advance(ms(210), &mut log);
     assert_eq!(g.lock_due(), Some(ms(710)));
     cmd(&mut g, ms(300), Command::Shift(Dir::Left), &mut log);
@@ -345,7 +343,7 @@ fn landing_again_with_no_resets_left_locks_at_once() {
 fn a_lock_delay_of_zero_locks_on_landing() {
     let mut log = Log::default();
     let timing = Timing { lock_delay: 0, ..every(ms(10)) };
-    let mut g = game(Rules::default(), timing, &[Piece::T, Piece::O], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::T, Piece::O], Board::new(), &mut log);
     g.advance(ms(210), &mut log);
     let events = log.take();
     let landed = events.iter().position(|e| *e == Event::Landed).unwrap();
