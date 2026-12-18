@@ -289,11 +289,20 @@ pub struct BoardShot {
     pub clearing: u32,
     /// The run has ended: the banner and its word.
     pub end: Option<EndWord>,
+    /// The coach's place for the piece in play: its cells, outlined (`target`).
+    pub target: Option<[(i8, i8); 4]>,
 }
 
 impl Default for BoardShot {
     fn default() -> BoardShot {
-        BoardShot { rows: VISIBLE_DEFAULT, cells: [[0; 10]; 24], above: [[0; 10]; ABOVE], clearing: 0, end: None }
+        BoardShot {
+            rows: VISIBLE_DEFAULT,
+            cells: [[0; 10]; 24],
+            above: [[0; 10]; ABOVE],
+            clearing: 0,
+            end: None,
+            target: None,
+        }
     }
 }
 
@@ -367,8 +376,43 @@ pub fn well(host: &mut dyn Host, l: &Layout, shot: &BoardShot, looks: &BoardLook
             }
         }
     }
+    if let Some(cells) = shot.target {
+        target(host, l, rows, &cells, p);
+    }
     if shot.end.is_some() {
         curtain(host, l, p);
+    }
+}
+
+/// The coach's place for the piece (DESIGN.md 7.13): a dashed line in ink around the whole shape, on the edges
+/// between its cells and the rest, two dashes an edge each a quarter of a cell long, so it reads as one outline of a
+/// piece and never as the ghost (which marks each cell inside it). At most 20 rectangles.
+pub fn target(host: &mut dyn Host, l: &Layout, rows: i32, cells: &[(i8, i8); 4], p: Paint) {
+    let c = l.cell;
+    let t = (c / 12).max(2);
+    let dash = (c / 4).max(2);
+    let has = |x: i8, y: i8| cells.contains(&(x, y));
+    for &(x, y) in cells {
+        if !(0..10).contains(&x) || !(0..rows as i8).contains(&y) {
+            continue;
+        }
+        let cx = l.well.x + x as i32 * c;
+        let cy = l.well.y + (rows - 1 - y as i32) * c;
+        // (each edge with no cell of the shape beyond it: the dashes at an eighth and five eighths of its length, on
+        // the inside of the line between the cells)
+        for (dx, dy) in [(-1i8, 0i8), (1, 0), (0, 1), (0, -1)] {
+            if has(x + dx, y + dy) {
+                continue;
+            }
+            for k in [c / 8, 5 * c / 8] {
+                match (dx, dy) {
+                    (-1, _) => host.fill_rect(cx, cy + k, t, dash, p.ink),
+                    (1, _) => host.fill_rect(cx + c - t, cy + k, t, dash, p.ink),
+                    (_, 1) => host.fill_rect(cx + k, cy, dash, t, p.ink),
+                    _ => host.fill_rect(cx + k, cy + c - t, dash, t, p.ink),
+                }
+            }
+        }
     }
 }
 

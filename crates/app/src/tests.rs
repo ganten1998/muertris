@@ -325,7 +325,8 @@ fn end_a_run(r: &mut Rig) {
     let stats = *s.stats();
     let replay = s.replay().clone();
     run.ended = Some((r.h.clock as u32, EndWord::Over));
-    r.app.result = Some(screens::results::Finished { outcome, stats, rank: Some(0), replay: Some(replay) });
+    r.app.result =
+        Some(screens::results::Finished { outcome, stats, rank: Some(0), replay: Some(replay), coach: None });
     r.app.go(Screen::Results);
     r.pass();
 }
@@ -1155,7 +1156,7 @@ fn worst_shots(rows: u8, stat_lines: usize) -> Shots {
         }
     }
     s.board.clearing = 0b101;
-    s.notice = NoticeShot { lines: 4, spin: 2, combo: 12, streak: 9, clean: true, serial: 1, shown: true };
+    s.notice = NoticeShot { lines: 4, spin: 2, combo: 12, streak: 9, clean: true, serial: 1, shown: true, coach: None };
     s.next.pieces = [Some(Piece::I); PREVIEW_MAX];
     s.hold.enabled = true;
     s.hold.piece = Some(Piece::T);
@@ -1269,7 +1270,8 @@ fn the_clear_notice_is_pure_pixels_inside_its_zone() {
                 let looks =
                     BoardLooks { skin: lk.skin, ghost: game_play::settings::GhostStyle::Outline, grid: lk.grid };
                 let paint = Paint::new(invert);
-                let scene = Scene { layout: &l, paint, looks, lang };
+                let bindings = game_play::settings::Bindings::defaults();
+                let scene = Scene { layout: &l, paint, looks, lang, bindings: &bindings };
                 host.begin_call();
                 shots::draw_zone(&mut host, Zone::Notice, &shot, &scene);
                 for c in &host.commands {
@@ -1282,7 +1284,7 @@ fn the_clear_notice_is_pure_pixels_inside_its_zone() {
                 // none smaller than three screen pixels a design pixel there)
                 let lines = shots::notice_lines(lang, &shot.notice);
                 assert_eq!(lines.len(), 4);
-                let placed = shots::notice_place(&l, &lines);
+                let placed = shots::notice_place(&l, &lines, l.notice.y, usize::MAX);
                 if (w, h) != (1200, 900) {
                     let last = placed.last().map(|p| p.0.as_str());
                     assert_eq!(last, Some(lines[3].as_str()), "{w}x{h} {lang:?}: {placed:?} in {:?}", l.notice);
@@ -1578,7 +1580,7 @@ fn a_key_draws_the_piece_at_once_on_a_host_that_refreshes_keys_fast() {
         let run = r.app.run.as_ref().unwrap();
         let target = {
             let view = run.session().view();
-            crate::render::shots::target(&view, &run.settings().looks(), 9, None)
+            crate::render::shots::target(&view, &run.settings().looks(), 9, None, false)
         };
         assert_eq!(run.shown.board, target.board, "the ghost moves with the piece");
         r.advance(400);
@@ -2458,7 +2460,7 @@ fn grays_wait_for_a_pass_at_full_depth() {
     let outcome = s.outcome().cloned().expect("ended");
     let stats = *s.stats();
     run.ended = Some((r.h.clock as u32 - play::ENDED_MS, EndWord::Over));
-    r.app.result = Some(screens::results::Finished { outcome, stats, rank: None, replay: None });
+    r.app.result = Some(screens::results::Finished { outcome, stats, rank: None, replay: None, coach: None });
     r.pass();
     assert_eq!(r.screen(), "results");
     assert_eq!(wall_rects(&r.h), 0, "no gray in a pass chained to play's");
@@ -2487,8 +2489,11 @@ fn grays_wait_for_a_pass_at_full_depth() {
     r.pass();
     assert!(wall_rects(&r.h) > 0);
     r.advance(5_000);
-    r.menu(MenuKey::Back);
+    // (a key on the intro: Mode select, nine modes since 0.3.10, leaves no room for the wallpaper at this size)
+    r.menu(MenuKey::Up);
     assert!(wall_rects(&r.h) > 0, "long after play a key's pass is at full depth");
+    assert_eq!(r.h.redraw, None);
+    r.menu(MenuKey::Back);
     assert_eq!(r.h.redraw, None);
     // None: nothing to wait for, nothing asked (on Mode select: the Title's wordmark has shades of its own, which a
     // pass that may be fast holds back and asks for).
@@ -2705,7 +2710,7 @@ fn a_pass_the_host_may_refresh_fast_adds_no_gray() {
     let outcome = s.outcome().cloned().expect("ended");
     let stats = *s.stats();
     run.ended = Some((r.h.clock as u32 - play::ENDED_MS, EndWord::Over));
-    r.app.result = Some(screens::results::Finished { outcome, stats, rank: None, replay: None });
+    r.app.result = Some(screens::results::Finished { outcome, stats, rank: None, replay: None, coach: None });
     let due = p.due.expect("play asks for its next pass");
     p.until(&mut r, due);
     assert_eq!(r.screen(), "results");
