@@ -7,6 +7,7 @@
 //! in `host-sim` on `app.wasm`: `make scripts` writes them again after a rules change.
 
 use game_core::{Active, Board, Cell, Rot, COLS, VISIBLE_DEFAULT};
+use game_play::finesse::{Move, Step};
 use game_play::modes::ModeId;
 use game_play::session::Status;
 use game_play::settings::{PlayAction, SettingId};
@@ -28,6 +29,19 @@ pub struct Bot {
     pub h: RecHost,
     pub script: Vec<String>,
     now: u64,
+}
+
+/// How the player plays a coach's drill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrillPlay {
+    /// The keys the coach shows, on the keyboard.
+    Fewest,
+    /// The same on a controller (the D-pad and the face buttons).
+    Pad,
+    /// A stray tap left and one back first: the right place, more keys.
+    Extra,
+    /// Dropped where it enters: the wrong place, unless that is its place.
+    Drop,
 }
 
 /// A placement the player chose: the rotation and the column of the piece's box.
@@ -306,6 +320,63 @@ impl Bot {
             self.live_checks_before_the_last_key();
         }
         self.run(ms);
+        true
+    }
+
+    /// One coach drill (Escuela), played as `how` says: waits for its piece, presses its keys (a direction held to
+    /// the wall is held past DAS), drops. False when the run is over.
+    pub fn drill(&mut self, how: DrillPlay) -> bool {
+        if !self.wait_piece() {
+            return false;
+        }
+        let Some(keys) = self.session().and_then(|s| s.view().coach).and_then(|c| c.target).map(|t| t.1) else {
+            return false;
+        };
+        let pad = how == DrillPlay::Pad;
+        // (the default bindings: keyboard, and the controller's)
+        let code = |step: Step| -> u16 {
+            match (step, pad) {
+                (Step::Move(Move::Cw), false) => keys::UP,
+                (Step::Move(Move::Cw), true) => keys::PAD_EAST,
+                (Step::Move(Move::Ccw), false) => 44,
+                (Step::Move(Move::Ccw), true) => keys::PAD_SOUTH,
+                (Step::Move(Move::Half), false) => 30,
+                (Step::Move(Move::Half), true) => keys::PAD_WEST,
+                (Step::Move(Move::Left | Move::LeftWall), false) => keys::LEFT,
+                (Step::Move(Move::Left | Move::LeftWall), true) => keys::PAD_LEFT,
+                (Step::Move(Move::Right | Move::RightWall), false) => keys::RIGHT,
+                (Step::Move(Move::Right | Move::RightWall), true) => keys::PAD_RIGHT,
+                (Step::Drop, false) => keys::SPACE,
+                (Step::Drop, true) => keys::PAD_UP,
+                (Step::Lock, false) => keys::DOWN,
+                (Step::Lock, true) => keys::PAD_DOWN,
+            }
+        };
+        let steps: Vec<Step> = match how {
+            DrillPlay::Drop => vec![Step::Drop],
+            DrillPlay::Extra => [Step::Move(Move::Left), Step::Move(Move::Right)]
+                .into_iter()
+                .chain(keys.steps().iter().copied())
+                .collect(),
+            DrillPlay::Fewest | DrillPlay::Pad => keys.steps().to_vec(),
+        };
+        let last = steps.len() - 1;
+        for (i, &step) in steps.iter().enumerate() {
+            if let Step::Move(Move::LeftWall | Move::RightWall) = step {
+                self.down(code(step));
+                self.run(300);
+                self.up(code(step));
+            } else {
+                self.press(code(step));
+            }
+            if i == last && !self.playing() {
+                // (the drop ended the run: live play is over, and the checks of it come before the ended board)
+                self.live_checks_before_the_last_key();
+                break;
+            }
+            self.run(50);
+        }
+        self.run(100);
         true
     }
 
@@ -720,6 +791,8 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     out.push(("replays.txt", b.script));
     out.push(("borders.txt", borders()));
 
+    out.push(("escuela.txt", escuela()));
+    out.push(("escuela-program.txt", escuela_program()));
     out.push(("gallery.txt", gallery()));
     out.push(("ui.txt", ui()));
     out.push(("finish.txt", finish()));
@@ -983,6 +1056,127 @@ fn entry() -> Vec<String> {
     b.focus(4);
     b.press(keys::ENTER);
     b.expect("closed");
+    b.script
+}
+
+/// The finesse coach (0.3.10, DESIGN.md 7.13) for the pictures and `make sim` at every body size: its intro, the
+/// first drills of the default program played with the fewest keys, with a stray tap, dropped in the wrong place
+/// and on a controller (the key line, the place's outline and the result line in pictures), a pause and a relaunch
+/// that resumes the run, a quit (the intro's program goes on from the drill after the last), a new run from there;
+/// then Leave.
+fn escuela() -> Vec<String> {
+    let mut b = Bot::new("The finesse coach: its intro, drills right, with a stray tap, in the wrong place and on a controller, a relaunch, a quit and a new run from where it left off.");
+    b.intro(ModeId::Escuela as usize);
+    b.expect("text~ from drill 1/162");
+    b.png("escuela-intro.png");
+    b.focus_last();
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play);
+    b.run(300);
+    b.expect("status~ phase=countdown");
+    b.png("escuela-countdown.png");
+    b.run(900);
+    b.expect("status~ phase=playing");
+    b.png("escuela-first.png");
+    b.line("mark");
+    // (the I flat against the left wall, then two columns left: the fewest keys; a picture once the stats and the
+    // key line have come, a pass or two after the board)
+    assert!(b.drill(DrillPlay::Fewest));
+    assert!(b.drill(DrillPlay::Fewest));
+    b.expect("status~ drills=2 fewest=2");
+    b.run(600);
+    b.png("escuela-fewest.png");
+    // (one column left, with a stray tap: four keys for two)
+    assert!(b.drill(DrillPlay::Extra));
+    b.expect("status~ drills=3 fewest=2");
+    b.run(600);
+    b.png("escuela-extra.png");
+    // (where it enters: the drop alone; then one column right, dropped where it enters: the wrong place)
+    assert!(b.drill(DrillPlay::Fewest));
+    assert!(b.drill(DrillPlay::Drop));
+    b.expect("status~ drills=5 fewest=3");
+    b.run(600);
+    b.png("escuela-wrong.png");
+    // (on a controller: the next drill's keys are the controller's)
+    assert!(b.drill(DrillPlay::Pad));
+    assert!(b.drill(DrillPlay::Pad));
+    b.expect("status~ drills=7 fewest=5");
+    b.run(600);
+    b.png("escuela-pad.png");
+    b.live_checks();
+    // A pause, the app left and opened again: Continue, Resume, and the drill goes on.
+    b.press(keys::F1);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Pause);
+    b.relaunch();
+    assert_eq!(b.screen(), Screen::Title);
+    b.focus(0);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!(b.screen(), Screen::Pause);
+    b.press(keys::F1);
+    assert_eq!(b.screen(), Screen::Play);
+    b.run(600);
+    b.line("mark");
+    assert!(b.drill(DrillPlay::Fewest));
+    b.expect("status~ drills=8 fewest=6");
+    b.live_checks();
+    // Quit: the intro's program goes on from the ninth place, and a new run starts there.
+    b.quit();
+    b.expect("text~ from drill 9/162");
+    b.png("escuela-intro-after.png");
+    b.focus_last();
+    b.begin();
+    assert!(b.drill(DrillPlay::Fewest));
+    b.expect("status~ drills=1 fewest=1");
+    b.live_checks();
+    b.quit();
+    back_to_title(&mut b);
+    b.focus(4);
+    b.press(keys::ENTER);
+    b.expect("closed");
+    b.script
+}
+
+/// The coach's whole default program, every place in order, with a few mistakes, to its results (the most missed
+/// with their keys); then Again: the next program drills the places missed, the most missed first, to its results.
+fn escuela_program() -> Vec<String> {
+    let mut b = Bot::new(
+        "The finesse coach's whole program with a few mistakes, its results, then Again: the places missed come first.",
+    );
+    b.start(ModeId::Escuela as usize);
+    let mut k = 0;
+    loop {
+        // (mistakes at a few places: a stray tap at the third and the fortieth, the wrong place at the fifth, twice
+        // more at T places)
+        let how = match k {
+            2 | 39 => DrillPlay::Extra,
+            4 | 30 | 31 => DrillPlay::Drop,
+            _ => DrillPlay::Fewest,
+        };
+        if !b.drill(how) {
+            break;
+        }
+        k += 1;
+        if k == 60 {
+            b.run(600);
+            b.png("escuela-program-t.png");
+        }
+    }
+    assert_eq!(k, game_play::finesse::SPOTS);
+    b.await_results();
+    b.expect("text~ Most missed:");
+    b.png("escuela-results.png");
+    // (Again: the places missed, each until three right in a row, then a few to review)
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play);
+    b.run(1_200);
+    b.line("mark");
+    let drills = b.session().and_then(|s| s.coach()).map_or(0, |c| c.program.drills.len());
+    assert!(drills >= 15, "the program of places missed: {drills}");
+    while b.drill(DrillPlay::Fewest) {}
+    b.await_results();
+    b.png("escuela-results-again.png");
     b.script
 }
 

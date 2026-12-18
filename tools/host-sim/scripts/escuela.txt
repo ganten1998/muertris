@@ -1,0 +1,147 @@
+# The finesse coach: its intro, drills right, with a stray tap, in the wrong place and on a controller, a relaunch, a quit and a new run from where it left off.
+# Written by `make scripts` (crates/app/src/bot.rs): a plain player's inputs, replayed on app.wasm.
+draw
+press 28
+run 400
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+run 400
+press 28
+run 400
+expect text~ from drill 1/162
+png escuela-intro.png
+press 28
+run 300
+expect status~ phase=countdown
+png escuela-countdown.png
+run 900
+expect status~ phase=playing
+png escuela-first.png
+mark
+key 105 down
+run 300
+key 105 up
+run 50
+press 57
+run 50
+run 100
+press 105
+run 50
+press 105
+run 50
+press 57
+run 50
+run 100
+expect status~ drills=2 fewest=2
+run 600
+png escuela-fewest.png
+press 105
+run 50
+press 106
+run 50
+press 105
+run 50
+press 57
+run 50
+run 100
+expect status~ drills=3 fewest=2
+run 600
+png escuela-extra.png
+press 57
+run 50
+run 100
+press 57
+run 50
+run 100
+expect status~ drills=5 fewest=3
+run 600
+png escuela-wrong.png
+press 547
+run 50
+press 547
+run 50
+press 544
+run 50
+run 100
+key 547 down
+run 300
+key 547 up
+run 50
+press 544
+run 50
+run 100
+expect status~ drills=7 fewest=5
+run 600
+png escuela-pad.png
+expect fast-only
+expect no-queue
+press 59
+run 400
+relaunch
+press 28
+run 400
+press 59
+run 600
+mark
+press 103
+run 50
+key 105 down
+run 300
+key 105 up
+run 50
+press 57
+run 50
+run 100
+expect status~ drills=8 fewest=6
+expect fast-only
+expect no-queue
+press 59
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status~ screen=mode-intro
+expect text~ from drill 9/162
+png escuela-intro-after.png
+press 108
+press 28
+expect status~ screen=play
+run 1200
+expect status~ phase=playing
+mark
+key 105 down
+run 300
+key 105 up
+run 50
+press 44
+run 50
+press 57
+run 50
+run 100
+expect status~ drills=1 fewest=1
+expect fast-only
+expect no-queue
+press 59
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status~ screen=mode-intro
+press 14
+run 400
+press 14
+run 400
+press 108
+press 108
+press 108
+press 108
+press 28
+expect closed
