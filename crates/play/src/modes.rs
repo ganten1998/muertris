@@ -17,10 +17,12 @@ pub enum ModeId {
     Catrina = 5,
     Tierra = 6,
     Taller = 7,
+    /// The finesse coach (0.3.10).
+    Escuela = 8,
 }
 
 impl ModeId {
-    pub const ALL: [ModeId; 8] = [
+    pub const ALL: [ModeId; 9] = [
         ModeId::Vigilia,
         ModeId::Carrera,
         ModeId::Vela,
@@ -29,6 +31,7 @@ impl ModeId {
         ModeId::Catrina,
         ModeId::Tierra,
         ModeId::Taller,
+        ModeId::Escuela,
     ];
 
     pub const fn from_index(i: u8) -> Option<ModeId> {
@@ -76,7 +79,7 @@ const fn v(label: TextId) -> VariantInfo {
     VariantInfo { label }
 }
 
-static MODES: [ModeInfo; 8] = [
+static MODES: [ModeInfo; 9] = [
     ModeInfo {
         id: ModeId::Vigilia,
         name: TextId::VIGILIA,
@@ -157,9 +160,20 @@ static MODES: [ModeInfo; 8] = [
         options: &[SettingId::TallerGravity, SettingId::TallerLevel, SettingId::TallerRubble, SettingId::TallerUndo],
         fixed: &[],
     },
+    ModeInfo {
+        id: ModeId::Escuela,
+        name: TextId::ESCUELA,
+        description: TextId::ESCUELA_DESC,
+        variants: &[v(TextId::V_DRILLS)],
+        default_variant: 0,
+        metric: Metric::None,
+        options: &[SettingId::EscuelaGravity],
+        // (no hold: each drill is the piece shown; the program deals the pieces)
+        fixed: &[SettingId::Hold, SettingId::InitialHold, SettingId::Randomizer],
+    },
 ];
 
-pub fn modes() -> &'static [ModeInfo; 8] {
+pub fn modes() -> &'static [ModeInfo; 9] {
     &MODES
 }
 
@@ -178,6 +192,7 @@ pub const fn short_description(id: ModeId) -> TextId {
         ModeId::Catrina => TextId::CATRINA_SHORT,
         ModeId::Tierra => TextId::TIERRA_SHORT,
         ModeId::Taller => TextId::TALLER_SHORT,
+        ModeId::Escuela => TextId::ESCUELA_SHORT,
     }
 }
 
@@ -190,7 +205,7 @@ pub const fn variant_setting(id: ModeId) -> Option<SettingId> {
         ModeId::Vela => Some(SettingId::VelaMinutes),
         ModeId::Cripta => Some(SettingId::CriptaRows),
         ModeId::Tierra => Some(SettingId::TierraPace),
-        ModeId::Ofrenda | ModeId::Catrina | ModeId::Taller => None,
+        ModeId::Ofrenda | ModeId::Catrina | ModeId::Taller | ModeId::Escuela => None,
     }
 }
 

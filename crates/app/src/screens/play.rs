@@ -102,6 +102,12 @@ pub struct Run {
     /// A key since the last pass moved the game, on a host that refreshes a key's pass fast: the pass it owes
     /// sends the piece and its ghost at once (`Plan::Piece`).
     pub keyed: bool,
+    /// The last game key came from a controller (a button's code): the coach names the controller's keys.
+    pub pad: bool,
+    /// The piece and its ghost wait for a pass after the one at full depth (DESIGN.md 8.4, "The first pass"): a
+    /// pass that draws everything while the run plays (a resume, a start without the countdown, a new layout)
+    /// draws the well without them, and the clock stands until the pass that sends the board with them.
+    pub unseen: bool,
 }
 
 impl Run {
@@ -126,6 +132,8 @@ impl Run {
             last_pass: None,
             pass_gap: 0,
             keyed: false,
+            pad: false,
+            unseen: false,
         }
     }
 
@@ -338,6 +346,17 @@ pub fn continue_run(app: &mut App, host: &mut dyn Host) {
     }
 }
 
+/// A new live run's session: the coach's plays the next program of the player's book (DESIGN.md 7.13).
+fn new_session(save: &game_play::save::SaveFile, start: Start) -> Session {
+    let seed = start.seed;
+    let mut s = Session::new(start);
+    if s.coach().is_some() {
+        let book = save.coach.book(s.game().rules().half_turns);
+        s.set_program(game_play::finesse::Program::next_for(book, seed));
+    }
+    s
+}
+
 /// Starts a new run of `mode` with the settings as they are now, and opens the play screen.
 pub fn start(app: &mut App, host: &mut dyn Host, mode: ModeId) {
     let settings = app.save.settings.clone();
@@ -349,7 +368,7 @@ pub fn start(app: &mut App, host: &mut dyn Host, mode: ModeId) {
         settings,
     };
     let now = host.clock_ms() as u32;
-    app.run = Some(Run::new(Driver::Live(Box::new(Session::new(start))), now, 0));
+    app.run = Some(Run::new(Driver::Live(Box::new(new_session(&app.save, start))), now, 0));
     app.mode = mode;
     app.result = None;
     app.go(Screen::Play);
@@ -373,7 +392,8 @@ pub fn restart(app: &mut App, host: &mut dyn Host) {
         }
     }
     let now = host.clock_ms() as u32;
-    app.run = Some(Run::new(Driver::Live(Box::new(Session::new(start))), now, 0));
+    // (the run it ended is in the book already: count_quit)
+    app.run = Some(Run::new(Driver::Live(Box::new(new_session(&app.save, start))), now, 0));
     app.result = None;
     app.go(Screen::Play);
 }
@@ -456,7 +476,8 @@ fn finish(app: &mut App, host: &mut dyn Host) {
     let saved = app.save.finish_run(s, date);
     app.save.suspended = None;
     crate::persist::write(host, &mut app.save);
-    app.result = Some(crate::screens::results::Finished { outcome, stats, rank: saved.rank, replay });
+    let coach = crate::screens::results::CoachResult::of(s, run.pad);
+    app.result = Some(crate::screens::results::Finished { outcome, stats, rank: saved.rank, replay, coach });
     // (a new result opens on Again, never on the place the last results were left at: the lines above the buttons
     // differ from run to run; where the results page, on the result's page, Enter there acting on Again. A return
     // from Records or a replay keeps its place)
@@ -486,11 +507,13 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
             app.go(if replay { Screen::Records } else { Screen::Title });
             return crate::screens::draw_chained(app, host, w, h);
         };
-        // A cleaning rest ends: the clock goes on.
+        // A cleaning rest ends: the clock goes on (unless the piece is still to be shown).
         if let Some(until) = run.rest_until {
             if now.wrapping_sub(until) as i32 >= 0 {
                 run.rest_until = None;
-                run.clock.resume(now);
+                if !run.unseen {
+                    run.clock.resume(now);
+                }
             }
         }
         if let Some(last) = run.last_pass {
@@ -574,9 +597,21 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     if let Some(ms) = next_pass(run, now, instant) {
         host.request_redraw(ms);
     }
+    // The first pass (DESIGN.md 8.4): a pass at full depth while the run plays draws the well without the piece and
+    // its ghost, so no fast refresh moves what one at full depth drew; the clock stands from here until a pass sends
+    // them. (An instant screen has no depth: nothing waits.)
+    let playing = run.live() && run.session().status() == Status::Playing;
+    if run.first && playing && !instant {
+        run.unseen = true;
+        run.clock.pause(now);
+    }
     let target = {
-        let view = run.session().view();
-        shots::target(&view, &looks, lay.stat_lines(), end_word(run))
+        let mut view = run.session().view();
+        if run.unseen && run.first {
+            view.active = None;
+            view.ghost = None;
+        }
+        shots::target(&view, &looks, lay.stat_lines(), end_word(run), run.pad)
     };
     let pace = run.pace;
     let keyed = core::mem::take(&mut run.keyed);
@@ -594,6 +629,15 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         },
     );
     run.pacer.apply(plan, now, pace);
+    let board_sent = matches!(plan, Plan::All | Plan::Every | Plan::Send(Zone::Board) | Plan::Piece);
+    // (the piece shown, or nothing to show, or play stopped (a rest, a held replay, the end: what ends those goes on
+    // with the clock): the clock goes on from this pass. Not the full pass's own sending, which left them out)
+    if run.unseen && !run.first && (board_sent || !target.differs(&run.shown)[Zone::Board as usize] || !playing) {
+        run.unseen = false;
+        if playing {
+            run.clock.resume(now);
+        }
+    }
     match plan {
         Plan::All | Plan::Every => run.shown = target.clone(),
         Plan::Send(z) => run.shown.take(z, &target),
@@ -642,6 +686,10 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     if let Some(grade) = v.hud.grade {
         line.push_str(&format!(" grade={}", grade.0));
     }
+    if let (Some(c), Some(f)) = (v.coach, v.hud.fewest) {
+        // (the coach: drills done, and of them with the fewest keys)
+        line.push_str(&format!(" drills={} fewest={f}", c.drill));
+    }
     host.status(&line);
 }
 
@@ -688,7 +736,7 @@ pub fn still(run: &mut Run, host: &mut dyn Host, w: i32, h: i32) {
         run.layout = Some(lay);
         let target = {
             let view = run.session().view();
-            shots::target(&view, &looks, lay.stat_lines(), end_word(run))
+            shots::target(&view, &looks, lay.stat_lines(), end_word(run), run.pad)
         };
         run.shown = target;
         run.first = true;
@@ -718,6 +766,7 @@ pub fn mode_name(lang: game_play::i18n::Lang, mode: ModeId) -> &'static str {
         ModeId::Catrina => "Catrina",
         ModeId::Tierra => "Tierra",
         ModeId::Taller => "Taller",
+        ModeId::Escuela => "Escuela",
     };
     play_or(lang, game_play::modes::mode(mode).name, fallback)
 }
@@ -756,6 +805,7 @@ pub fn paint(host: &mut dyn Host, run: &Run, title: &str, lang: game_play::i18n:
             grid: looks.grid,
         },
         lang,
+        bindings: &run.settings().bindings,
     };
     shots::draw_static(host, &scene, title);
     for z in Zone::ALL {
@@ -809,6 +859,10 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool, at: u32) -
             if run.start_clean_rest(now) {
                 return 0;
             }
+        }
+        if down {
+            // (evdev's buttons start at 0x100: a controller's)
+            run.pad = code >= 0x100;
         }
         run.game_key(t, code, action, down);
         // (a press on a host that draws a key's pass fast while the run animates owes that pass: the piece goes

@@ -1,7 +1,8 @@
 //! The app's own 1-bit pixel text (DESIGN.md 8.4): a 5 x 7 design grid for 0 to 9, `:` `.` `/` `-` `x` and the
 //! capitals A to Z (with the acute, the tilde and the diaeresis of Spanish above them), merged into runs of
 //! rectangles as the ornaments are, so a number or a clear word that changes during play is pure black and white
-//! under a fast refresh (kit text has gray edges).
+//! under a fast refresh (kit text has gray edges). The coach's key line (0.3.10) adds the four arrows and the
+//! signs a key's name may hold: `|` `[` `]` `(` `)` `,` `;` `'` `` ` `` `=` `+` `*` `\`.
 
 use crate::abi::Host;
 use crate::render::ornaments::draw_art;
@@ -71,8 +72,14 @@ static DIAERESIS: Mark = [b".....", b".#.#."];
 /// The design rows a line of pixel words keeps above its letters for their marks.
 pub const MARK_ROOM: i32 = 3;
 
+/// The bytes of the arrows' glyphs (no character of a word has them).
+const LEFT_ARROW: u8 = 1;
+const RIGHT_ARROW: u8 = 2;
+const UP_ARROW: u8 = 3;
+const DOWN_ARROW: u8 = 4;
+
 /// A character of a word as a glyph's byte and the mark above it: letters in capitals, Spanish accents as marks,
-/// digits and the signs of numbers as they are; anything else a space.
+/// digits, the signs of numbers and of key names as they are, the arrows as their own; anything else a space.
 fn letter(c: char) -> (u8, Option<&'static Mark>) {
     let (base, mark) = match c {
         'á' | 'Á' => ('A', Some(&ACUTE)),
@@ -87,6 +94,11 @@ fn letter(c: char) -> (u8, Option<&'static Mark>) {
     match base {
         'a'..='z' | 'A'..='Z' => (base.to_ascii_uppercase() as u8, mark),
         '0'..='9' | ':' | '.' | '/' | '-' => (base as u8, None),
+        '|' | '[' | ']' | '(' | ')' | ',' | ';' | '\'' | '`' | '=' | '+' | '*' | '\\' => (base as u8, None),
+        '\u{2190}' => (LEFT_ARROW, None),
+        '\u{2192}' => (RIGHT_ARROW, None),
+        '\u{2191}' => (UP_ARROW, None),
+        '\u{2193}' => (DOWN_ARROW, None),
         _ => (b' ', None),
     }
 }
@@ -119,6 +131,23 @@ static SLASH: Glyph = g([b"....#", b"....#", b"...#.", b"..#..", b".#...", b"#..
 static DASH: Glyph = g([b".....", b".....", b".....", b"#####", b".....", b".....", b"....."]);
 static TIMES: Glyph = g([b".....", b".....", b"#...#", b".#.#.", b"..#..", b".#.#.", b"#...#"]);
 static SPACE: Glyph = narrow([b".....", b".....", b".....", b".....", b".....", b".....", b"....."]);
+static ARROW_LEFT: Glyph = g([b".....", b"..#..", b".#...", b"#####", b".#...", b"..#..", b"....."]);
+static ARROW_RIGHT: Glyph = g([b".....", b"..#..", b"...#.", b"#####", b"...#.", b"..#..", b"....."]);
+static ARROW_UP: Glyph = g([b"..#..", b".###.", b"#.#.#", b"..#..", b"..#..", b"..#..", b"..#.."]);
+static ARROW_DOWN: Glyph = g([b"..#..", b"..#..", b"..#..", b"..#..", b"#.#.#", b".###.", b"..#.."]);
+static BAR: Glyph = narrow([b"#....", b"#....", b"#....", b"#....", b"#....", b"#....", b"#...."]);
+static OPEN_SQUARE: Glyph = g([b".###.", b".#...", b".#...", b".#...", b".#...", b".#...", b".###."]);
+static CLOSE_SQUARE: Glyph = g([b".###.", b"...#.", b"...#.", b"...#.", b"...#.", b"...#.", b".###."]);
+static OPEN_ROUND: Glyph = g([b"...#.", b"..#..", b".#...", b".#...", b".#...", b"..#..", b"...#."]);
+static CLOSE_ROUND: Glyph = g([b".#...", b"..#..", b"...#.", b"...#.", b"...#.", b"..#..", b".#..."]);
+static COMMA: Glyph = narrow([b".....", b".....", b".....", b".....", b".....", b"##...", b".#..."]);
+static SEMICOLON: Glyph = narrow([b".....", b".....", b"##...", b"##...", b".....", b"##...", b".#..."]);
+static QUOTE: Glyph = narrow([b"##...", b"##...", b".#...", b".....", b".....", b".....", b"....."]);
+static GRAVE: Glyph = narrow([b"#....", b".#...", b".....", b".....", b".....", b".....", b"....."]);
+static EQUALS: Glyph = g([b".....", b".....", b"#####", b".....", b"#####", b".....", b"....."]);
+static PLUS: Glyph = g([b".....", b"..#..", b"..#..", b"#####", b"..#..", b"..#..", b"....."]);
+static STAR: Glyph = g([b".....", b"#.#.#", b".###.", b"#####", b".###.", b"#.#.#", b"....."]);
+static BACKSLASH: Glyph = g([b"#....", b"#....", b".#...", b"..#..", b"...#.", b"....#", b"....#"]);
 
 fn glyph(c: u8) -> &'static Glyph {
     match c {
@@ -129,6 +158,23 @@ fn glyph(c: u8) -> &'static Glyph {
         b'-' => &DASH,
         b'x' => &TIMES,
         b'A'..=b'Z' => &LETTERS[(c - b'A') as usize],
+        LEFT_ARROW => &ARROW_LEFT,
+        RIGHT_ARROW => &ARROW_RIGHT,
+        UP_ARROW => &ARROW_UP,
+        DOWN_ARROW => &ARROW_DOWN,
+        b'|' => &BAR,
+        b'[' => &OPEN_SQUARE,
+        b']' => &CLOSE_SQUARE,
+        b'(' => &OPEN_ROUND,
+        b')' => &CLOSE_ROUND,
+        b',' => &COMMA,
+        b';' => &SEMICOLON,
+        b'\'' => &QUOTE,
+        b'`' => &GRAVE,
+        b'=' => &EQUALS,
+        b'+' => &PLUS,
+        b'*' => &STAR,
+        b'\\' => &BACKSLASH,
         _ => &SPACE,
     }
 }

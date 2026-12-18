@@ -11,6 +11,11 @@
 //! poll: nothing waits there to be refreshed. (The simulator's panel keeps no trace of what a refresh replaced, as
 //! e-ink does; nothing but those pixels is drawn in the well, so nothing is there to leave one.)
 //!
+//! The first pass (0.3.10): play entered while the run plays (each resume, and a race started with the countdown
+//! off, at the script's end) refreshes the well at full depth without the piece and its ghost; the first pass that
+//! changes the well after it is refreshed fast and only adds them, on empty cells. So no fast refresh moves a piece
+//! a full-depth one drew.
+//!
 //! `scripts/finish.txt` at every body size, five ends (the last with hold as large as a board cell, at the right
 //! under Next): the end banner on the ended board, centred on the well both ways and inside it, its marigolds in
 //! from its edges, refreshed fast as the end's pass is (chained to play), then cleaned by the host at the rest that
@@ -211,6 +216,9 @@ fn the_well_is_its_grid_and_cells_alone() {
         let mut last: Option<(Vec<u8>, Vec<u8>)> = None;
         let mut shown_piece = false;
         let mut in_play = false;
+        // (the well as play entered at full depth while the run played, until a pass changes it; and how many)
+        let mut entered: Option<Vec<u8>> = None;
+        let mut firsts = 0;
         stepped(&bytes, WELL, size, |sim, events| {
             let screen = sim.screen();
             let body = sim.body();
@@ -251,6 +259,7 @@ fn the_well_is_its_grid_and_cells_alone() {
                 in_play = false;
                 return;
             }
+            let entering = !in_play;
             if !in_play {
                 // (a new run: the grids in the script's order)
                 in_play = true;
@@ -266,11 +275,14 @@ fn the_well_is_its_grid_and_cells_alone() {
             }
             let Some((l, t)) = &state else { return };
             let at = format!("{size:?} run {runs} at {} ({status})", sim.now());
+            // (the refreshes of this step that reach the well)
+            let mut modes = Vec::new();
             for e in events {
                 if let Event::Refresh(r, _) = e {
                     let wr = l.well;
                     let well = host_sim::geom::Rect::new(body.x + wr.x, body.y + wr.y, wr.w, wr.h);
                     if !r.rect.intersect(well).is_empty() {
+                        modes.push(r.mode);
                         match r.mode {
                             Mode::Fast => fast += 1,
                             _ => ui += 1,
@@ -290,6 +302,28 @@ fn the_well_is_its_grid_and_cells_alone() {
                 })
                 .collect();
             checked += 1;
+            // The first pass: play entered while the run plays draws the well at full depth, without the piece and
+            // its ghost; the next pass that changes the well is fast and only adds them.
+            if entering && phase(status) == "playing" {
+                assert!(!modes.is_empty() && !modes.contains(&Mode::Fast), "{at}: play entered with {modes:?}");
+                assert!(!cells.contains(&GHOST), "{at}: a ghost in the pass at full depth");
+                entered = Some(cells.clone());
+            } else if let Some(was) = entered.as_ref().filter(|was| **was != cells) {
+                assert_eq!(modes.first(), Some(&Mode::Fast), "{at}: the piece's first pass");
+                let added: Vec<u8> = (0..cells.len())
+                    .filter(|&i| cells[i] != was[i])
+                    .map(|i| {
+                        assert_eq!(was[i], 0, "{at}: cell {} of row {} changed from {}", i % 10, i / 10, was[i]);
+                        cells[i]
+                    })
+                    .collect();
+                let piece: Vec<u8> = added.iter().copied().filter(|v| (1..=7).contains(v)).collect();
+                let ghost = added.iter().filter(|&&v| v == GHOST).count();
+                assert!(ghost > 0 && piece.len() + ghost == added.len(), "{at}: {added:?}");
+                assert!(piece.iter().all(|&v| v == piece[0]), "{at}: {added:?}");
+                entered = None;
+                firsts += 1;
+            }
             match phase(status) {
                 "countdown" => {
                     counted += 1;
@@ -322,10 +356,11 @@ fn the_well_is_its_grid_and_cells_alone() {
             last = Some((px, cells));
         });
         assert_eq!(runs, 3, "{size:?}: a run with each grid");
+        assert_eq!(firsts, 4, "{size:?}: the first passes of the three resumes and the start without the countdown");
         assert!(counted >= 6 && checked >= 30, "{size:?}: {counted} countdown passes, {checked} in all");
         assert!(fast > 10 && ui >= 3, "{size:?}: {fast} fast refreshes of the well, {ui} at full depth");
         println!(
-            "{size:?}: {checked} play passes read ({counted} in countdowns), {fast} fast and {ui} other refreshes"
+            "{size:?}: {checked} play passes read ({counted} in countdowns, {firsts} first passes), {fast} fast and {ui} other refreshes"
         );
     }
 }

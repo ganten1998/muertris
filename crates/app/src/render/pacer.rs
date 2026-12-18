@@ -187,7 +187,14 @@ pub fn plan(p: &Pacer, i: &Input) -> Plan {
         return Plan::Still;
     }
     if p.settling {
-        return if i.pulse { Plan::Pulse(p.next_mark % pulse_marks(i.pace)) } else { Plan::Still };
+        if i.pulse {
+            return Plan::Pulse(p.next_mark % pulse_marks(i.pace));
+        }
+        // (no pulse to start the chain, Keep the board fast off: once the whole refresh has settled the zones go as
+        // at any pass, the first of them refreshed Ui. Held Still for good, play would never be drawn again)
+        if p.drawn_at.is_some_and(|at| i.now.wrapping_sub(at) < SETTLE_MS) {
+            return Plan::Still;
+        }
     }
     // (how long ago a zone was last sent: never is longest)
     let age = |k: usize| p.sent_at[k].map_or(u32::MAX, |at| i.now.wrapping_sub(at));
@@ -350,7 +357,9 @@ mod tests {
         p.apply(Plan::All, 0, 200);
         // (even with every zone due long after: the host refreshes this pass Ui, as a chain starts)
         assert_eq!(plan(&p, &input(ALL, 1_000)), Plan::Pulse(0));
-        assert_eq!(plan(&p, &Input { pulse: false, ..input(ALL, 1_000) }), Plan::Still);
+        // (with the pulse off: still until the settle is over, then the board as at any pass)
+        assert_eq!(plan(&p, &Input { pulse: false, ..input(ALL, SETTLE_MS - 1) }), Plan::Still);
+        assert_eq!(plan(&p, &Input { pulse: false, ..input(ALL, 1_000) }), Plan::Send(Zone::Board));
         // (a rest in between keeps it so)
         p.apply(Plan::Still, 500, 200);
         assert!(p.settling);

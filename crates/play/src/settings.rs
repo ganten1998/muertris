@@ -194,6 +194,7 @@ pub enum SettingId {
     TallerLevel = 80,
     TallerRubble = 81,
     TallerUndo = 82,
+    EscuelaGravity = 83,
 }
 
 impl SettingId {
@@ -255,6 +256,7 @@ impl SettingId {
             80 => TallerLevel,
             81 => TallerRubble,
             82 => TallerUndo,
+            83 => EscuelaGravity,
             _ => return None,
         })
     }
@@ -394,6 +396,7 @@ const CURVES: Kind = choice(&[TextId::C_STANDARD, TextId::C_GENTLE, TextId::C_ST
 const RACE_GRAVITY: Kind = choice(&[TextId::C_NONE, TextId::C_SLOW, TextId::C_CLIMB, TextId::C_INSTANT]);
 const CALM_GRAVITY: Kind = choice(&[TextId::C_NONE, TextId::C_SLOW, TextId::C_CLIMB]);
 const PRACTICE_GRAVITY: Kind = choice(&[TextId::C_NONE, TextId::C_SLOW, TextId::C_LEVEL, TextId::C_INSTANT]);
+const COACH_GRAVITY: Kind = choice(&[TextId::C_NONE, TextId::C_SLOW]);
 // The variants' own labels, so the intro page's chips and these choices read the same.
 const CLIMB_GOALS: Kind = choice(&[TextId::V_150_LINES, TextId::V_ENDLESS]);
 const RACE_LINES: Kind = choice(&[TextId::V_20_LINES, TextId::V_40_LINES, TextId::V_100_LINES]);
@@ -402,7 +405,7 @@ const DIG_ROWS: Kind = choice(&[TextId::V_10_ROWS, TextId::V_18_ROWS, TextId::V_
 const PACES: Kind = choice(&[TextId::V_GENTLE_PACE, TextId::V_STANDARD_PACE, TextId::V_FIERCE_PACE]);
 
 /// The number of settings.
-const DEF_COUNT: usize = 55;
+const DEF_COUNT: usize = 56;
 
 static DEFS: [SettingDef; DEF_COUNT] = {
     use Page as P;
@@ -523,6 +526,7 @@ static DEFS: [SettingDef; DEF_COUNT] = {
             X::H_PRACTICE_RUBBLE,
         ),
         def(I::TallerUndo, m(ModeId::Taller), O, TOGGLE, 1, X::S_UNDO, X::H_PRACTICE_UNDO),
+        def(I::EscuelaGravity, m(ModeId::Escuela), O, COACH_GRAVITY, 0, X::S_GRAVITY, X::H_COACH_GRAVITY),
     ]
 };
 

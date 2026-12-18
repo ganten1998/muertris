@@ -16,6 +16,7 @@ pub use game_handling;
 
 pub mod clock;
 mod codec;
+pub mod finesse;
 pub mod i18n;
 pub mod modes;
 pub mod records;

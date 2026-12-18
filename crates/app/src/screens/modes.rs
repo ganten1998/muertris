@@ -1,6 +1,6 @@
-//! Mode select and the mode's intro page (DESIGN.md 8.3): the eight modes with their descriptions and bests; then
+//! Mode select and the mode's intro page (DESIGN.md 8.3): the nine modes with their descriptions and bests; then
 //! one mode's description, its variants as chips, its options, whether the run counts on the standard board, the
-//! best on this board, and Start.
+//! best on this board, and Start (the coach's: the program a run plays now and how its keys read, 7.13).
 
 use game_play::modes::{mode, modes, short_description, ModeId};
 use game_play::records::BoardKey;
@@ -133,6 +133,14 @@ pub fn intro_items(app: &App) -> Vec<Item> {
                         }
                         v.push(Item::note(d).centred());
                     }
+                    // (the coach: the program a run would play now, and how its keys read and count; it has no
+                    // records)
+                    2 if m == ModeId::Escuela => {
+                        let half = app.save.settings.rules().half_turns;
+                        let line = crate::coach::program_line(lang, app.save.coach.book(half));
+                        v.push(Item::small(line).centred());
+                    }
+                    3 if m == ModeId::Escuela => v.push(Item::small(text(lang, Str::CoachHelp))),
                     2 => {
                         let standard = app.save.settings.is_standard_for(m);
                         v.push(
@@ -223,6 +231,6 @@ mod tests {
             let want = mode(m).options.len() - usize::from(play::variant_setting(m).is_some()) + variants + 1;
             assert_eq!(options, want, "{m:?}");
         }
-        assert_eq!(select_items(&app).len(), 16);
+        assert_eq!(select_items(&app).len(), 2 * ModeId::ALL.len());
     }
 }

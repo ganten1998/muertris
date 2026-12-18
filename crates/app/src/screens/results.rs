@@ -24,6 +24,30 @@ pub struct Finished {
     pub rank: Option<usize>,
     /// The run's replay, when it plays the run back (not after a practice undo).
     pub replay: Option<Replay>,
+    /// The coach's drills (Escuela).
+    pub coach: Option<CoachResult>,
+}
+
+/// What the results show of the coach's run (DESIGN.md 7.13): drills done of the program's, how many with the
+/// fewest keys, and the three places missed most with their keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoachResult {
+    pub done: usize,
+    pub drills: usize,
+    pub fewest: usize,
+    /// (place, mistakes, its fewest keys)
+    pub missed: Vec<(u8, u16, game_play::finesse::Keys)>,
+    /// The keys are named for a controller.
+    pub pad: bool,
+}
+
+impl CoachResult {
+    pub fn of(s: &game_play::session::Session, pad: bool) -> Option<CoachResult> {
+        let c = s.coach()?;
+        let missed =
+            c.top_mistakes(3).into_iter().filter_map(|(spot, n)| Some((spot, n, s.coach_keys(spot)?))).collect();
+        Some(CoachResult { done: c.done.len(), drills: c.program.drills.len(), fewest: c.fewest_count(), missed, pad })
+    }
 }
 
 /// The four buttons, counted from the first of them (the items end with them).
@@ -39,9 +63,12 @@ pub fn title(app: &App) -> String {
     play::mode_name(app.lang, m).to_string()
 }
 
-/// The big number: what the mode's board ranks by.
+/// The big number: what the mode's board ranks by (the coach's: its drills with the fewest keys, of those done).
 fn big(app: &App, f: &Finished) -> String {
     let o = &f.outcome;
+    if let Some(c) = &f.coach {
+        return format!("{}/{}", c.fewest, c.done);
+    }
     match mode(o.mode).metric {
         Metric::TimeLow | Metric::SurvivalHigh => Num::clock_ms(o.time).as_str().to_string(),
         Metric::ScoreHigh => Num::of_u64(o.score).as_str().to_string(),
@@ -56,6 +83,13 @@ fn stat_lines(app: &App, f: &Finished) -> String {
     let l = app.lang;
     let s = &f.stats;
     let mut v: Vec<String> = Vec::new();
+    if let Some(c) = &f.coach {
+        // (the coach's: its time, the drills of the program, the keys a piece)
+        v.push(format!("{} {}", text(l, Str::StatTime).to_lowercase(), Num::clock_ms(s.time).as_str()));
+        v.push(format!("{} {}/{}", text(l, Str::CoachDrills), c.done, c.drills));
+        v.push(format!("{} {}", text(l, Str::StatKpp).to_lowercase(), Num::hundredths(s.kpp_x100()).as_str()));
+        return v.join(ui::SEP);
+    }
     v.push(format!("{} {}", text(l, Str::StatTime).to_lowercase(), Num::clock_ms(s.time).as_str()));
     v.push(format!("{} {}", text(l, Str::StatLines).to_lowercase(), s.lines));
     v.push(format!("{} {}", text(l, Str::Pieces).to_lowercase(), s.pieces));
@@ -89,6 +123,17 @@ pub fn items(app: &App) -> Vec<Item> {
     };
     v.push(Item::heading(text(l, end)).centred());
     v.push(Item::big(big(app, f)));
+    if let Some(c) = &f.coach {
+        v.push(Item::small(text(l, Str::CoachWithFewest)).centred());
+        if !c.missed.is_empty() {
+            let b = &app.save.settings.bindings;
+            let mut lines = vec![text(l, Str::CoachMostMissed).to_string()];
+            for (spot, n, k) in &c.missed {
+                lines.push(crate::coach::missed_line(b, *spot, *n, k, c.pad));
+            }
+            v.push(Item::note(lines.join("\n")).centred());
+        }
+    }
     match f.rank {
         Some(0) => v.push(Item::heading(text(l, Str::NewBest)).centred()),
         Some(k) => v.push(Item::note(format!("{}{}", text(l, Str::Rank), k + 1)).centred()),

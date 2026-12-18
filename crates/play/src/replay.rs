@@ -241,7 +241,7 @@ mod tests {
         extra.push(0);
         assert_eq!(Replay::decode(&extra), None);
         let mut bad_mode = out.clone();
-        bad_mode[MODE_AT] = 8;
+        bad_mode[MODE_AT] = ModeId::ALL.len() as u8;
         assert_eq!(Replay::decode(&bad_mode), None);
         let mut bad_action = out.clone();
         let last = bad_action.len() - 1;
