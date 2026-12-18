@@ -125,6 +125,11 @@ signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `
   game makes it Back in the menus, the pause in play (Esc again resumes), the cancel of a key capture, and Leave on
   the Title. The two-finger swipe still leaves. On an older Grimoire Esc still leaves the app, which runs
   `app_stop` and suspends a run (8.7). Pause is also F1 and P (and Start on a pad).
+- **A2 for play** on a Grimoire that honours the manifest's `spec.quick_refresh: true` (Grimoire issue #599,
+  PR #601): a fast pass whose changed part is black and white before and after goes out as A2 on the Kindle,
+  8 frames (94 ms) against DU's 16 (188 ms) at room temperature, so the next frame waits half as long. Play draws
+  only 0 and 255 (the tests hold it), so a move, a rotation and a fall go out as A2; a pass that changes text in
+  grays (the score after a clear) stays DU, as do the menus. A Grimoire without the key ignores it.
 - **Kindle: Settings > Shortcuts must be on.** On a Kindle a paired keyboard or controller is read only while
   Settings > Shortcuts is on; with it off the app gets no keys. The help screen says so.
 - **No autorepeat** reaches the app from the Kindle or the Supernote (value-2 events are dropped, and the
@@ -2612,7 +2617,8 @@ own issue and branch.
    the last fast refresh has ended, so passes never queue behind each other. The app's pace setting could then go to
    its least on any panel (50 ms where the host's floor allows it, 8.5).
 4. **A2 for binary apps.** A manifest hint (`spec.panel: binary`) or a kit call asking for A2 on fast passes of
-   an app whose play screen is pure black and white: about 94 ms a refresh instead of DU's 188.
+   an app whose play screen is pure black and white: about 94 ms a refresh instead of DU's 188. Proposed as
+   Grimoire issue #599 (PR #601) with the key `spec.quick_refresh`, which the manifest now sets (2026-12-18).
 5. **Hold the clean.** A kit call `clean_hold(on)` that keeps the clean of fast refreshes back while on (the
    pulse does this now by changing a few pixels every pass).
 6. **Releases on detach.** When a keyboard or controller goes away, send the app a release for every key or

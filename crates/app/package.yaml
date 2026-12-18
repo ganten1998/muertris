@@ -21,3 +21,4 @@ spec:
   icon_size: <computed>
   status_bar: false
   back_key: app
+  quick_refresh: true
