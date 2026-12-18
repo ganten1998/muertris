@@ -2510,6 +2510,13 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
   built from the tree) holds pace 50 to pace 100 event for event on the hosts whose floor is 100, and to passes 50
   to 79 ms apart where it is 50, and plays `device.txt` on a computer's screen (a floor of 8, a loop that wakes
   every millisecond, a panel whose refreshes take no time, `Panel::instant`: 8.5 rule 4).
+- **Time on a device**: with `HOST_SIM_WALL` set, each call prints the time it took on the machine running the
+  simulator (`wall EXPORT FUEL COMMANDS MICROSECONDS`, and `wall render 0 0 MICROSECONDS` for the drawing of a
+  pass's commands). The simulator built for `armv7-unknown-linux-musleabihf` runs on the Kindle Scribe itself, the
+  engine Grimoire runs apps with: on 2026-12-18, `device.txt` with 0.3.8 took 2.05 ms a play pass on average (25 ms
+  at most, about 0.73M fuel: some 350,000 fuel a ms, far faster than the slow devices above) and its commands 2.1 ms
+  to draw. Grimoire's whole pass there was about 37 ms, most of it its own copy, white fill and compare of the
+  4.6-megapixel screen, not the app.
 - **Copied from Grimoire**: a few host functions are mirrored line for line so the numbers match: `line_in_reach`,
   `read_mem` and `write_mem` (`rust/src/wasmhost.rs`), `line_charge` and the kit's metric ids and text roles
   (`rust/src/kithost.rs`), and the engine setup and import tables (`rust/src/apphost.rs`, `kithost.rs`
