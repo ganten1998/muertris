@@ -88,20 +88,23 @@ impl std::fmt::Display for Refresh {
 pub struct Panel {
     pub screen: Rect,
     pub log: Vec<Refresh>,
+    /// A computer's screen: a refresh shows at once and is never busy, so nothing queues.
+    pub instant: bool,
 }
 
 impl Panel {
     pub fn new(screen: Rect) -> Panel {
-        Panel { screen, log: Vec::new() }
+        Panel { screen, log: Vec::new(), instant: false }
     }
 
     /// Sends a refresh of `rect` in `mode` at `now`: it starts once every refresh it overlaps that is still busy has
-    /// ended (the driver's queue), and is busy for its mode's time.
+    /// ended (the driver's queue), and is busy for its mode's time (none on an instant screen).
     pub fn send(&mut self, rect: Rect, mode: Mode, now: u64) -> Refresh {
         let rect = if mode == Mode::Full { self.screen } else { rect.intersect(self.screen) };
         let start =
             self.log.iter().filter(|r| r.end > now && r.rect.overlaps(rect)).map(|r| r.end).max().unwrap_or(now);
-        let r = Refresh { mode, rect, sent: now, start, end: start + mode.busy_ms() };
+        let busy = if self.instant { 0 } else { mode.busy_ms() };
+        let r = Refresh { mode, rect, sent: now, start, end: start + busy };
         self.log.push(r);
         r
     }

@@ -193,15 +193,19 @@ strings! {
         "Un borde ornamentado alrededor de los menús: una verja de hierro, las ventanas y columnas de una catedral, \
          o tracería de piedra.";
     S_PACE: "Screen pace", "Ritmo de pantalla";
-    H_PACE: "How often a part of the screen may change. Raise it if moves arrive in bursts. 50 ms needs a Grimoire \
-             that allows it; on one that does not, it plays as 100.",
-        "Cada cuánto puede cambiar una parte de la pantalla. Súbelo si los movimientos llegan a saltos. 50 ms \
-         necesita un Grimoire que lo permita; en uno que no, funciona como 100.";
+    H_PACE: "How often a part of an e-ink screen may change. Raise it if moves arrive in bursts. 50 ms needs a \
+             Grimoire that allows it; on one that does not, it plays as 100. A computer's screen draws every frame.",
+        "Cada cuánto puede cambiar una parte de una pantalla de tinta electrónica. Súbelo si los movimientos llegan \
+         a saltos. 50 ms necesita un Grimoire que lo permita; en uno que no, funciona como 100. La pantalla de un \
+         ordenador dibuja cada fotograma.";
     S_CLEAN_EVERY: "Screen clean", "Limpieza de pantalla";
-    H_CLEAN_EVERY: "A short rest during play that clears the marks fast drawing leaves on e-ink.",
-        "Un breve descanso al jugar que borra las marcas que deja el dibujo rápido en la tinta electrónica.";
+    H_CLEAN_EVERY: "A short rest during play that clears the marks fast drawing leaves on e-ink. Never on a \
+                    computer's screen.",
+        "Un breve descanso al jugar que borra las marcas que deja el dibujo rápido en la tinta electrónica. Nunca en \
+         la pantalla de un ordenador.";
     S_PULSE: "Keep the board fast", "Mantener el tablero rápido";
-    H_PULSE: "Avoids a flash while a piece hangs still.", "Evita un destello mientras una pieza está quieta.";
+    H_PULSE: "Avoids a flash on e-ink while a piece hangs still.",
+        "Evita un destello en la tinta electrónica mientras una pieza está quieta.";
     S_LANGUAGE: "Language", "Idioma";
     H_LANGUAGE: "The language of the game.", "El idioma del juego.";
     S_COUNTDOWN: "Countdown", "Cuenta atrás";

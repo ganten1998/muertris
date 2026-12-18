@@ -34,7 +34,8 @@
 //! expect gaps <MS          since the mark, every drawing pass came less than MS ms after the one before (under 150
 //!                          a requested pass stays chained to the last, so fast)
 //! expect paced MS          since the mark, no part of the play screen went again within MS ms of its last send (by
-//!                          the status line's sent=: `all` sends every part; `piece`, `pulse` and `still` none)
+//!                          the status line's sent=: `all` and `every` send every part; `piece`, `pulse` and
+//!                          `still` none)
 //! ```
 //!
 //! Inputs on lines with no time between them are read as one batch, and the host ticks once after it. Every call
@@ -278,7 +279,7 @@ fn expect(sim: &Sim, words: &[&str], rest: &str, mark: usize) -> Result<(), Stri
             for c in calls().filter(|c| c.export == "app_draw") {
                 let Some(sent) = c.status.split(' ').find_map(|f| f.strip_prefix("sent=")) else { continue };
                 match sent {
-                    "all" => {
+                    "all" | "every" => {
                         last.clear();
                         all = Some(c.at);
                     }

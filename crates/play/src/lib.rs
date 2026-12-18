@@ -26,3 +26,4 @@ pub mod score;
 pub mod session;
 pub mod settings;
 pub mod stats;
+pub mod taps;

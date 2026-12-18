@@ -1,11 +1,14 @@
 //! The tap meter (Settings > Handling, DESIGN.md 6.2): how long the player's taps of Left and Right last, beside
-//! DAS. Counted in frames, a tap shorter than DAS never slides, so the meter shows the newest taps, the longest, how
-//! many are as long as DAS, and offers the shortest DAS longer than every one (Set DAS to). The keys bound to Left
-//! and Right measure, timed as play times its keys (the host's time of each key when it gives one); Esc and the
-//! other menu keys work the panel. The taps are kept until Clear or the app quits.
+//! DAS. Counted in frames, a tap shorter than DAS never slides. Taps made on their own run shorter than taps in play
+//! (the owner's, 2026-12-17: often under 30 ms here, 45 to 107 ms in play), so the meter reads play: the saved runs'
+//! taps, slips counted with them (`game_play::taps`), at the moment it opens. It shows the longest of them, how many
+//! are as long as DAS, and offers the shortest DAS longer than every one (Set DAS to). Taps made here, by the keys
+//! bound to Left and Right timed as play times its keys (the host's time of each key when it gives one), only show:
+//! they are kept until Clear or the app quits. Esc and the other menu keys work the panel.
 
 use game_play::clock::GameClock;
 use game_play::settings::{setting_def, PlayAction, SettingId};
+use game_play::taps::Taps;
 
 use crate::abi::{role, Host};
 use crate::keys::{self, menu_key, MenuKey};
@@ -23,13 +26,15 @@ const SHOWN: usize = 8;
 /// The widest the panel is.
 const METER_W: i32 = 1_000;
 
-/// The taps measured, and the keys of Left and Right down now.
+/// The taps measured here, the keys of Left and Right down now, and the taps in play.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Meter {
     /// Each key down now and when it went down (the app's clock, ms).
     down: Vec<(u16, u32)>,
     /// The newest taps' lengths in ms, oldest first.
     pub taps: Vec<u32>,
+    /// The saved runs' taps, read when the meter opened.
+    pub play: Taps,
 }
 
 impl Meter {
@@ -56,14 +61,9 @@ impl Meter {
         true
     }
 
-    pub fn longest(&self) -> Option<u32> {
-        self.taps.iter().copied().max()
-    }
-
-    /// How many taps are as long as a DAS of `das_ms`, counted in frames: those that may slide.
-    pub fn reaching(&self, das_ms: u32) -> usize {
-        let frames = game_handling::frames_of(das_ms as u64 * 1_000);
-        self.taps.iter().filter(|&&t| t as u64 * game_handling::FRAME_HZ >= frames * 1_000).count()
+    /// The DAS offered: the shortest longer than every tap in play, slips included (none before a run is saved).
+    pub fn offer(&self) -> Option<u32> {
+        self.play.longest().map(das_over)
     }
 }
 
@@ -82,22 +82,38 @@ pub fn das_over(ms: u32) -> u32 {
 enum Part {
     Title,
     Help,
-    Taps,
-    Longest,
+    /// No run saved yet.
+    NoPlay,
+    /// The longest tap in play, of how many.
+    Play,
+    /// The slips: how many, the longest.
+    Slips,
     Verdict,
     Set(u32),
+    /// The taps made here.
+    Here,
     Clear,
     Back,
 }
 
 fn parts(app: &App) -> Vec<Part> {
-    let mut v = vec![Part::Title, Part::Help, Part::Taps];
-    if let Some(max) = app.meter.longest() {
-        v.extend([Part::Longest, Part::Verdict]);
-        let to = das_over(max);
-        if to != app.save.settings.get(SettingId::Das) {
-            v.push(Part::Set(to));
+    let m = &app.meter;
+    let mut v = vec![Part::Title, Part::Help];
+    match m.offer() {
+        None => v.push(Part::NoPlay),
+        Some(to) => {
+            v.push(Part::Play);
+            if !m.play.slips.is_empty() {
+                v.push(Part::Slips);
+            }
+            v.push(Part::Verdict);
+            if to != app.save.settings.get(SettingId::Das) {
+                v.push(Part::Set(to));
+            }
         }
+    }
+    v.push(Part::Here);
+    if !m.taps.is_empty() {
         v.push(Part::Clear);
     }
     v.push(Part::Back);
@@ -120,23 +136,36 @@ pub fn items(app: &App) -> Vec<Item> {
                 enabled: true,
             },
             Part::Help => Item::small(text(lang, Str::MeterHelp)).centred(),
-            Part::Taps if m.taps.is_empty() => Item::note(text(lang, Str::MeterNone)).centred(),
-            Part::Taps => {
-                let shown: Vec<String> = m.taps.iter().rev().take(SHOWN).rev().map(|t| t.to_string()).collect();
-                Item::note(format!("{} {} ms", text(lang, Str::MeterTaps), shown.join(" "))).centred()
+            Part::NoPlay => Item::note(text(lang, Str::MeterNoPlay)).centred(),
+            Part::Play => {
+                let max = m.play.longest().unwrap_or(0);
+                let n = m.play.count();
+                Item::note(format!("{} {n} {}: {max} ms", text(lang, Str::MeterPlay), text(lang, Str::MeterTapsNoun)))
+                    .centred()
             }
-            Part::Longest => {
-                let max = m.longest().unwrap_or(0);
-                Item::note(format!("{} {}: {max} ms", text(lang, Str::MeterLongest), m.taps.len())).centred()
+            Part::Slips => {
+                let max = m.play.longest_slip().unwrap_or(0);
+                let n = m.play.slips.len();
+                Item::note(format!(
+                    "{} {n}, {} {max} ms",
+                    text(lang, Str::MeterSlips),
+                    text(lang, Str::MeterSlipLongest)
+                ))
+                .centred()
             }
             Part::Verdict => {
-                let reach = m.reaching(das);
+                let reach = m.play.reaching(das);
                 let words = if reach == 0 {
                     format!("{das_words} {}", text(lang, Str::MeterUnder))
                 } else {
-                    format!("{} {das_words}: {reach} / {}", text(lang, Str::MeterReach), m.taps.len())
+                    format!("{} {das_words}: {reach} / {}", text(lang, Str::MeterReach), m.play.count())
                 };
                 Item::note(words).centred()
+            }
+            Part::Here if m.taps.is_empty() => Item::small(text(lang, Str::MeterNone)).centred(),
+            Part::Here => {
+                let shown: Vec<String> = m.taps.iter().rev().take(SHOWN).rev().map(|t| t.to_string()).collect();
+                Item::small(format!("{} {} ms", text(lang, Str::MeterTaps), shown.join(" "))).centred()
             }
             Part::Set(to) => {
                 Item::button(format!("{} {}", text(lang, Str::MeterSet), field_words(lang, das_def, to)), true)
@@ -147,8 +176,10 @@ pub fn items(app: &App) -> Vec<Item> {
         .collect()
 }
 
-/// Opens the meter from the Handling page, its focus on Back (or on Set DAS to, once there are taps).
+/// Opens the meter from the Handling page, its focus on Set DAS to when it is offered (else Back), and reads the
+/// saved runs' taps.
 pub fn open(app: &mut App) {
+    app.meter.play = Taps::of(app.save.replays.ids().filter_map(|(id, _)| app.save.replays.get(id)));
     app.pos[Screen::Meter as usize] = Pos::PRIMARY;
     app.go(Screen::Meter);
 }
@@ -178,7 +209,7 @@ pub fn key(app: &mut App, host: &mut dyn Host, code: u16, down: bool, at: u32) -
         if !app.meter.key(code, down, t) {
             return 0;
         }
-        // (a new tap may bring Set DAS to: the focus goes to it)
+        // (a new tap may bring Clear: the focus goes back to the first button)
         app.pos[Screen::Meter as usize] = Pos::PRIMARY;
         return 1;
     }
@@ -220,7 +251,8 @@ fn on(app: &mut App, ev: Ev) -> i32 {
                 1
             }
             Some(Part::Clear) => {
-                app.meter = Meter::default();
+                app.meter.taps.clear();
+                app.meter.down.clear();
                 app.pos[Screen::Meter as usize] = Pos::PRIMARY;
                 1
             }
@@ -264,19 +296,21 @@ mod tests {
     }
 
     #[test]
-    fn the_das_offered_is_the_shortest_in_frames_longer_than_every_tap() {
+    fn the_das_offered_is_the_shortest_in_frames_longer_than_every_tap_in_play() {
         // (a tap under six frames, 100 ms, is under DAS 100; one of 100 ms needs seven, 117 ms. Five frames are
         // 83.3 ms, which the setting names 83)
         for (tap, das) in [(10, 50), (49, 50), (50, 67), (66, 67), (67, 83), (83, 83), (91, 100), (99, 100), (100, 117)]
         {
             assert_eq!(das_over(tap), das, "a tap of {tap} ms");
-            let m = Meter { down: Vec::new(), taps: vec![tap] };
-            assert_eq!(m.reaching(das), 0, "a tap of {tap} ms is under DAS {das}");
+            let play = Taps { taps: vec![tap], slips: Vec::new(), slides: 0 };
+            assert_eq!(play.reaching(das), 0, "a tap of {tap} ms is under DAS {das}");
         }
         // (DAS's range holds it)
         assert_eq!(das_over(600), 500);
-        // (DAS 70 counts five frames, 83.3 ms: a tap of 84 ms reaches it, one of 83 does not)
-        let m = Meter { down: Vec::new(), taps: vec![57, 64, 83, 84, 99, 100, 101] };
-        assert_eq!((m.reaching(70), m.reaching(84), m.reaching(100), m.reaching(117)), (4, 2, 2, 0));
+        // The offer reads play, slips included, never the taps made here.
+        let mut m = Meter { down: Vec::new(), taps: vec![20, 25], play: Taps::default() };
+        assert_eq!(m.offer(), None);
+        m.play = Taps { taps: vec![40, 73], slips: vec![107, 69], slides: 9 };
+        assert_eq!(m.offer(), Some(117));
     }
 }

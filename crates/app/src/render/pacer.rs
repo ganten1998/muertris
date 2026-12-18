@@ -24,6 +24,11 @@
 //! The pace is Screen pace held to the host's floor for asked-for passes (`effective_pace`: 50 on a host whose
 //! floor is 100 is 100 in every respect), and a live run asks for its passes a frame apart: 100 ms, or the pace
 //! when that is shorter (`frame_ms`: 50 on a host whose floor is 50), so a zone due at its pace has a pass to go in.
+//!
+//! All of that is for a panel. On a screen that shows each frame as soon as it is sent (a computer's: a host whose
+//! floor is under `FLOOR_MIN_MS`, `instant`), every pass sends every zone that changed (`Plan::Every`), nothing
+//! settles and no mark pulses, and a live run asks for its passes at the host's floor, Screen pace aside: the
+//! screen's own refresh (8 ms at 120 Hz). The owner, 2026-12-17: "we need desktop to be unfettered".
 
 /// The zones, in the order they are sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +52,8 @@ impl Zone {
 pub enum Plan {
     /// Every zone from its target: the first pass of a screen, a new layout, the end of a run.
     All,
+    /// Every zone from its target, on an instant screen: nothing settles after it.
+    Every,
     /// This zone from its target, the others as shown.
     Send(Zone),
     /// The board from its target (the piece with its ghost), the other zones as shown: a pass a key brought.
@@ -74,6 +81,8 @@ pub struct Input {
     pub pulse: bool,
     /// The pass a key brought, on a host that refreshes it fast.
     pub keyed: bool,
+    /// The host's screen shows each frame as soon as it is sent (`instant`).
+    pub instant: bool,
 }
 
 /// The pass a live run asks for at a pace of 100 ms or more (a frame), and the one after a pass that drew
@@ -85,17 +94,25 @@ pub const SETTLE_MS: u32 = 300;
 /// The host's floor for asked-for passes (`request_redraw` holds a shorter request to it) on a Grimoire that does
 /// not say, and the most the game takes a host's answer for.
 pub const FLOOR_MS: u32 = 100;
-/// The least floor the game takes a host's answer for: the Supernote port's (Grimoire #542).
+/// The least floor of a panel: the Supernote port's (Grimoire #542). A floor under it is an instant screen's.
 pub const FLOOR_MIN_MS: u32 = 50;
+/// The least floor the game takes a host's answer for: a screen of 250 Hz.
+pub const FLOOR_INSTANT_MIN_MS: u32 = 4;
 
-/// The host's floor from what its metric `REDRAW_MIN` (52) answers: the answer from 50 to 100 ms, else 100 (an
-/// older Grimoire answers -1, and its floor is 100).
+/// The host's floor from what its metric `REDRAW_MIN` (52) answers: the answer from 4 to 100 ms, else 100 (an
+/// older Grimoire answers -1, and its floor is 100). Under 50 it is a computer's screen's refresh (`instant`).
 pub const fn host_floor(answer: i32) -> u32 {
-    if answer >= FLOOR_MIN_MS as i32 && answer <= FLOOR_MS as i32 {
+    if answer >= FLOOR_INSTANT_MIN_MS as i32 && answer <= FLOOR_MS as i32 {
         answer as u32
     } else {
         FLOOR_MS
     }
+}
+
+/// A host whose floor is under a panel's least shows each frame as soon as it is sent: a computer's screen, where
+/// the game draws at the screen's own refresh, every zone that changed each pass.
+pub const fn instant(floor: u32) -> bool {
+    floor < FLOOR_MIN_MS
 }
 
 /// The pace play keeps: Screen pace, never under the host's floor. So a pace of 50 on a host that holds requests to
@@ -148,6 +165,10 @@ pub const fn pulse_marks(pace_ms: u32) -> usize {
 
 /// The plan of one pass: a pure function of what the pacer remembers and what the pass knows.
 pub fn plan(p: &Pacer, i: &Input) -> Plan {
+    // An instant screen: every zone that changed, at every pass (the first draws them all).
+    if i.instant {
+        return if i.first || i.differs.iter().any(|&d| d) { Plan::Every } else { Plan::Still };
+    }
     if i.first {
         return Plan::All;
     }
@@ -202,7 +223,7 @@ impl Pacer {
             self.drawn_at = Some(now);
         }
         match plan {
-            Plan::All => self.sent_at = [Some(now); ZONES],
+            Plan::All | Plan::Every => self.sent_at = [Some(now); ZONES],
             Plan::Send(z) => self.sent_at[z as usize] = Some(now),
             // (the board went whole, its ghost with its piece: the pace holds its next send)
             Plan::Piece => self.sent_at[Zone::Board as usize] = Some(now),
@@ -235,7 +256,36 @@ mod tests {
     use super::*;
 
     fn input(differs: [bool; ZONES], now: u32) -> Input {
-        Input { differs, now, pace: 200, live: true, first: false, pulse: true, keyed: false }
+        Input { differs, now, pace: 200, live: true, first: false, pulse: true, keyed: false, instant: false }
+    }
+
+    #[test]
+    fn an_instant_screen_sends_every_zone_that_changed_at_every_pass_and_nothing_settles() {
+        // (a floor under 50 is a computer's screen's refresh; an answer outside 4..=100 is an older host's 100)
+        for (answer, floor) in
+            [(8, 8), (16, 16), (4, 4), (49, 49), (50, 50), (100, 100), (3, 100), (101, 100), (-1, 100)]
+        {
+            assert_eq!(host_floor(answer), floor, "an answer of {answer}");
+        }
+        assert!(instant(8) && instant(49) && !instant(50) && !instant(100));
+        let mut p = Pacer::default();
+        let i = |differs: [bool; ZONES], now: u32| Input { instant: true, pace: 8, ..input(differs, now) };
+        // The first pass draws everything, and the next pass is due at the floor: nothing settles.
+        assert_eq!(plan(&p, &Input { first: true, ..i(NONE, 0) }), Plan::Every);
+        p.apply(Plan::Every, 0, 8);
+        assert!(!p.settling);
+        assert_eq!(p.next_ms(0, 8), 8);
+        // Every zone that changed goes at every pass, however soon after the last; nothing pulses.
+        let mut two = NONE;
+        two[Zone::Board as usize] = true;
+        two[Zone::Stats as usize] = true;
+        assert_eq!(plan(&p, &i(two, 1)), Plan::Every);
+        assert_eq!(plan(&p, &i(NONE, 9)), Plan::Still);
+        assert_eq!(plan(&p, &Input { keyed: true, ..i(two, 10) }), Plan::Every);
+        // (the end of a run, no longer live, still shows)
+        assert_eq!(plan(&p, &Input { live: false, ..i(ALL, 20) }), Plan::Every);
+        p.apply(Plan::Every, 20, 8);
+        assert_eq!((p.marks, p.sent_at), (0, [Some(20); ZONES]));
     }
 
     const ALL: [bool; ZONES] = [true; ZONES];
@@ -333,12 +383,12 @@ mod tests {
         assert_eq!(p.next_ms(20, 200), SETTLE_MS - 31);
     }
 
-    /// The host's floor is its metric's answer from 50 to 100 ms, else 100; the pace is held to it, and a frame is
-    /// 100 ms or the pace when that is shorter.
+    /// The host's floor is its metric's answer from 4 to 100 ms, else 100 (under 50, a computer's screen); the pace
+    /// is held to it, and a frame is 100 ms or the pace when that is shorter.
     #[test]
     fn the_pace_is_held_to_the_host_s_floor_and_a_frame_to_the_pace() {
-        assert_eq!([50, 75, 100].map(host_floor), [50, 75, 100]);
-        assert_eq!([-1, 0, 30, 49, 101, 1_000].map(host_floor), [FLOOR_MS; 6]);
+        assert_eq!([4, 8, 30, 49, 50, 75, 100].map(host_floor), [4, 8, 30, 49, 50, 75, 100]);
+        assert_eq!([-1, 0, 3, 101, 1_000].map(host_floor), [FLOOR_MS; 5]);
         assert_eq!(effective_pace(50, host_floor(50)), 50);
         assert_eq!(effective_pace(50, host_floor(100)), 100);
         assert_eq!(effective_pace(50, host_floor(-1)), 100);

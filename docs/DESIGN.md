@@ -1764,6 +1764,15 @@ either, so their replays and suspended runs end on their digests; a version befo
 0.3.7's engine 5 counts DAS, ARR and DCD in whole frames (6.2); engines 2 to 4 count microseconds as they were
 recorded, and a version before 0.3.7 refuses engine 5's replays and suspended runs.
 
+**Taps in play** (`taps`, 0.3.8). The tap meter (8.3) reads the kept replays' taps of Left and Right: a hold of
+one direction (its press and release, the other direction not held meanwhile: auto shift follows the newer, 6.2)
+let go before it charged is a **tap**; one that charged (DAS after the press as the run's engine counts it,
+`charge_at`: frames from engine 5, microseconds before), was let go within 50 ms of the charge and was followed
+within 600 ms by a press the other way with no hard drop between is a **slip**, a tap that ran past DAS and whose
+slide was taken back; any other hold that charged is a **slide**. The meter offers the shortest DAS longer than every
+tap and slip. Taps made on their own run shorter than taps in play (the owner's, 2026-12-17: often under 30 ms on
+the meter, 45 to 107 ms in play, slips 55 to 107 ms), so the offer reads play only.
+
 ### 7.10 Settings (ids are stable forever)
 
 Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `set`.
@@ -1976,7 +1985,7 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 | Settings | rows: Handling, Rules, Looks, Screen, Controls, General, About | menu keys | each page |
 | Settings page | rows from `setting_defs()` for the page: a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number in milliseconds is its label and a kit `field` with the value and "ms" ("0 ms (Instant)" for ARR's 0; DAS, ARR and DCD add the frames they count, "100 ms (6 frames)"): Enter, South or a tap opens the number pad, a digit typed opens it with that digit; another number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); on Handling, a Tap meter row under DAS's help; "Reset this page" at the foot | menu keys, digits | back, Number pad, Tap meter |
 | Number pad | a centred panel: the setting's name, a field with the digits typed and "ms", and the frames for DAS, ARR and DCD (empty: the value as it was, muted), the range under it ("From 50 to 500 ms"; "Out of range: 50 to 500 ms" after a refused OK), the keys 1 to 9, Delete, 0, OK in a grid of three, Cancel across the foot, a line on the keys | digits, Backspace, Enter, Esc; arrows or the D-pad, Space or South presses, West deletes, Start sets, East cancels; tap a key, tap the field to empty it | back where it was opened, the value set on OK (refused out of its range: the pad stays) |
-| Tap meter | a centred panel: "Tap meter", what it does, the newest taps of Left and Right in ms (eight shown, twenty kept), the longest and how many taps, then DAS beside them ("DAS 100 ms (6 frames) is longer than every tap", or "Taps as long as DAS 70 ms (5 frames): 4 / 12"), "Set DAS to 117 ms (7 frames)" (the shortest DAS, counted in frames, longer than every tap, held to 50..500; shown when it differs from DAS, the focus on it), Clear the taps, Back. A tap is a press and its release of a key bound to Left or Right, timed by the host's time of each key when it gives one (8.2), else when it is read; a key down again before its release is one tap, and a press over 2 s is none | keys bound to Left and Right measure; Esc, Backspace and the other menu keys work the panel; tap a button | back to Handling, DAS set on Set DAS to |
+| Tap meter | a centred panel: "Tap meter", what it does, then the taps in play, read from the kept replays when it opens (7.9, "Taps in play"): "In play, the longest of 31 taps: 67 ms", the slips when there are any ("Slides let go at once and taken back: 6, the longest 67 ms"), DAS beside them ("DAS 100 ms (6 frames) is longer than every tap", or "Taps as long as DAS 50 ms (3 frames): 9 / 31"), "Set DAS to 83 ms (5 frames)" (the shortest DAS, counted in frames, longer than every tap and slip in play, held to 50..500; shown when it differs from DAS, the focus on it), or with no run kept "No runs saved yet: play one, then come back."; then the taps made here, small (eight shown, twenty kept; they offer nothing), Clear the taps when there are any, Back. A tap made here is a press and its release of a key bound to Left or Right, timed by the host's time of each key when it gives one (8.2), else when it is read; a key down again before its release is one tap, and a press over 2 s is none | keys bound to Left and Right measure; Esc, Backspace and the other menu keys work the panel; tap a button | back to Handling, DAS set on Set DAS to |
 | Controls | one row per PlayAction with four chips: key 1, key 2, pad 1, pad 2 (key names; empty shows "-"); Reset to defaults | Enter or tap a chip: capture | Capture |
 | Capture | a centred panel: "Press a key or button for Rotate right", the slot's key now, what the capture does, Clear and Cancel (neither focused: every key binds); the next key pressed is bound (any key, Backspace too); pressing the key already in the slot clears it; 6 s of nothing cancels | any key; tap | Controls, with a toast when a key moved from another action |
 | Help | how to leave (two-finger swipe up, or Esc), the default keys, "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller", "Some Bluetooth keyboards and controllers pair only with Grimoire 2.4 or later", "Shift and Ctrl alone do not reach apps yet: use C and Z", the modes in a sentence each, "No sound: the devices have no speaker for apps" | menu keys | back |
@@ -2129,8 +2138,8 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
 1. **Play draws on asked-for passes only.** While a run is live (countdown or playing) the app calls
    `request_redraw` in every pass for a **frame** on: 100 ms, or the run's pace when that is shorter
    (`pacer::frame_ms`). The run's **pace** is Screen pace held to the host's floor for asked-for passes (2.5), read
-   in every play pass as kit metric 52 `REDRAW_MIN`: an answer from 50 to 100 is the floor, anything else (an older
-   Grimoire's -1) is 100 (`pacer::host_floor`, `effective_pace`). So Screen pace 50 is a frame of 50 only on a host
+   in every play pass as kit metric 52 `REDRAW_MIN`: an answer from 4 to 100 is the floor, anything else (an older
+   Grimoire's -1) is 100 (`pacer::host_floor`, `effective_pace`); under 50 the screen is a computer's (rule 4). So Screen pace 50 is a frame of 50 only on a host
    whose floor is 50 (the Supernote port after Grimoire #542), and plays exactly as 100 on any other: the same
    requests, plans and drawing, pass for pass. Every other pace is a frame of 100, as before. Keys return 0 (rule 0
    aside), and each pass is refreshed `Fast`, never `Ui`, so no thirtieth-refresh flash during play. The margin is
@@ -2197,6 +2206,18 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    host's clean runs; then play resumes. The rest starts with the first event after that clear, a key or a pass,
    whichever comes first (a key is looked at before it is played, and is then not played), not a pass later. "Keep the board fast" off turns the pulse off (the host will then clean
    the board whenever it rests 150 ms).
+4. **A computer's screen draws every frame** (0.3.8; the owner, 2026-12-17: "we need desktop to be unfettered").
+   Rules 0 to 3 are a panel's. A host whose floor is under 50 ms (`pacer::instant`: Grimoire's desktop answers
+   its display's frame, 8 ms at 120 Hz) shows each frame as soon as it is sent and wears nothing, so there: a live
+   run asks for its next pass at the floor, Screen pace aside (`run.pace` is the floor); every pass sends every
+   zone that changed (`Plan::Every`; the first sends them all), nothing settles after it and no mark pulses; Screen
+   clean rests nothing; and a menu never counts a pass as fast, so it draws its grays at once and asks for no pass
+   to add them. The game is the same: it runs by the keys' own moments (2.3), so only the picture comes sooner.
+   (`a_computer_screen_plays_at_its_refresh_and_sends_every_change`; host-sim's
+   `a_computer_screen_draws_every_change_at_its_floor` plays `device.txt` at a floor of 8, with a loop that wakes
+   every millisecond and a screen that shows a refresh at once: nothing queues, a pass every 8 ms, every change sent
+   in the pass after it, and the game an older host plays. With no pulse, a pass after 150 ms with nothing to
+   change is refreshed Ui, which on a computer's screen is the same frame.)
 
 The pacer is a pure function of `(shown, target, sent_at, now, pace, live)` and is unit-tested natively: one
 zone a pass, the order, the pace per zone, the pulse rotation, the first full pass, rests. `tools/host-sim`
@@ -2487,7 +2508,8 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
   and 40 ms), and `pace.txt` (Screen pace 50) at `--redraw-min 50` and `--redraw-min 100` (and with no option, as
   every script), and at `--redraw-min 50` on both slow devices; then `tests/pace.rs` (`--ignored`: it needs the app
   built from the tree) holds pace 50 to pace 100 event for event on the hosts whose floor is 100, and to passes 50
-  to 79 ms apart where it is 50.
+  to 79 ms apart where it is 50, and plays `device.txt` on a computer's screen (a floor of 8, a loop that wakes
+  every millisecond, a panel whose refreshes take no time, `Panel::instant`: 8.5 rule 4).
 - **Copied from Grimoire**: a few host functions are mirrored line for line so the numbers match: `line_in_reach`,
   `read_mem` and `write_mem` (`rust/src/wasmhost.rs`), `line_charge` and the kit's metric ids and text roles
   (`rust/src/kithost.rs`), and the engine setup and import tables (`rust/src/apphost.rs`, `kithost.rs`
@@ -2734,6 +2756,26 @@ that touches one of these follows it, or asks the owner first.
 
 Quotes are verbatim, typos included. Square brackets mark the only edits: other games are never named in this
 repository (section 15), so a bracket says what stood there. Each entry says what the decision set.
+
+**2026-12-17, the desktop's frame rate.**
+
+> also is framerate limited heavily on the desktop version? It feels like it is but if so we need desktop to be
+> unfettered
+
+It was: Screen pace (200 ms by default) and the host's floor for asked-for passes (100 ms on the Mac) held play to
+a few frames a second, rules made for e-ink. Set (0.3.8, with Grimoire's desktop answering its display's frame): a
+computer's screen draws every frame at its own refresh, every change in the pass after it, with no pace, pulse or
+clean (8.5 rule 4).
+
+**2026-12-17, slams after the tap meter.**
+
+> It's still not great - accidental slams to wall when changing directions especially. Keep in mind, this time, it
+> happened even after using the tap tool which showed my taps as being sub 30ms often, and recommended 50ms to me.
+
+The saved runs showed why: every slam was the player's own hold charging, taps in play of 45 to 107 ms against a DAS
+of 50 or 67, while taps made on the meter ran under 30 ms. Set (0.3.8): the meter offers DAS from the taps in play,
+read from the kept replays, counting a slide let go at once and taken back as a tap that ran past DAS (7.9, "Taps
+in play"); taps made on the meter show, and offer nothing.
 
 **2026-12-17, frame-counted auto shift.** Offered, for the repeats at DAS 70: a tap meter (A), auto shift counted in
 frames as a choice (B), and a higher DAS (C):
