@@ -44,6 +44,7 @@ strings! {
     CATRINA: "Catrina", "Catrina";
     TIERRA: "Tierra", "Tierra";
     TALLER: "Taller", "Taller";
+    ESCUELA: "Escuela", "Escuela";
 
     VIGILIA_SHORT: "Level climb", "Escalada de niveles";
     CARRERA_SHORT: "Line race", "Carrera de líneas";
@@ -53,6 +54,7 @@ strings! {
     CATRINA_SHORT: "Expert trial", "Prueba experta";
     TIERRA_SHORT: "Survival", "Supervivencia";
     TALLER_SHORT: "Practice", "Práctica";
+    ESCUELA_SHORT: "Finesse coach", "Entrenador de finesse";
 
     VIGILIA_DESC: "Level climb: 15 levels of 10 lines; pieces fall faster each level.",
         "Escalada de niveles: 15 niveles de 10 líneas; las piezas caen más rápido en cada nivel.";
@@ -72,6 +74,8 @@ strings! {
         "Supervivencia: los escombros suben desde abajo, cada vez más rápido. Aguanta todo lo que puedas.";
     TALLER_DESC: "Practice: every setting applies. Choose the gravity and the rubble, undo a piece. No records.",
         "Práctica: se aplican todos los ajustes. Elige la gravedad y los escombros, deshaz una pieza. Sin récords.";
+    ESCUELA_DESC: "Finesse coach: learn the fewest keys for every spot.",
+        "Entrenador de finesse: aprende las teclas justas para cada lugar.";
 
     // Variants.
     V_150_LINES: "150 lines", "150 líneas";
@@ -90,6 +94,7 @@ strings! {
     V_STANDARD_PACE: "Standard", "Estándar";
     V_FIERCE_PACE: "Fierce", "Feroz";
     V_FREE: "Free play", "Juego libre";
+    V_DRILLS: "Drills", "Ejercicios";
 
     // Settings pages.
     PAGE_HANDLING: "Handling", "Manejo";
@@ -241,6 +246,8 @@ strings! {
     H_PRACTICE_RUBBLE: "Rows of rubble at the start.", "Filas de escombros al empezar.";
     S_UNDO: "Undo", "Deshacer";
     H_PRACTICE_UNDO: "Take back the last piece with the undo key.", "Deshaz la última pieza con la tecla de deshacer.";
+    H_COACH_GRAVITY: "None: each piece waits where it enters. Slow: one row a second.",
+        "Ninguna: cada pieza espera donde entra. Lenta: una fila por segundo.";
 
     // Choices.
     C_KICKS_STANDARD: "Standard kicks", "Rebotes estándar";
