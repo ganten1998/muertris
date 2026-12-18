@@ -90,8 +90,8 @@ fn every_piece_enters_in_the_top_two_visible_rows() {
             assert_eq!(p.spawn(v).1 + n, v as i8, "{p:?}: the box's top is the top visible row");
         }
     }
-    assert_eq!(Piece::T.spawn(VISIBLE_DEFAULT), (3, 19));
-    assert_eq!(Piece::O.spawn(VISIBLE_DEFAULT), (4, 20));
+    assert_eq!(Piece::T.spawn(VISIBLE_DEFAULT), (3, 17));
+    assert_eq!(Piece::O.spawn(VISIBLE_DEFAULT), (4, 18));
 }
 
 /// DESIGN.md 5.2's kick tables, row by row: from, to, offsets.
@@ -163,7 +163,7 @@ fn every_kick_row_is_the_table() {
 #[test]
 fn an_i_against_the_left_wall_kicks_one_column_right() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::I], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I], Board::new(), &mut log);
     assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Ccw), &mut log));
     assert_eq!(g.active(), Some(at(Piece::I, Rot::Left, 3, 19)));
     assert!(cmd(&mut g, ms(20), Command::ShiftToWall(Dir::Left), &mut log));
@@ -178,7 +178,7 @@ fn an_i_against_the_left_wall_kicks_one_column_right() {
 #[test]
 fn a_t_against_the_right_wall_kicks_one_column_left() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], Board::new(), &mut log);
     assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Ccw), &mut log));
     assert!(cmd(&mut g, ms(20), Command::ShiftToWall(Dir::Right), &mut log));
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Left, 8, 20)));
@@ -188,7 +188,7 @@ fn a_t_against_the_right_wall_kicks_one_column_left() {
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 7, 20)));
 
     // Without kicks the same turn has nowhere to go.
-    let rules = Rules { kicks: Kicks::None, ..Rules::default() };
+    let rules = Rules { kicks: Kicks::None, ..std_rules() };
     let mut g = game(rules, still(), &[Piece::T], Board::new(), &mut log);
     cmd(&mut g, ms(10), Command::Rotate(Turn::Ccw), &mut log);
     cmd(&mut g, ms(20), Command::ShiftToWall(Dir::Right), &mut log);
@@ -201,7 +201,7 @@ fn a_t_against_the_right_wall_kicks_one_column_left() {
 #[test]
 fn a_t_on_the_floor_kicks_up_a_row() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], Board::new(), &mut log);
     assert!(cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log));
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, -1)));
     log.take();
@@ -214,7 +214,7 @@ fn a_t_on_the_floor_kicks_up_a_row() {
 #[test]
 fn an_i_on_the_floor_needs_the_last_kick() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::I], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I], Board::new(), &mut log);
     cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
     assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, -2)));
     log.take();
@@ -228,7 +228,7 @@ fn a_turn_with_no_kick_that_fits_is_refused() {
     let mut log = Log::default();
     // (a one-row tunnel under a roof, open on the right: an I slides in and lies there)
     let b = board(&["..........", "######....", "..........", "##########"]);
-    let mut g = game(Rules::default(), still(), &[Piece::I], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I], b, &mut log);
     cmd(&mut g, ms(1), Command::ShiftToWall(Dir::Right), &mut log);
     cmd(&mut g, ms(2), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
     assert!(cmd(&mut g, ms(3), Command::ShiftToWall(Dir::Left), &mut log));
@@ -245,7 +245,7 @@ fn a_turn_with_no_kick_that_fits_is_refused() {
 #[test]
 fn half_turns_in_the_air_on_the_floor_and_when_off() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], Board::new(), &mut log);
     log.take();
     assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Half), &mut log));
     assert_eq!(log.take(), vec![Event::Rotated { turn: Turn::Half, kick: 0 }]);
@@ -259,7 +259,7 @@ fn half_turns_in_the_air_on_the_floor_and_when_off() {
     assert_eq!(log.take()[0], Event::Rotated { turn: Turn::Half, kick: 1 });
     assert_eq!(g.active(), Some(at(Piece::T, Rot::Half, 3, 0)));
 
-    let rules = Rules { half_turns: false, ..Rules::default() };
+    let rules = Rules { half_turns: false, ..std_rules() };
     let mut g = game(rules, still(), &[Piece::T], Board::new(), &mut log);
     log.take();
     assert!(!cmd(&mut g, ms(10), Command::Rotate(Turn::Half), &mut log));
@@ -270,7 +270,7 @@ fn half_turns_in_the_air_on_the_floor_and_when_off() {
 #[test]
 fn the_o_turns_in_place() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::O], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::O], Board::new(), &mut log);
     let cells = sorted(g.active().unwrap().cells());
     log.take();
     for (i, turn) in [Turn::Cw, Turn::Half, Turn::Ccw].into_iter().enumerate() {
@@ -290,7 +290,7 @@ fn the_o_turns_in_place() {
 #[test]
 fn shifts_stop_at_the_walls() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], Board::new(), &mut log);
     log.take();
     assert!(cmd(&mut g, ms(1), Command::Shift(Dir::Left), &mut log));
     assert!(cmd(&mut g, ms(2), Command::ShiftToWall(Dir::Left), &mut log));
@@ -310,7 +310,7 @@ fn shifts_stop_at_the_walls() {
 fn shifts_stop_at_the_stack() {
     let mut log = Log::default();
     let b = board(&["#.........", "#.........", "#........#"]);
-    let mut g = game(Rules::default(), still(), &[Piece::I], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I], b, &mut log);
     cmd(&mut g, ms(1), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
     // (the I lies on row 0, between the garbage at both ends)
     assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, -2)));

@@ -251,6 +251,7 @@ strings! {
     C_ARCADE: "Arcade", "Arcade";
     C_T_PIECE: "T piece", "Pieza T";
     C_ALL_PIECES: "All pieces", "Todas las piezas";
+    C_20_ROWS: "20 rows", "20 filas";
     C_22_ROWS: "22 rows", "22 filas";
     C_24_ROWS: "24 rows", "24 filas";
     C_OUTLINE: "Outline", "Contorno";

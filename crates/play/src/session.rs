@@ -10,8 +10,9 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use game_core::{
-    counts_frames, enters_above, keeps_early_shift, knows_arcade, Active, Board, Command, Dir, Event, Game, HeldInput,
-    Micros, Phase, Piece, RowMask, Sink, SoftDrop, Spin, Turn, ENGINE_OLDEST, ENGINE_VERSION, MS, PREVIEW_MAX,
+    counts_frames, enters_above, keeps_early_shift, knows_arcade, locks_out_whole, Active, Board, Command, Dir, Event,
+    Game, HeldInput, Micros, Phase, Piece, RowMask, Sink, SoftDrop, Spin, Turn, ENGINE_OLDEST, ENGINE_VERSION, MS,
+    PREVIEW_MAX,
 };
 use game_handling::{Action, Handler, Notice, Output, Outputs, Side, SoftSpeed, Timing};
 
@@ -289,7 +290,11 @@ impl Session {
         let play_start = if start.countdown { Self::COUNTDOWN } else { 0 };
         let mut run = ModeRun::new(&start, play_start);
         let board = run.initial_board();
-        let rules = game_core::Rules { enter_above: enters_above(engine), ..start.settings.rules() };
+        let rules = game_core::Rules {
+            enter_above: enters_above(engine),
+            whole_lock_out: locks_out_whole(engine),
+            ..start.settings.rules_of(engine)
+        };
         let game = Game::with_board(rules, run.timing(), start.seed, play_start, board);
         let handler = handler_of(&start.settings, engine);
         let mut header_settings = start.settings.clone();
@@ -953,8 +958,9 @@ impl Session {
 
         let n = r.varint()? as usize;
         s.game = Game::decode(r.take(n)?)?;
-        // (the snapshot's entry rule is the engine's)
-        if s.game.rules().enter_above != enters_above(engine) {
+        // (the snapshot's entry and lock out rules are the engine's)
+        let rules = s.game.rules();
+        if rules.enter_above != enters_above(engine) || rules.whole_lock_out != locks_out_whole(engine) {
             return None;
         }
         s.run = s.run.clone().decode(&mut r)?;

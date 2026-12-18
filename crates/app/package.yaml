@@ -1,6 +1,6 @@
 name: Muertris
 id: muertris
-version: 0.3.8
+version: 0.3.9
 type: app
 author: ganten1998
 description: A falling-block puzzle game for e-ink, with a Día de Muertos look.
@@ -21,3 +21,4 @@ spec:
   icon_size: <computed>
   status_bar: false
   back_key: app
+  quick_refresh: true

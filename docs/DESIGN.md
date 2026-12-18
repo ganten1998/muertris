@@ -40,7 +40,7 @@ These were made before this document and are not reopened here.
 - **All Rust.** A Cargo workspace: pure rules (`crates/core`), pure handling (`crates/handling`), sessions and
   data (`crates/play`), the wasm app (`crates/app`), and tools (`tools/`). Rules and handling are integer-only,
   run on a clock the caller passes, and build and test natively.
-- **Legal** (LEGAL.md). An original game in its genre. 10 columns, **22 visible rows** by default. Our own mode
+- **Legal** (LEGAL.md). An original game in its genre. 10 columns, **20 visible rows** by default (22 before 0.3.9). Our own mode
   names (Spanish, Día de Muertos) with a plain English description each. Words: section 15.
 - **Looks.** Crisp 1-bit black and white during play (a fast e-ink refresh shows grays as black or white). A
   restrained Día de Muertos touch: a small marigold (cempasúchil) mark and plain double rules in play; in the
@@ -125,6 +125,11 @@ signatures (`kithost.rs` `KIT_CALLS`): `level() -> i32`, `version(ii) -> i32`, `
   game makes it Back in the menus, the pause in play (Esc again resumes), the cancel of a key capture, and Leave on
   the Title. The two-finger swipe still leaves. On an older Grimoire Esc still leaves the app, which runs
   `app_stop` and suspends a run (8.7). Pause is also F1 and P (and Start on a pad).
+- **A2 for play** on a Grimoire that honours the manifest's `spec.quick_refresh: true` (Grimoire issue #599,
+  PR #601): a fast pass whose changed part is black and white before and after goes out as A2 on the Kindle,
+  8 frames (94 ms) against DU's 16 (188 ms) at room temperature, so the next frame waits half as long. Play draws
+  only 0 and 255 (the tests hold it), so a move, a rotation and a fall go out as A2; a pass that changes text in
+  grays (the score after a clear) stays DU, as do the menus. A Grimoire without the key ignores it.
 - **Kindle: Settings > Shortcuts must be on.** On a Kindle a paired keyboard or controller is read only while
   Settings > Shortcuts is on; with it off the app gets no keys. The help screen says so.
 - **No autorepeat** reaches the app from the Kindle or the Supernote (value-2 events are dropped, and the
@@ -390,8 +395,9 @@ pub const MS: Micros = 1_000;
 pub const SECOND: Micros = 1_000_000;
 /// Bumped whenever a change would make an old replay play differently. 2: the rules of 0.2 and 0.3.1;
 /// 3 (0.3.2): pieces enter above the field. 4 (0.3.4): an early direction moves the next piece as it enters;
-/// the Arcade control style. 5 (0.3.7): DAS, ARR and DCD count whole frames.
-pub const ENGINE_VERSION: u16 = 5;
+/// the Arcade control style. 5 (0.3.7): DAS, ARR and DCD count whole frames. 6 (0.3.9): a lock ends the game
+/// only when the whole piece lies above the field, and the height setting's first choice is 20 rows.
+pub const ENGINE_VERSION: u16 = 6;
 /// The oldest engine whose replays and suspended runs still play: engine 2's by `Rules::enter_above` off.
 pub const ENGINE_OLDEST: u16 = 2;
 /// Whether runs of an engine enter their pieces above the field (engine 3 on).
@@ -403,6 +409,11 @@ pub const fn knows_arcade(engine: u16) -> bool;
 /// Whether runs of an engine count DAS, ARR and DCD in whole frames (engine 5 on, 6.2): the session makes its
 /// handler with `Timing::Frames`, else `Timing::Exact`.
 pub const fn counts_frames(engine: u16) -> bool;
+/// Whether runs of an engine end at a lock only when the whole piece lies above the field (engine 6 on, 5.2 Top
+/// outs); before, when any cell of it did.
+pub const fn locks_out_whole(engine: u16) -> bool;
+/// The field's height at the height setting's first choice in runs of an engine: 20 from engine 6 on, 22 before.
+pub const fn first_height(engine: u16) -> u8;
 /// The rows over the visible field a piece in play may reach (0.3.2): 2.
 pub const ABOVE_ROWS: u8 = 2;
 ```
@@ -607,7 +618,7 @@ pub enum SpinRule {
 /// What stays fixed for a whole game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rules {
-    pub visible_rows: u8,        // VISIBLE_MIN..=VISIBLE_MAX, default 22
+    pub visible_rows: u8,        // VISIBLE_MIN..=VISIBLE_MAX, default 20 (22 before 0.3.9)
     pub kicks: Kicks,
     pub half_turns: bool,        // 180 rotation allowed
     pub hold: bool,
@@ -616,8 +627,10 @@ pub struct Rules {
     pub randomizer: Randomizer,
     pub spins: SpinRule,
     pub enter_above: bool,       // 0.3.2: pieces enter above the field (5.2, Entry); off = engine 2's rule
+    pub whole_lock_out: bool,    // 0.3.9: with enter_above, a lock out only wholly above (5.2, Top outs);
+                                 // off = engines 3 to 5's lock out of any cell above
 }
-impl Default for Rules { fn default() -> Rules; } // 22, Standard, true, true, false, false, Bag7, TPiece, true
+impl Default for Rules { fn default() -> Rules; } // 20, Standard, true, true, false, false, Bag7, TPiece, true, true
 
 /// What a mode may change between pieces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -653,10 +666,12 @@ pub struct HeldInput { pub turn: Option<Turn>, pub hold: bool }
 pub enum TopOut {
     /// The next piece had no room to enter.
     BlockOut,
-    /// A piece locked with a cell above the visible rows once its clear is counted (`enter_above`), or, by the
-    /// old rule, wholly above them having cleared nothing.
+    /// A piece locked wholly above the visible rows once its clear is counted (`whole_lock_out`, engine 6); with
+    /// a cell above them (`enter_above`, engines 3 to 5); or, by the old rule, wholly above them having cleared
+    /// nothing.
     LockOut,
-    /// Garbage pushed the stack, or the piece, past the top.
+    /// Garbage pushed the stack, or the piece, past the top (`whole_lock_out`: the stack past the rows over the
+    /// field).
     PushedOut,
 }
 
@@ -795,7 +810,7 @@ the const table:
 
 **Entry.** Since 0.3.2 (engine 3, `Rules::enter_above`) a piece enters **above the field**, as modern titles do:
 its entry place is `spawn_above(v)`, `spawn(v)` two rows up, where every piece's lowest cells are in row v, the
-first hidden row (with 22 visible rows: rows 22 and 23, the I in row 22). If the row under it is free it drops
+first hidden row (with 20 visible rows: rows 20 and 21, the I in row 20). If the row under it is free it drops
 one row at once, so on an open board it shows in the top visible row and the one over it, as it did before; on
 a stack one row from the top it stays where it entered, its lower cells in that last row or over it, and plays on
 (the owner's case: an O over a stack with one row of room no longer ends the game). An initial rotation or hold
@@ -888,6 +903,8 @@ that follows another. `clean_board`: the board is empty after the clear.
 with the stack; if that would take any block past row 39, the game ends with `PushedOut`. With `enter_above` the
 piece rides no higher than the rows over the field: there it stays as the stack comes up under it (landing on
 it), and if the stack would take its place, the game ends with `PushedOut`; by the old rule it rides on to row
+39. With `whole_lock_out` (engine 6) the stack may stand in the rows over the field, which the screen shows, and
+rubble that would lift any of it past them ends the game with `PushedOut`; engines 3 to 5's stack rides on to row
 39. A garbage row
 added while rows are waiting to collapse is added after the collapse. Garbage that comes at the very moment the
 piece in play entered, while that piece is still where it settled, goes in under it instead: the piece enters
@@ -896,11 +913,15 @@ the rows had come before it. That is what a mode's answer to a lock meets with n
 dig race tops its rubble up after the clear that let the next piece in, and that piece must not be lifted out
 of view.
 
-**Top outs.** Block out (the entry place taken), lock out (a lock that leaves a cell above the field: with
-`enter_above`, any of its cells at row >= visible_rows once the rows its lock fills are taken away, so a lock over
-the top that clears lines and comes back under it plays on, and the game ends at the lock with its full rows left
-on the board; by the old rule, a lock wholly at rows >= visible_rows that cleared nothing), pushed out (garbage
-past the top, 5.2 Garbage). Each ends with `ToppedOut` and `Phase::Over`. `restart_board` replaces the board, keeps hold and
+**Top outs.** Block out (the entry place taken), lock out (a lock that leaves the piece wholly above the field:
+since 0.3.9, engine 6, `Rules::whole_lock_out`, every cell of it that its lock leaves on the board at row >=
+visible_rows once the rows its lock fills are taken away; a lock that leaves only some of them there plays on, those
+cells staying in the rows over the field, which the screen shows, and the next piece a block out if they take its
+entry place. Engines 3 to 5, `enter_above` alone: any of its cells there; so in both a lock over the top that clears
+lines and comes back under it plays on, and a lock out ends the game at the lock with its full rows left on the
+board. By the old rule, a lock wholly at rows >= visible_rows that cleared nothing), pushed out (garbage past the
+top, 5.2 Garbage). The owner's runs of 0.3.7 and 0.3.8 had ended seven times in eight on a lock that left one or
+two cells over the field. Each ends with `ToppedOut` and `Phase::Over`. `restart_board` replaces the board, keeps hold and
 the queue, ends combo and streak, and brings the next piece at once (`BoardRestarted`, `Spawned`).
 
 **Commands and phases.** Shift, turns, hard drop and hold act only in `Falling`; elsewhere they return false and
@@ -1763,6 +1784,11 @@ runs are engine 3. An engine older than ENGINE_OLDEST (2) or newer than this one
 either, so their replays and suspended runs end on their digests; a version before 0.3.4 refuses engine 4's.
 0.3.7's engine 5 counts DAS, ARR and DCD in whole frames (6.2); engines 2 to 4 count microseconds as they were
 recorded, and a version before 0.3.7 refuses engine 5's replays and suspended runs.
+0.3.9's engine 6 ends a game at a lock only when the whole piece lies above the field (5.2, Top outs), and makes
+the height setting's first choice, its default, 20 rows (22 moved to the setting's end). Engines 3 to 5's runs
+keep the lock out of any cell above and 22 rows at that first choice (`Settings::rules_of`, `first_height`: a
+replay keeps the setting's choice, not its rows), so they end on their digests; their snapshots keep version 3
+and engine 6's are version 4. A version before 0.3.9 refuses engine 6's replays and suspended runs.
 
 **Taps in play** (`taps`, 0.3.8). The tap meter (8.3) reads the kept replays' taps of Left and Right: a hold of
 one direction (its press and release, the other direction not held meanwhile: auto shift follows the newer, 6.2)
@@ -1796,7 +1822,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 19 | Kicks | Rules | Rule | Standard kicks, No kicks | Standard |
 | 20 | Randomizer | Rules | Rule | 7-bag, 14-bag, Classic (random with history) | 7-bag |
 | 21 | Twists | Rules | Rule | T piece, All pieces, Off | T piece |
-| 22 | Field height | Rules | Rule | 22 rows, 24 rows | 22 |
+| 22 | Field height | Rules | Rule | 20 rows, 24 rows, 22 rows | 20 rows |
 | 30 | Ghost piece | Looks | Look | toggle | on |
 | 31 | Ghost style | Looks | Look | Outline, Dots, Corners | Outline |
 | 32 | Block skin | Looks | Look | Tones, Hollow, Dotted, Symbols, Solid | Tones |
@@ -2510,6 +2536,13 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
   built from the tree) holds pace 50 to pace 100 event for event on the hosts whose floor is 100, and to passes 50
   to 79 ms apart where it is 50, and plays `device.txt` on a computer's screen (a floor of 8, a loop that wakes
   every millisecond, a panel whose refreshes take no time, `Panel::instant`: 8.5 rule 4).
+- **Time on a device**: with `HOST_SIM_WALL` set, each call prints the time it took on the machine running the
+  simulator (`wall EXPORT FUEL COMMANDS MICROSECONDS`, and `wall render 0 0 MICROSECONDS` for the drawing of a
+  pass's commands). The simulator built for `armv7-unknown-linux-musleabihf` runs on the Kindle Scribe itself, the
+  engine Grimoire runs apps with: on 2026-12-18, `device.txt` with 0.3.8 took 2.05 ms a play pass on average (25 ms
+  at most, about 0.73M fuel: some 350,000 fuel a ms, far faster than the slow devices above) and its commands 2.1 ms
+  to draw. Grimoire's whole pass there was about 37 ms, most of it its own copy, white fill and compare of the
+  4.6-megapixel screen, not the app.
 - **Copied from Grimoire**: a few host functions are mirrored line for line so the numbers match: `line_in_reach`,
   `read_mem` and `write_mem` (`rust/src/wasmhost.rs`), `line_charge` and the kit's metric ids and text roles
   (`rust/src/kithost.rs`), and the engine setup and import tables (`rust/src/apphost.rs`, `kithost.rs`
@@ -2584,7 +2617,8 @@ own issue and branch.
    the last fast refresh has ended, so passes never queue behind each other. The app's pace setting could then go to
    its least on any panel (50 ms where the host's floor allows it, 8.5).
 4. **A2 for binary apps.** A manifest hint (`spec.panel: binary`) or a kit call asking for A2 on fast passes of
-   an app whose play screen is pure black and white: about 94 ms a refresh instead of DU's 188.
+   an app whose play screen is pure black and white: about 94 ms a refresh instead of DU's 188. Proposed as
+   Grimoire issue #599 (PR #601) with the key `spec.quick_refresh`, which the manifest now sets (2026-12-18).
 5. **Hold the clean.** A kit call `clean_hold(on)` that keeps the clean of fast refreshes back while on (the
    pulse does this now by changing a few pixels every pass).
 6. **Releases on detach.** When a keyboard or controller goes away, send the app a release for every key or
@@ -2756,6 +2790,18 @@ that touches one of these follows it, or asks the owner first.
 
 Quotes are verbatim, typos included. Square brackets mark the only edits: other games are never named in this
 repository (section 15), so a bracket says what stood there. Each entry says what the decision set.
+
+**2026-12-18, the field's height and the lock out.**
+
+> Also needed - make sure the grid is the standard height if not already, and make it such that pieces which spawn
+> over the line do not end the game until they are "Locked."
+
+> Yes, you can do all of that.
+
+The field was 22 rows by default, and a lock that left any cell over the field ended the game: seven of the
+owner's last eight runs ended so, on one or two cells. Set (0.3.9, engine 6): 20 rows by default (22 and 24 stay
+settings), and a game ends at a lock only when the whole piece lies above the field; cells a lock leaves over it
+stay in the rows over the well (5.2, Top outs).
 
 **2026-12-17, the desktop's frame rate.**
 

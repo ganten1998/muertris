@@ -6,7 +6,7 @@
 //! same code in both, and a run depends only on its seed and its inputs' times, so the script plays the same run
 //! in `host-sim` on `app.wasm`: `make scripts` writes them again after a rules change.
 
-use game_core::{Active, Board, Cell, Rot, COLS};
+use game_core::{Active, Board, Cell, Rot, COLS, VISIBLE_DEFAULT};
 use game_play::modes::ModeId;
 use game_play::session::Status;
 use game_play::settings::{PlayAction, SettingId};
@@ -957,7 +957,7 @@ fn entry() -> Vec<String> {
     let mut b =
         Bot::new("Entry above the field: a piece entering over a high stack, shown over the well, then the end.");
     b.start(ModeId::Carrera as usize);
-    let rows = b.session().map_or(22, |s| s.view().visible_rows) as i8;
+    let rows = b.session().map_or(VISIBLE_DEFAULT, |s| s.view().visible_rows) as i8;
     let mut over = false;
     while b.drop_here() {
         if !b.wait_piece() {
