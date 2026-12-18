@@ -1512,9 +1512,22 @@ fn a_suspended_run_comes_back_on_the_pause_screen() {
     let s = r2.app.run.as_ref().unwrap().session();
     assert_eq!(s.stats().pieces, pieces);
     assert_eq!(s.now(), now);
-    // Resume: play goes on from where it was, on the new app's clock.
+    // Resume: the pass at full depth leaves the piece and its ghost out and the clock stands (DESIGN.md 8.4, "The
+    // first pass"); the settle's pulse, then the pass that sends the board shows them, and play goes on from there,
+    // from where it was, on the new app's clock.
     r2.menu(MenuKey::Act);
     assert_eq!(r2.screen(), "play");
+    assert!(r2.app.run.as_ref().unwrap().unseen);
+    r2.advance(crate::screens::play::SETTLE_MS as i64);
+    r2.pass();
+    assert_eq!(r2.status_field("sent"), "pulse");
+    assert!(r2.app.run.as_ref().unwrap().unseen);
+    assert_eq!(r2.app.run.as_ref().unwrap().session().now(), now, "the clock stands while the piece is unseen");
+    r2.advance(100);
+    r2.pass();
+    assert_eq!(r2.status_field("sent"), "board");
+    assert!(!r2.app.run.as_ref().unwrap().unseen);
+    assert_eq!(r2.app.run.as_ref().unwrap().session().now(), now);
     r2.advance(500);
     r2.pass();
     let s = r2.app.run.as_ref().unwrap().session();
@@ -3107,6 +3120,60 @@ fn the_results_are_centred_in_every_state_and_read_by_keys() {
             r.pass();
             r.menu(MenuKey::Act);
             assert_eq!(r.screen(), "play", "{at}: Enter on the results");
+        }
+    }
+}
+
+/// The first pass (DESIGN.md 8.4): a start with the countdown off, and a resume, draw the well at full depth without
+/// the piece and its ghost, and the clock stands until the pass that sends them; so with Keep the board fast off,
+/// where the board goes at the first pass after the settle (before 0.3.10 nothing went again: play stood still).
+#[test]
+fn the_piece_waits_for_the_pass_after_the_one_at_full_depth() {
+    let marks = |r: &Rig| {
+        let b = &r.app.run.as_ref().unwrap().shown.board;
+        let all = b.cells.iter().chain(b.above.iter()).flatten();
+        let ghost = all.clone().filter(|&&v| v == crate::render::board::GHOST).count();
+        let piece = all.filter(|&&v| (1..=7).contains(&v)).count();
+        (piece, ghost)
+    };
+    let unseen = |r: &Rig| r.app.run.as_ref().unwrap().unseen;
+    let now = |r: &Rig| r.app.run.as_ref().unwrap().session().now();
+    for pulse in [1, 0] {
+        let mut r = Rig::new(1860, 2480);
+        r.app.save.settings.set(SettingId::Countdown, 0);
+        r.app.save.settings.set(SettingId::Pulse, pulse);
+        from_title_to_play(&mut r);
+        for k in 0..2 {
+            let at = format!("pulse {pulse}, {}", ["the start", "the resume"][k]);
+            let t0 = now(&r);
+            assert_eq!(r.status_field("sent"), "all", "{at}");
+            assert!(unseen(&r), "{at}");
+            assert!(r.app.run.as_ref().unwrap().session().view().active.is_some(), "{at}");
+            assert_eq!(marks(&r), (0, 0), "{at}: the pass at full depth draws no piece and no ghost");
+            r.advance(crate::screens::play::SETTLE_MS as i64);
+            r.pass();
+            if pulse == 1 {
+                // (the settle's pass: a pulse mark, refreshed Ui as a chain starts; the piece waits for the next)
+                assert_eq!(r.status_field("sent"), "pulse", "{at}");
+                assert!(unseen(&r), "{at}");
+                assert_eq!(now(&r), t0, "{at}: the clock stands while the piece is unseen");
+                r.advance(100);
+                r.pass();
+            }
+            assert_eq!(r.status_field("sent"), "board", "{at}");
+            assert!(!unseen(&r), "{at}");
+            let (piece, ghost) = marks(&r);
+            assert!(piece > 0 && ghost > 0, "{at}: {piece} cells of the piece, {ghost} of its ghost");
+            assert_eq!(now(&r), t0, "{at}: the clock goes on from the pass that shows the piece");
+            r.advance(400);
+            r.pass();
+            assert!((t0 + 350_000..=t0 + 450_000).contains(&now(&r)), "{at}: {} from {t0}", now(&r));
+            // (Pause and Resume: the same again)
+            assert_eq!(r.press(keys::F1), 1);
+            assert_eq!(r.screen(), "pause");
+            r.advance(1_000);
+            r.menu(MenuKey::Act);
+            assert_eq!(r.screen(), "play");
         }
     }
 }

@@ -87,7 +87,7 @@ relaunch
 press 28
 run 400
 press 59
-run 600
+run 1000
 mark
 press 103
 run 50

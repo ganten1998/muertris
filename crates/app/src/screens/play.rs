@@ -104,6 +104,10 @@ pub struct Run {
     pub keyed: bool,
     /// The last game key came from a controller (a button's code): the coach names the controller's keys.
     pub pad: bool,
+    /// The piece and its ghost wait for a pass after the one at full depth (DESIGN.md 8.4, "The first pass"): a
+    /// pass that draws everything while the run plays (a resume, a start without the countdown, a new layout)
+    /// draws the well without them, and the clock stands until the pass that sends the board with them.
+    pub unseen: bool,
 }
 
 impl Run {
@@ -129,6 +133,7 @@ impl Run {
             pass_gap: 0,
             keyed: false,
             pad: false,
+            unseen: false,
         }
     }
 
@@ -502,11 +507,13 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
             app.go(if replay { Screen::Records } else { Screen::Title });
             return crate::screens::draw_chained(app, host, w, h);
         };
-        // A cleaning rest ends: the clock goes on.
+        // A cleaning rest ends: the clock goes on (unless the piece is still to be shown).
         if let Some(until) = run.rest_until {
             if now.wrapping_sub(until) as i32 >= 0 {
                 run.rest_until = None;
-                run.clock.resume(now);
+                if !run.unseen {
+                    run.clock.resume(now);
+                }
             }
         }
         if let Some(last) = run.last_pass {
@@ -590,8 +597,20 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     if let Some(ms) = next_pass(run, now, instant) {
         host.request_redraw(ms);
     }
+    // The first pass (DESIGN.md 8.4): a pass at full depth while the run plays draws the well without the piece and
+    // its ghost, so no fast refresh moves what one at full depth drew; the clock stands from here until a pass sends
+    // them. (An instant screen has no depth: nothing waits.)
+    let playing = run.live() && run.session().status() == Status::Playing;
+    if run.first && playing && !instant {
+        run.unseen = true;
+        run.clock.pause(now);
+    }
     let target = {
-        let view = run.session().view();
+        let mut view = run.session().view();
+        if run.unseen && run.first {
+            view.active = None;
+            view.ghost = None;
+        }
         shots::target(&view, &looks, lay.stat_lines(), end_word(run), run.pad)
     };
     let pace = run.pace;
@@ -610,6 +629,15 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         },
     );
     run.pacer.apply(plan, now, pace);
+    let board_sent = matches!(plan, Plan::All | Plan::Every | Plan::Send(Zone::Board) | Plan::Piece);
+    // (the piece shown, or nothing to show, or play stopped (a rest, a held replay, the end: what ends those goes on
+    // with the clock): the clock goes on from this pass. Not the full pass's own sending, which left them out)
+    if run.unseen && !run.first && (board_sent || !target.differs(&run.shown)[Zone::Board as usize] || !playing) {
+        run.unseen = false;
+        if playing {
+            run.clock.resume(now);
+        }
+    }
     match plan {
         Plan::All | Plan::Every => run.shown = target.clone(),
         Plan::Send(z) => run.shown.take(z, &target),

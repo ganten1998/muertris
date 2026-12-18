@@ -939,9 +939,10 @@ fn finish() -> Vec<String> {
 
 /// The bare well (the owner's ruling, DESIGN.md 8.4), for `tools/host-sim/tests/well.rs` and the pictures: with the
 /// grid's lines, its dots and none, a race from Start through its countdown and first pieces, a pause and its
-/// resume, then quit; the countdown and the first play frames in pictures; then Leave.
+/// resume, then quit; the countdown and the first play frames in pictures; then a race with the countdown off (the
+/// first pass, 0.3.10: the piece waits for the pass after the one at full depth), and Leave.
 fn well() -> Vec<String> {
-    let mut b = Bot::new("The bare well: a race's countdown, first pieces, a pause and its resume, with each grid.");
+    let mut b = Bot::new("The bare well: a race's countdown, first pieces, a pause and its resume, with each grid; then a race without the countdown.");
     for (v, name) in [(2u32, "lines"), (1, "dots"), (0, "none")] {
         open_page(&mut b, 2);
         choose(&mut b, SettingId::Grid, v);
@@ -976,6 +977,28 @@ fn well() -> Vec<String> {
         b.quit();
         back_to_title(&mut b);
     }
+    // (Settings > General > Countdown off: the start's pass, at full depth, draws the well without the piece)
+    open_page(&mut b, 5);
+    focus_setting(&mut b, SettingId::Countdown);
+    b.press(keys::ENTER);
+    assert_eq!(b.app.save.settings.get(SettingId::Countdown), 0);
+    back_to_title(&mut b);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.focus(2 * ModeId::Carrera as usize);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.press(keys::ENTER);
+    assert_eq!(b.screen(), Screen::Play);
+    b.expect("status~ phase=playing");
+    b.png("well-no-countdown-start.png");
+    b.run(600);
+    b.png("well-no-countdown-first.png");
+    for _ in 0..3 {
+        assert!(b.piece());
+    }
+    b.quit();
+    back_to_title(&mut b);
     b.focus(4);
     b.press(keys::ENTER);
     b.expect("closed");
@@ -1116,7 +1139,9 @@ fn escuela() -> Vec<String> {
     assert_eq!(b.screen(), Screen::Pause);
     b.press(keys::F1);
     assert_eq!(b.screen(), Screen::Play);
-    b.run(600);
+    // (the resume's pass at full depth, its settle and the pass that shows the piece, behind the relaunch's own
+    // refreshes on the panel: live play from there)
+    b.run(1_000);
     b.line("mark");
     assert!(b.drill(DrillPlay::Fewest));
     b.expect("status~ drills=8 fewest=6");
