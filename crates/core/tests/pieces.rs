@@ -434,6 +434,119 @@ fn a_piece_over_the_field_ends_the_game_only_locked_wholly_above_it() {
     }
 }
 
+// ---- a piece that enters resting on the stack (the owner, 2026-12-18: "don't immediately lock a piece spawned
+// above line"), on the default field of 20 rows and on the tests' 22, with the default timing (a row a second, a
+// lock delay of 500 ms, 15 move resets)
+
+/// The fields the pins below run on: the default (20 rows) and the tests' 22.
+fn both_heights() -> [Rules; 2] {
+    [Rules::default(), std_rules()]
+}
+
+/// A stack of `rows` rows from the floor, filled where `row` has `#` (the same row each time).
+fn stack(row: &str, rows: u8) -> Board {
+    let rows: Vec<&str> = core::iter::repeat_n(row, rows as usize).collect();
+    board(&rows)
+}
+
+#[test]
+fn a_piece_that_enters_on_the_stack_rests_its_whole_lock_delay_and_moves() {
+    for rules in both_heights() {
+        let v = rules.visible_rows as i8;
+        // Columns 3 to 9 stand to the top visible row, 0 to 2 are open to the floor: the T enters over the stack
+        // (its flat side in the first row over the field) and cannot drop its row.
+        let b = stack("...#######", v as u8);
+        let mut log = Log::default();
+        let mut g = game(rules, Timing::default(), &[Piece::T, Piece::O], b, &mut log);
+        assert_eq!(log.take(), vec![spawned(Piece::T, false, None), Event::Landed], "{v} rows");
+        assert_eq!((g.phase(), g.active()), (Phase::Falling, Some(at(Piece::T, Rot::Spawn, 3, v - 1))));
+        assert!(g.grounded());
+        // (not locked at its entry: the whole lock delay)
+        assert_eq!(g.lock_due(), Some(ms(500)));
+        g.advance(ms(499), &mut log);
+        assert!(log.take().is_empty());
+        assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, v - 1)));
+        // A shift along the stack: still on it, and the delay starts again (a move reset).
+        assert!(cmd(&mut g, ms(499), Command::Shift(Dir::Left), &mut log));
+        assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 2, v - 1)));
+        assert!(g.grounded());
+        assert_eq!(g.lock_due(), Some(ms(999)));
+        // A turn: kicked a column left, its right arm still on the stack; the delay starts again.
+        log.take();
+        assert!(cmd(&mut g, ms(900), Command::Rotate(Turn::Cw), &mut log));
+        assert_eq!(log.take(), vec![Event::Rotated { turn: Turn::Cw, kick: 1 }]);
+        assert_eq!(g.active(), Some(at(Piece::T, Rot::Right, 1, v - 1)));
+        assert!(g.grounded());
+        assert_eq!(g.lock_due(), Some(ms(1_400)));
+        assert_eq!(g.pieces(), 0, "nothing has locked");
+        // Off the stack, over the open columns: it falls (no lock waits), a row a second from the move.
+        assert!(cmd(&mut g, ms(1_300), Command::ShiftToWall(Dir::Left), &mut log));
+        assert_eq!(g.active(), Some(at(Piece::T, Rot::Right, -1, v - 1)));
+        assert!(!g.grounded());
+        assert_eq!((g.lock_due(), g.next_deadline()), (None, Some(ms(2_300))));
+        log.take();
+        g.advance(ms(2_300), &mut log);
+        assert_eq!(log.take(), vec![Event::Fell { rows: 1, soft: false }]);
+        assert_eq!(g.active(), Some(at(Piece::T, Rot::Right, -1, v - 2)));
+        // To the floor, and play goes on: the O enters over the stack, resting there with its whole delay too.
+        assert!(cmd(&mut g, ms(2_400), Command::HardDrop, &mut log));
+        let events = log.take();
+        assert!(matches!(events[0], Event::Locked(r) if r.lines == 0 && r.hard_rows as i8 == v - 2), "{events:?}");
+        assert_eq!(events[1..], [spawned(Piece::O, false, None), Event::Landed]);
+        assert_eq!((g.phase(), g.lock_due()), (Phase::Falling, Some(ms(2_900))));
+    }
+}
+
+#[test]
+fn a_piece_that_enters_on_the_stack_and_stays_locks_only_after_its_lock_delay() {
+    for rules in both_heights() {
+        let v = rules.visible_rows as i8;
+        // Left alone on the stack, it locks after its whole delay: wholly above the field, a lock out.
+        let mut log = Log::default();
+        let mut g = game(rules, Timing::default(), &[Piece::T, Piece::O], stack("...#######", v as u8), &mut log);
+        log.take();
+        g.advance(ms(499), &mut log);
+        assert!(log.take().is_empty() && g.phase() == Phase::Falling);
+        g.advance(ms(500), &mut log);
+        let events = log.take();
+        assert!(matches!(events[0], Event::Locked(r) if r.at == ms(500) && r.lines == 0), "{events:?}");
+        assert_eq!(events[1..], [Event::ToppedOut(TopOut::LockOut)]);
+    }
+}
+
+#[test]
+fn a_piece_locked_part_in_the_field_plays_on_and_only_wholly_above_it_ends_the_game() {
+    for rules in both_heights() {
+        let v = rules.visible_rows as i8;
+        // One row of room over a stack in columns 0 to 8: the T drops its row as it enters, its flat side in the
+        // top visible row and its point over the field, resting on the stack. Taken to the left wall and left to
+        // lock there after its delay, it plays on: the point stays over the field, and the O enters beside it.
+        let mut log = Log::default();
+        let mut g = game(rules, Timing::default(), &[Piece::T, Piece::O], stack("#########.", v as u8 - 1), &mut log);
+        assert_eq!(log.take(), vec![spawned(Piece::T, false, None), Event::Landed]);
+        assert_eq!(g.active(), Some(at(Piece::T, Rot::Spawn, 3, v - 2)));
+        assert!(cmd(&mut g, ms(100), Command::ShiftToWall(Dir::Left), &mut log));
+        assert_eq!((g.active(), g.lock_due()), (Some(at(Piece::T, Rot::Spawn, 0, v - 2)), Some(ms(600))));
+        log.take();
+        g.advance(ms(600), &mut log);
+        let events = log.take();
+        assert!(matches!(events[0], Event::Locked(r) if r.at == ms(600) && r.lines == 0), "{events:?}");
+        assert_eq!(events[1..], [spawned(Piece::O, false, None), Event::Landed]);
+        assert_eq!(g.phase(), Phase::Falling);
+        assert_eq!(g.board().get(1, v).piece(), Some(Piece::T), "the point, over the field");
+        assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 4, v - 1)));
+        // Columns 3 to 6 standing to the top visible row: the I enters over them and cannot drop its row. Locked
+        // there, wholly above the field, it ends the game.
+        let mut g = game(rules, Timing::default(), &[Piece::I, Piece::O], stack("...####...", v as u8), &mut log);
+        assert_eq!(g.active(), Some(at(Piece::I, Rot::Spawn, 3, v - 2)));
+        log.take();
+        assert!(cmd(&mut g, ms(10), Command::HardDrop, &mut log));
+        let events = log.take();
+        assert!(matches!(events[0], Event::Locked(r) if r.lines == 0), "{events:?}");
+        assert_eq!(events[1..], [Event::ToppedOut(TopOut::LockOut)]);
+    }
+}
+
 #[test]
 fn a_lock_above_the_field_that_clears_back_under_its_top_plays_on() {
     // Row 21 full but for the T's flat side, the stack under it: the T locks with its point in row 22, over the
