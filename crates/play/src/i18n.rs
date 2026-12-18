@@ -100,17 +100,17 @@ strings! {
 
     // Setting labels and their help lines (DESIGN.md 7.10).
     S_DAS: "DAS", "DAS";
-    H_DAS: "How long a direction is held before the piece slides on its own. The screen shows a move about 0.3 s after the press: under that, the slide starts before you see the first step.",
-        "Cuánto se mantiene una dirección antes de que la pieza se deslice sola. La pantalla muestra un movimiento unos 0,3 s después de pulsar: por debajo, el deslizamiento empieza antes de ver el primer paso.";
+    H_DAS: "How long a direction is held before the piece slides on its own, in frames of a 60th of a second. A tap shorter than DAS never slides: the tap meter shows how long yours are.",
+        "Cuánto se mantiene una dirección antes de que la pieza se deslice sola, en fotogramas de 1/60 de segundo. Un toque más corto que el DAS nunca desliza: el medidor de toques muestra cuánto duran los tuyos.";
     S_ARR: "ARR", "ARR";
-    H_ARR: "Time between slides while a direction is held. Instant sends the piece to the wall.",
-        "Tiempo entre deslizamientos al mantener una dirección. Instantáneo lleva la pieza a la pared.";
+    H_ARR: "Time between slides while a direction is held, in frames of a 60th of a second. Instant sends the piece to the wall.",
+        "Tiempo entre deslizamientos al mantener una dirección, en fotogramas de 1/60 de segundo. Instantáneo lleva la pieza a la pared.";
     S_SDF: "Soft drop factor", "Factor de caída suave";
     H_SDF: "How many times faster than gravity a soft drop falls. Instant goes to the floor without locking.",
         "Cuántas veces más rápido que la gravedad baja la caída suave. Instantáneo llega al suelo sin fijar.";
     S_DCD: "DCD", "DCD";
-    H_DCD: "After a rotation, a hold or a new piece, sliding waits this long.",
-        "Tras una rotación, un guardado o una pieza nueva, el deslizamiento espera este tiempo.";
+    H_DCD: "After a rotation, a hold or a new piece, sliding waits this long, in frames of a 60th of a second.",
+        "Tras una rotación, un guardado o una pieza nueva, el deslizamiento espera este tiempo, en fotogramas de 1/60 de segundo.";
     S_CONTROL_STYLE: "Control style", "Estilo de control";
     H_CONTROL_STYLE: "Arcade: hard drop takes the piece down without locking it, and soft drop locks a piece that rests on the stack.",
         "Arcade: la caída fuerte baja la pieza sin fijarla, y la caída suave fija una pieza que descansa sobre la pila.";
@@ -193,15 +193,19 @@ strings! {
         "Un borde ornamentado alrededor de los menús: una verja de hierro, las ventanas y columnas de una catedral, \
          o tracería de piedra.";
     S_PACE: "Screen pace", "Ritmo de pantalla";
-    H_PACE: "How often a part of the screen may change. Raise it if moves arrive in bursts. 50 ms needs a Grimoire \
-             that allows it; on one that does not, it plays as 100.",
-        "Cada cuánto puede cambiar una parte de la pantalla. Súbelo si los movimientos llegan a saltos. 50 ms \
-         necesita un Grimoire que lo permita; en uno que no, funciona como 100.";
+    H_PACE: "How often a part of an e-ink screen may change. Raise it if moves arrive in bursts. 50 ms needs a \
+             Grimoire that allows it; on one that does not, it plays as 100. A computer's screen draws every frame.",
+        "Cada cuánto puede cambiar una parte de una pantalla de tinta electrónica. Súbelo si los movimientos llegan \
+         a saltos. 50 ms necesita un Grimoire que lo permita; en uno que no, funciona como 100. La pantalla de un \
+         ordenador dibuja cada fotograma.";
     S_CLEAN_EVERY: "Screen clean", "Limpieza de pantalla";
-    H_CLEAN_EVERY: "A short rest during play that clears the marks fast drawing leaves on e-ink.",
-        "Un breve descanso al jugar que borra las marcas que deja el dibujo rápido en la tinta electrónica.";
+    H_CLEAN_EVERY: "A short rest during play that clears the marks fast drawing leaves on e-ink. Never on a \
+                    computer's screen.",
+        "Un breve descanso al jugar que borra las marcas que deja el dibujo rápido en la tinta electrónica. Nunca en \
+         la pantalla de un ordenador.";
     S_PULSE: "Keep the board fast", "Mantener el tablero rápido";
-    H_PULSE: "Avoids a flash while a piece hangs still.", "Evita un destello mientras una pieza está quieta.";
+    H_PULSE: "Avoids a flash on e-ink while a piece hangs still.",
+        "Evita un destello en la tinta electrónica mientras una pieza está quieta.";
     S_LANGUAGE: "Language", "Idioma";
     H_LANGUAGE: "The language of the game.", "El idioma del juego.";
     S_COUNTDOWN: "Countdown", "Cuenta atrás";

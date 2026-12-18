@@ -17,6 +17,10 @@
 //!   the wall again; with ARR above 0 a `Spawned` shifts at once and the repeats run on from there.
 //! - `Spawned`, `Rotated` and `Held` start a DCD wait: an auto shift due inside it goes out at its end. A fresh
 //!   press never waits.
+//! - From engine 5 on, DAS, ARR and DCD count whole frames of a 60th of a second (`Timing::Frames`): a wait starts
+//!   at the first frame at or after the moment that starts it and ends that many frames later, on one grid from
+//!   time 0. So a tap shorter than DAS never charges, whatever part of a frame it began in. Engines 2 to 4 count
+//!   microseconds (`Timing::Exact`), and their replays play back as they were recorded.
 //!
 //! Every output carries its own moment, never the caller's: a repeat due at 166 ms is sent at 166 ms whether the
 //! caller advances at 170 ms or at 1 s. So the same inputs at the same times give the same outputs however often
@@ -27,6 +31,39 @@
 
 pub type Micros = u64;
 pub const MS: Micros = 1_000;
+/// Frames a second, for `Timing::Frames`.
+pub const FRAME_HZ: u64 = 60;
+
+/// The moment frame `k` starts: frames are counted from time 0, the session's start.
+pub const fn frame_time(k: u64) -> Micros {
+    k * 1_000_000 / FRAME_HZ
+}
+
+/// The first frame that starts at or after `t`.
+pub const fn frame_at_or_after(t: Micros) -> u64 {
+    (t * FRAME_HZ).div_ceil(1_000_000)
+}
+
+/// The whole frames a wait of `us` takes: the fewest that last at least `us`, give or take half a millisecond, so
+/// a setting in whole milliseconds counts the frames it names (67 ms is 4 frames, 68 to 83 ms are 5, 100 ms is 6).
+pub const fn frames_of(us: Micros) -> u64 {
+    (us * FRAME_HZ).saturating_sub(30_000).div_ceil(1_000_000)
+}
+
+/// When a wait of `n` frames that starts at `t` ends: `n` frames after the first frame that starts at or after `t`.
+pub const fn frames_after(t: Micros, n: u64) -> Micros {
+    frame_time(frame_at_or_after(t) + n)
+}
+
+/// How DAS, ARR and DCD are counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Timing {
+    /// In microseconds from the moment that starts the wait (engines 2 to 4).
+    Exact,
+    /// In whole frames of a 60th of a second (`frames_of`), from the first frame at or after the moment that starts
+    /// the wait (`frames_after`); a wait of no frames ends at that moment (engine 5 on).
+    Frames,
+}
 
 /// The game actions a player holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -199,13 +236,14 @@ enum Auto {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handler {
     cfg: HandlingConfig,
+    timing: Timing,
     /// How many inputs hold each action: a direction or soft drop held by two keys is held once, until the last
     /// lets go.
     holders: [u8; Action::COUNT],
     held: HeldSet,
     /// The direction auto shift follows: the newest held.
     direction: Option<Side>,
-    /// The moment that direction charges: its press (or the hand-over to it) plus DAS. Kept when the config
+    /// The moment that direction charges: DAS after its press (or the hand-over to it). Kept when the config
     /// changes, so a running DAS is not moved.
     das_at: Micros,
     /// The direction has been held past `das_at`.
@@ -222,9 +260,15 @@ pub struct Handler {
 }
 
 impl Handler {
+    /// A handler that counts its waits in microseconds (`Timing::Exact`).
     pub fn new(cfg: HandlingConfig) -> Handler {
+        Handler::with_timing(cfg, Timing::Exact)
+    }
+
+    pub fn with_timing(cfg: HandlingConfig, timing: Timing) -> Handler {
         Handler {
             cfg: cfg.clamped(),
+            timing,
             holders: [0; Action::COUNT],
             held: HeldSet(0),
             direction: None,
@@ -239,6 +283,10 @@ impl Handler {
 
     pub fn config(&self) -> HandlingConfig {
         self.cfg
+    }
+
+    pub fn timing(&self) -> Timing {
+        self.timing
     }
 
     /// The new values apply from the next scheduling: a running DAS keeps its charge moment and a repeat already
@@ -327,10 +375,10 @@ impl Handler {
         self.advance(t, out);
         let t = self.now;
         if matches!(n, Notice::Spawned | Notice::Rotated | Notice::Held) {
-            self.dcd_until = t + self.cfg.dcd;
+            self.dcd_until = self.wait_end(t, self.cfg.dcd);
         }
         if self.charged() {
-            if self.cfg.arr == 0 {
+            if self.arr_instant() {
                 // The piece moved, turned, fell or is new: it may have room toward the wall again. A trip to the
                 // wall already waiting (for DCD) keeps its earlier moment; it is the same trip.
                 if !matches!(self.auto, Some((_, Auto::Wall))) {
@@ -380,7 +428,7 @@ impl Handler {
                 }
                 Auto::Repeat => {
                     // (the next repeat with the config of now: ARR 0 since means the wall, at once)
-                    self.auto = Some((due + self.cfg.arr, self.auto_kind()));
+                    self.auto = Some((self.wait_end(due, self.cfg.arr), self.auto_kind()));
                     out.output(due, Output::Shift(side));
                 }
             }
@@ -411,7 +459,7 @@ impl Handler {
     /// Auto shift follows `side` from `t`: its DAS starts, nothing is charged and nothing is due before it charges.
     fn follow(&mut self, side: Side, t: Micros) {
         self.direction = Some(side);
-        self.das_at = t + self.cfg.das;
+        self.das_at = self.wait_end(t, self.cfg.das);
         self.charged = false;
         self.auto = None;
     }
@@ -423,10 +471,28 @@ impl Handler {
     }
 
     fn auto_kind(&self) -> Auto {
-        if self.cfg.arr == 0 {
+        if self.arr_instant() {
             Auto::Wall
         } else {
             Auto::Repeat
+        }
+    }
+
+    /// ARR sends the piece to the wall: it is 0, or counted in frames, under half a millisecond (no frames). A repeat
+    /// is always at least a frame after the one before it.
+    fn arr_instant(&self) -> bool {
+        match self.timing {
+            Timing::Exact => self.cfg.arr == 0,
+            Timing::Frames => frames_of(self.cfg.arr) == 0,
+        }
+    }
+
+    /// When a wait of `span` (DAS, ARR or DCD) that starts at `t` ends, as `timing` counts it.
+    fn wait_end(&self, t: Micros, span: Micros) -> Micros {
+        match (self.timing, frames_of(span)) {
+            (Timing::Exact, _) => t + span,
+            (Timing::Frames, 0) => t,
+            (Timing::Frames, n) => frames_after(t, n),
         }
     }
 }

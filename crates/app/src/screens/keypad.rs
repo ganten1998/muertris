@@ -141,12 +141,13 @@ pub fn range_line(lang: game_play::i18n::Lang, e: &Entry) -> String {
     format!("{head} {lo} {to} {hi} ms")
 }
 
-/// The field's words: the digits and "ms", or none (the hint, the value as it was, shows).
-fn field_text(e: &Entry) -> String {
-    if e.digits.is_empty() {
-        String::new()
-    } else {
-        format!("{} ms", e.digits)
+/// The field's words: the digits as the setting's field shows a value (with the frames DAS counts), or none (the
+/// hint, the value as it was, shows).
+fn field_text(lang: game_play::i18n::Lang, e: &Entry) -> String {
+    match e.digits.parse::<u32>() {
+        _ if e.digits.is_empty() => String::new(),
+        Ok(v) => crate::screens::settings::field_words(lang, setting_def(e.id), v),
+        Err(_) => format!("{} ms", e.digits),
     }
 }
 
@@ -179,7 +180,7 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32, deco: Deco) -> O
     host.kit_text(x, y, cw, s.line_title, &setting_label(lang, d), role::TITLE, flags::CENTER | flags::FIT);
     y += s.line_title + s.gap;
     let was = crate::screens::settings::field_words(lang, d, app.save.settings.get(e.id));
-    host.field(FIELD_ID, x, y, cw, s.field_h, &field_text(&e), &was);
+    host.field(FIELD_ID, x, y, cw, s.field_h, &field_text(lang, &e), &was);
     y += s.field_h + s.row_gap;
     let tone = if e.refused { 0 } else { flags::TONE_MUTED };
     host.kit_text(x, y, cw, s.line_body, &range_line(lang, &e), role::BODY, flags::CENTER | tone);

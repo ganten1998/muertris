@@ -9,8 +9,8 @@
 //! a device's time (DESIGN.md 9): the host's own ms in a drawing pass before the app draws, and the fuel the
 //! device runs a millisecond, so a call takes fuel / N ms and the app's clock moves through it. `--redraw-min` is
 //! what the host answers for the kit's metric REDRAW_MIN (52) and so its floor for asked-for passes: 50 for the
-//! Supernote port after Grimoire #542, 100 for the other platforms; without it the host answers -1 and holds
-//! requests to 100 ms, as Grimoire before #542.
+//! Supernote port after Grimoire #542, 100 for a Kindle, under 50 for a computer's screen (its refresh: 8 at
+//! 120 Hz); without it the host answers -1 and holds requests to 100 ms, as Grimoire before #542.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

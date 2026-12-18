@@ -709,7 +709,156 @@ fn the_held_set_has_a_bit_per_action() {
     assert_eq!(h.presses(), 2);
 }
 
+// ---- frames (engine 5 on) ----
+
+/// A 60th of a second's frames, as `frame_time` gives them: 0, 16,666, 33,333, 50,000 us...
+fn f(k: u64) -> Micros {
+    frame_time(k)
+}
+
+/// `timeline` with frames, the outputs' times in microseconds (a frame's start is not a whole millisecond).
+fn frames_timeline(cfg: HandlingConfig, evs: &[(Micros, Ev)], end: Micros) -> Vec<(Micros, Output)> {
+    let mut h = Handler::with_timing(cfg, Timing::Frames);
+    let mut log = Log::default();
+    for &(t, ev) in evs {
+        apply(&mut h, t, ev, &mut log);
+    }
+    h.advance(end, &mut log);
+    log.0
+}
+
+#[test]
+fn a_setting_in_milliseconds_counts_the_frames_it_names() {
+    let ms = |v: u64| frames_of(v * MS);
+    let table = [
+        (0, 0),
+        (1, 1),
+        (10, 1),
+        (16, 1),
+        (17, 1),
+        (33, 2),
+        (34, 3),
+        (50, 3),
+        (67, 4),
+        (68, 5),
+        (70, 5),
+        (83, 5),
+        (84, 6),
+        (100, 6),
+        (101, 7),
+        (117, 7),
+        (133, 8),
+        (167, 10),
+        (200, 12),
+        (500, 30),
+    ];
+    for (v, n) in table {
+        assert_eq!(ms(v), n, "{v} ms");
+    }
+    // (under half a millisecond is no frame; a frame is 16,667 us give or take that)
+    assert_eq!((frames_of(500), frames_of(501), frames_of(16_666 + 500), frames_of(16_666 + 501)), (0, 1, 1, 2));
+}
+
+#[test]
+fn frames_start_on_one_grid_from_time_0() {
+    assert_eq!([f(0), f(1), f(2), f(3), f(6), f(60)], [0, 16_666, 33_333, 50_000, 100_000, 1_000_000]);
+    for k in 0..20_000 {
+        assert_eq!(frame_at_or_after(f(k)), k, "a frame's own start");
+        assert_eq!(frame_at_or_after(f(k) + 1), k + 1, "just after it");
+        // (six frames are 100 ms whichever frame they start at)
+        assert_eq!(f(k + 6) - f(k), 100 * MS);
+    }
+    assert_eq!(frames_after(0, 6), 100 * MS);
+    assert_eq!(frames_after(1, 6), f(7));
+    assert_eq!(frames_after(f(3), 2), f(5));
+}
+
+#[test]
+fn in_frames_das_charges_on_the_grid() {
+    // A press at 5 ms: its first frame is frame 1 (16.7 ms), and DAS 100 (6 frames) charges at frame 7.
+    let got = frames_timeline(cfg(100, 0, 0), &[(5 * MS, press(A::Right))], 400 * MS);
+    assert_eq!(got, [(5 * MS, Shift(R)), (f(7), ShiftToWall(R))]);
+    // A press on a frame's start charges six frames on: 100 ms.
+    let got = frames_timeline(cfg(100, 0, 0), &[(f(3), press(A::Left))], 400 * MS);
+    assert_eq!(got, [(f(3), Shift(L)), (f(9), ShiftToWall(L))]);
+    // ARR 33 (2 frames): a repeat every two frames from the charge.
+    let got = frames_timeline(cfg(100, 33, 0), &[(5 * MS, press(A::Right)), (190 * MS, release(A::Right))], 400 * MS);
+    assert_eq!(got, [(5 * MS, Shift(R)), (f(7), Shift(R)), (f(9), Shift(R)), (f(11), Shift(R))]);
+    // A release at the charge moment comes after it, as with exact timing.
+    let got = frames_timeline(cfg(100, 0, 0), &[(5 * MS, press(A::Right)), (f(7), release(A::Right))], 400 * MS);
+    assert_eq!(got, [(5 * MS, Shift(R)), (f(7), ShiftToWall(R))]);
+}
+
+#[test]
+fn in_frames_a_tap_shorter_than_das_never_slides_whatever_part_of_a_frame_it_began_in() {
+    // DAS 100 ms is 6 frames: a hold under 100 ms never charges, and one of 116.7 ms or more always does (the wait
+    // runs from the first frame at or after the press, under a frame later).
+    for das in [50, 70, 83, 100, 117, 133] {
+        let n = frames_of(das * MS);
+        let (never, always) = (f(n), f(n + 1) + 1);
+        for p in (1_000 * MS..1_000 * MS + 2 * f(1)).step_by(37) {
+            for (held, charges) in [(never - 1, false), (always, true)] {
+                let got =
+                    frames_timeline(cfg(das, 0, 0), &[(p, press(A::Left)), (p + held, release(A::Left))], 3_000 * MS);
+                let walls = got.iter().filter(|o| o.1 == ShiftToWall(L)).count();
+                assert_eq!(walls, charges as usize, "DAS {das} ({n} frames), press at {p} us, held {held} us: {got:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn in_frames_dcd_ends_on_the_grid_and_dcd_0_waits_for_nothing() {
+    // Charged at frame 7 with ARR 0; a piece enters at 250 ms. DCD 0: the wall with the notice, at its own moment.
+    let evs = [(5 * MS, press(A::Right)), (250 * MS, notice(N::Spawned))];
+    let got = frames_timeline(cfg(100, 0, 0), &evs, 600 * MS);
+    assert_eq!(got, [(5 * MS, Shift(R)), (f(7), ShiftToWall(R)), (250 * MS, ShiftToWall(R))]);
+    // DCD 50 (3 frames): 250 ms is frame 15's start, so the wall waits until frame 18 (300 ms).
+    let got = frames_timeline(cfg(100, 0, 50), &evs, 600 * MS);
+    assert_eq!(got, [(5 * MS, Shift(R)), (f(7), ShiftToWall(R)), (f(18), ShiftToWall(R))]);
+}
+
+#[test]
+fn in_frames_a_charged_direction_moves_a_new_piece_at_once_and_repeats_run_on_the_grid() {
+    // ARR 50 (3 frames), charged at frame 7: repeats at frames 10 and 13. A piece enters at 260 ms, between frames
+    // 15 and 16: it moves then, and the repeats run on three frames from frame 16.
+    let got = frames_timeline(cfg(100, 50, 0), &[(5 * MS, press(A::Right)), (260 * MS, notice(N::Spawned))], 340 * MS);
+    let want = [
+        (5 * MS, Shift(R)),
+        (f(7), Shift(R)),
+        (f(10), Shift(R)),
+        (f(13), Shift(R)),
+        (260 * MS, Shift(R)),
+        (f(19), Shift(R)),
+    ];
+    assert_eq!(got, want);
+}
+
+#[test]
+fn in_frames_an_arr_under_half_a_millisecond_is_instant() {
+    // (no frames to wait: the wall, not a repeat at the same moment over and over)
+    let c = HandlingConfig { arr: 300, ..cfg(100, 0, 0) };
+    let got = frames_timeline(c, &[(5 * MS, press(A::Right))], 400 * MS);
+    assert_eq!(got, [(5 * MS, Shift(R)), (f(7), ShiftToWall(R))]);
+    // (exact timing takes 300 us as a repeat every 300 us)
+    let mut h = Handler::new(c);
+    let mut log = Log::default();
+    h.press(5 * MS, A::Right, &mut log);
+    h.advance(106 * MS, &mut log);
+    assert!(log.0.len() > 2 && log.0.iter().all(|o| o.1 == Shift(R)), "{:?}", log.0);
+}
+
+#[test]
+fn a_handler_keeps_its_timing() {
+    assert_eq!(Handler::new(cfg(100, 0, 0)).timing(), Timing::Exact);
+    let mut h = Handler::with_timing(cfg(100, 0, 0), Timing::Frames);
+    h.set_config(cfg(70, 10, 0));
+    assert_eq!(h.timing(), Timing::Frames);
+}
+
 // ---- the determinism property ----
+
+const TIMINGS: [Timing; 2] = [Timing::Exact, Timing::Frames];
 
 /// splitmix64: the tests' own source of chance, the same on every target.
 struct Chance(u64);
@@ -763,8 +912,8 @@ fn random_stream(c: &mut Chance) -> Vec<(Micros, Ev)> {
 }
 
 /// The stream run with no advance between its events but the ones the events make.
-fn run_plain(cfg: HandlingConfig, evs: &[(Micros, Ev)], end: Micros) -> (Vec<(Micros, Output)>, Handler) {
-    let mut h = Handler::new(cfg);
+fn run_plain(cfg: HandlingConfig, tm: Timing, evs: &[(Micros, Ev)], end: Micros) -> (Vec<(Micros, Output)>, Handler) {
+    let mut h = Handler::with_timing(cfg, tm);
     let mut log = Log::default();
     for &(t, ev) in evs {
         apply(&mut h, t, ev, &mut log);
@@ -776,11 +925,12 @@ fn run_plain(cfg: HandlingConfig, evs: &[(Micros, Ev)], end: Micros) -> (Vec<(Mi
 /// The same with advances at random moments between the events (some before the last moment, which do nothing).
 fn run_with_extra_advances(
     cfg: HandlingConfig,
+    tm: Timing,
     evs: &[(Micros, Ev)],
     end: Micros,
     c: &mut Chance,
 ) -> (Vec<(Micros, Output)>, Handler) {
-    let mut h = Handler::new(cfg);
+    let mut h = Handler::with_timing(cfg, tm);
     let mut log = Log::default();
     let mut last = 0;
     for &(t, ev) in evs {
@@ -799,8 +949,13 @@ fn run_with_extra_advances(
 }
 
 /// The same driven as a session drives it: at each deadline before the next event, an advance to that deadline.
-fn run_by_deadlines(cfg: HandlingConfig, evs: &[(Micros, Ev)], end: Micros) -> (Vec<(Micros, Output)>, Handler) {
-    let mut h = Handler::new(cfg);
+fn run_by_deadlines(
+    cfg: HandlingConfig,
+    tm: Timing,
+    evs: &[(Micros, Ev)],
+    end: Micros,
+) -> (Vec<(Micros, Output)>, Handler) {
+    let mut h = Handler::with_timing(cfg, tm);
     let mut log = Log::default();
     let step = |h: &mut Handler, log: &mut Log, until: Micros| {
         while let Some(d) = h.next_deadline() {
@@ -829,19 +984,21 @@ fn the_same_inputs_give_the_same_outputs_however_the_caller_advances() {
         let cfg = random_config(&mut c);
         let evs = random_stream(&mut c);
         let end = evs.last().map_or(0, |e| e.0) + 3_000 * MS;
-        let (plain, h1) = run_plain(cfg, &evs, end);
-        let (extra, h2) = run_with_extra_advances(cfg, &evs, end, &mut c);
-        let (driven, h3) = run_by_deadlines(cfg, &evs, end);
-        assert_eq!(plain, extra, "case {case}: extra advances changed the outputs");
-        assert_eq!(plain, driven, "case {case}: advancing by deadlines changed the outputs");
-        assert_eq!(h1, h2, "case {case}");
-        assert_eq!(h1, h3, "case {case}");
-        assert!(plain.windows(2).all(|w| w[0].0 <= w[1].0), "case {case}: outputs out of time order");
-        walls += plain.iter().filter(|o| matches!(o.1, ShiftToWall(_))).count();
-        repeats += plain.iter().filter(|o| matches!(o.1, Shift(_))).count();
+        for tm in TIMINGS {
+            let (plain, h1) = run_plain(cfg, tm, &evs, end);
+            let (extra, h2) = run_with_extra_advances(cfg, tm, &evs, end, &mut c);
+            let (driven, h3) = run_by_deadlines(cfg, tm, &evs, end);
+            assert_eq!(plain, extra, "case {case} {tm:?}: extra advances changed the outputs");
+            assert_eq!(plain, driven, "case {case} {tm:?}: advancing by deadlines changed the outputs");
+            assert_eq!(h1, h2, "case {case} {tm:?}");
+            assert_eq!(h1, h3, "case {case} {tm:?}");
+            assert!(plain.windows(2).all(|w| w[0].0 <= w[1].0), "case {case} {tm:?}: outputs out of time order");
+            walls += plain.iter().filter(|o| matches!(o.1, ShiftToWall(_))).count();
+            repeats += plain.iter().filter(|o| matches!(o.1, Shift(_))).count();
+        }
     }
     // (the streams do reach DAS, repeats and trips to the wall, not only presses)
-    assert!(walls > 1_000 && repeats > 10_000, "{walls} trips to the wall, {repeats} shifts");
+    assert!(walls > 2_000 && repeats > 20_000, "{walls} trips to the wall, {repeats} shifts");
 }
 
 #[test]
@@ -851,20 +1008,22 @@ fn stepping_one_millisecond_at_a_time_gives_the_same_outputs() {
         let cfg = random_config(&mut c);
         let evs: Vec<(Micros, Ev)> = random_stream(&mut c).into_iter().map(|(t, e)| (t / MS * MS, e)).collect();
         let end = evs.last().map_or(0, |e| e.0) + 1_000 * MS;
-        let (plain, _) = run_plain(cfg, &evs, end);
-        let mut h = Handler::new(cfg);
-        let mut log = Log::default();
-        let mut next = 0;
-        let mut t = 0;
-        while t <= end {
-            h.advance(t, &mut log);
-            while next < evs.len() && evs[next].0 == t {
-                apply(&mut h, t, evs[next].1, &mut log);
-                next += 1;
+        for tm in TIMINGS {
+            let (plain, _) = run_plain(cfg, tm, &evs, end);
+            let mut h = Handler::with_timing(cfg, tm);
+            let mut log = Log::default();
+            let mut next = 0;
+            let mut t = 0;
+            while t <= end {
+                h.advance(t, &mut log);
+                while next < evs.len() && evs[next].0 == t {
+                    apply(&mut h, t, evs[next].1, &mut log);
+                    next += 1;
+                }
+                t += MS;
             }
-            t += MS;
+            assert_eq!(plain, log.0, "case {case} {tm:?}");
         }
-        assert_eq!(plain, log.0, "case {case}");
     }
 }
 
@@ -876,13 +1035,15 @@ fn nothing_repeats_once_nothing_is_held() {
         let mut evs = random_stream(&mut c);
         let t = evs.last().map_or(0, |e| e.0);
         evs.push((t, Ev::ReleaseAll));
-        let (_, mut h) = run_plain(cfg, &evs, t);
-        let mut log = Log::default();
-        h.notice(t + MS, N::Spawned, &mut log);
-        h.notice(t + 2 * MS, N::Fell, &mut log);
-        h.advance(t + 60_000 * MS, &mut log);
-        assert_eq!(log.0, [], "case {case}");
-        assert_eq!(h.next_deadline(), None, "case {case}");
+        for tm in TIMINGS {
+            let (_, mut h) = run_plain(cfg, tm, &evs, t);
+            let mut log = Log::default();
+            h.notice(t + MS, N::Spawned, &mut log);
+            h.notice(t + 2 * MS, N::Fell, &mut log);
+            h.advance(t + 60_000 * MS, &mut log);
+            assert_eq!(log.0, [], "case {case} {tm:?}");
+            assert_eq!(h.next_deadline(), None, "case {case} {tm:?}");
+        }
     }
 }
 
@@ -895,19 +1056,21 @@ fn every_output_is_one_the_held_set_allows() {
         let cfg = random_config(&mut c);
         let evs = random_stream(&mut c);
         let end = evs.last().map_or(0, |e| e.0) + 2_000 * MS;
-        let (out, _) = run_plain(cfg, &evs, end);
-        let mut soft = false;
-        for (_, o) in out {
-            match o {
-                SoftOn(_) => {
-                    assert!(!soft, "case {case}: SoftOn twice");
-                    soft = true;
+        for tm in TIMINGS {
+            let (out, _) = run_plain(cfg, tm, &evs, end);
+            let mut soft = false;
+            for (_, o) in out {
+                match o {
+                    SoftOn(_) => {
+                        assert!(!soft, "case {case} {tm:?}: SoftOn twice");
+                        soft = true;
+                    }
+                    SoftOff => {
+                        assert!(soft, "case {case} {tm:?}: SoftOff without SoftOn");
+                        soft = false;
+                    }
+                    _ => {}
                 }
-                SoftOff => {
-                    assert!(soft, "case {case}: SoftOff without SoftOn");
-                    soft = false;
-                }
-                _ => {}
             }
         }
     }

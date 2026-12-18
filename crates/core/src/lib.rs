@@ -31,8 +31,9 @@ pub const SECOND: Micros = 1_000_000;
 /// garbage at the moment a piece enters goes in under it, and a one-shot action acts on every key's press. 3 (0.3.2):
 /// pieces enter above the field and must lock inside it (`Rules::enter_above`). 4 (0.3.4): a direction pressed
 /// while no piece is in play and still held when the next one enters moves it one column as it enters; the Arcade
-/// control style (`Command::Drop`, `Command::Lock`).
-pub const ENGINE_VERSION: u16 = 4;
+/// control style (`Command::Drop`, `Command::Lock`). 5 (0.3.7): DAS, ARR and DCD count whole frames of a 60th of a
+/// second (`counts_frames`).
+pub const ENGINE_VERSION: u16 = 5;
 /// The oldest engine whose replays and suspended runs still play: engine 2's play with `Rules::enter_above` off,
 /// exactly as they were recorded (DESIGN.md 7.9).
 pub const ENGINE_OLDEST: u16 = 2;
@@ -46,6 +47,12 @@ pub const fn enters_above(engine: u16) -> bool {
 /// while no piece is in play, still held and not yet past DAS as the next piece enters, moves it one column then.
 pub const fn keeps_early_shift(engine: u16) -> bool {
     engine >= 4
+}
+
+/// Whether the games of `engine` count DAS, ARR and DCD in whole frames of a 60th of a second, on one grid from the
+/// session's start (engine 5 on: `game_handling::Timing::Frames`); before, in microseconds.
+pub const fn counts_frames(engine: u16) -> bool {
+    engine >= 5
 }
 
 /// Whether the games of `engine` may be played in the Arcade control style (engine 4 on: `Command::Drop`,

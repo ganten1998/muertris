@@ -10,10 +10,10 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use game_core::{
-    enters_above, keeps_early_shift, knows_arcade, Active, Board, Command, Dir, Event, Game, HeldInput, Micros, Phase,
-    Piece, RowMask, Sink, SoftDrop, Spin, Turn, ENGINE_OLDEST, ENGINE_VERSION, MS, PREVIEW_MAX,
+    counts_frames, enters_above, keeps_early_shift, knows_arcade, Active, Board, Command, Dir, Event, Game, HeldInput,
+    Micros, Phase, Piece, RowMask, Sink, SoftDrop, Spin, Turn, ENGINE_OLDEST, ENGINE_VERSION, MS, PREVIEW_MAX,
 };
-use game_handling::{Action, Handler, Notice, Output, Outputs, Side, SoftSpeed};
+use game_handling::{Action, Handler, Notice, Output, Outputs, Side, SoftSpeed, Timing};
 
 use crate::codec::{put_u16, put_u32, put_u64, put_varint, Reader};
 use crate::modes::{mode, Metric, ModeId};
@@ -267,6 +267,13 @@ fn whole_ms(t: Micros, floor: Micros) -> Micros {
     }
 }
 
+/// The handling of `engine`'s runs: DAS, ARR and DCD in whole frames from engine 5 on, in microseconds before, so an
+/// older replay or suspended run plays as it was recorded.
+fn handler_of(settings: &Settings, engine: u16) -> Handler {
+    let timing = if counts_frames(engine) { Timing::Frames } else { Timing::Exact };
+    Handler::with_timing(settings.handling(), timing)
+}
+
 impl Session {
     pub const COUNTDOWN: Micros = 1_000 * MS;
 
@@ -284,7 +291,7 @@ impl Session {
         let board = run.initial_board();
         let rules = game_core::Rules { enter_above: enters_above(engine), ..start.settings.rules() };
         let game = Game::with_board(rules, run.timing(), start.seed, play_start, board);
-        let handler = Handler::new(start.settings.handling());
+        let handler = handler_of(&start.settings, engine);
         let mut header_settings = start.settings.clone();
         // (a replay keeps what plays the run back; key bindings do not)
         header_settings.bindings = Bindings::defaults();
@@ -791,7 +798,7 @@ impl Session {
         self.run = snap.run;
         self.stats = snap.stats;
         self.presses_base = presses;
-        self.handler = Handler::new(self.start.settings.handling());
+        self.handler = handler_of(&self.start.settings, self.replay.header.engine);
         self.count_presses();
         self.shift = self.now - self.game.now();
         self.notice = None;

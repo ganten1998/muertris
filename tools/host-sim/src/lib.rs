@@ -213,7 +213,7 @@ pub struct Options {
     pub fuel_per_ms: u64,
     /// What the host answers for the kit's metric `REDRAW_MIN` (52), and so its floor for asked-for passes
     /// (`redraw_floor`): -1, as Grimoire before #542, holds requests to 100 ms; 50 is the Supernote port's floor
-    /// after #542, 100 every other platform's.
+    /// after #542, 100 a Kindle's, and under 50 a computer's screen's refresh (8 at 120 Hz).
     pub redraw_min: i32,
 }
 

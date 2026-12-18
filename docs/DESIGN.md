@@ -390,8 +390,8 @@ pub const MS: Micros = 1_000;
 pub const SECOND: Micros = 1_000_000;
 /// Bumped whenever a change would make an old replay play differently. 2: the rules of 0.2 and 0.3.1;
 /// 3 (0.3.2): pieces enter above the field. 4 (0.3.4): an early direction moves the next piece as it enters;
-/// the Arcade control style.
-pub const ENGINE_VERSION: u16 = 4;
+/// the Arcade control style. 5 (0.3.7): DAS, ARR and DCD count whole frames.
+pub const ENGINE_VERSION: u16 = 5;
 /// The oldest engine whose replays and suspended runs still play: engine 2's by `Rules::enter_above` off.
 pub const ENGINE_OLDEST: u16 = 2;
 /// Whether runs of an engine enter their pieces above the field (engine 3 on).
@@ -400,6 +400,9 @@ pub const fn enters_above(engine: u16) -> bool;
 pub const fn keeps_early_shift(engine: u16) -> bool;
 /// Whether runs of an engine may be played in the Arcade control style (engine 4 on, 6.2).
 pub const fn knows_arcade(engine: u16) -> bool;
+/// Whether runs of an engine count DAS, ARR and DCD in whole frames (engine 5 on, 6.2): the session makes its
+/// handler with `Timing::Frames`, else `Timing::Exact`.
+pub const fn counts_frames(engine: u16) -> bool;
 /// The rows over the visible field a piece in play may reach (0.3.2): 2.
 pub const ABOVE_ROWS: u8 = 2;
 ```
@@ -939,6 +942,20 @@ dependency on `game-core`.
 
 pub type Micros = u64;
 pub const MS: Micros = 1_000;
+/// Frames a second, for `Timing::Frames`.
+pub const FRAME_HZ: u64 = 60;
+/// The moment frame `k` starts: frames are counted from time 0, the session's start.
+pub const fn frame_time(k: u64) -> Micros;
+/// The first frame that starts at or after `t`.
+pub const fn frame_at_or_after(t: Micros) -> u64;
+/// The whole frames a wait of `us` takes: the fewest that last at least `us`, give or take half a millisecond.
+pub const fn frames_of(us: Micros) -> u64;
+/// When a wait of `n` frames that starts at `t` ends: `n` frames after the first frame at or after `t`.
+pub const fn frames_after(t: Micros, n: u64) -> Micros;
+
+/// How DAS, ARR and DCD are counted: in microseconds (engines 2 to 4) or in whole frames (engine 5 on).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Timing { Exact, Frames }
 
 /// The game actions a player holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1015,8 +1032,11 @@ impl HeldSet {
 pub struct Handler { /* private */ }
 
 impl Handler {
+    /// A handler that counts its waits in microseconds (`Timing::Exact`).
     pub fn new(cfg: HandlingConfig) -> Handler;
+    pub fn with_timing(cfg: HandlingConfig, timing: Timing) -> Handler;
     pub fn config(&self) -> HandlingConfig;
+    pub fn timing(&self) -> Timing;
     pub fn set_config(&mut self, cfg: HandlingConfig);
     /// An input began holding `a` at `t`. A direction or soft drop already held by another input changes
     /// nothing; a one-shot (a turn, hard drop, hold) acts on every input's press.
@@ -1062,6 +1082,19 @@ impl Handler {
 - **Ties.** Outputs at one moment come in the order the inputs and notices arrived; repeats due at a moment come
   before an input at the same moment (the caller advances first).
 - **Config changes** apply from the next scheduling (a running DAS keeps its charge moment).
+- **Frames** (engine 5, 0.3.7; the owner's ruling of 2026-12-17: "the frame DAS is just how the app has to work
+  now, no option"). DAS, ARR and DCD count whole frames of a 60th of a second, on one grid from time 0, the
+  session's start (the game's time, so an undo's new handler keeps the grid). A setting in whole milliseconds counts
+  the fewest frames that last at least that long, give or take half a millisecond (`frames_of`: 67 ms is 4 frames,
+  68 to 83 ms are 5, 84 to 100 ms are 6, 101 to 117 ms are 7), and the settings show the count ("100 ms (6
+  frames)"). A wait that starts at `t` runs from the first frame at or after `t`: a press charges `frames_of(das)`
+  frames after it, a repeat comes `frames_of(arr)` frames after the one before, and a DCD wait ends
+  `frames_of(dcd)` frames after its notice (a wait of no frames ends at once: ARR 0 is the wall, DCD 0 no wait). So
+  a direction charges after a hold of at least `n` frames and under `n + 1`, by the part of a frame its press fell
+  in: **a tap shorter than DAS never slides**, and a hold a frame longer always does. The presses themselves, the
+  one-shots, and the trips to the wall a notice brings stay at their own moments: nothing waits for a frame but
+  auto shift. Engines 2 to 4 count microseconds (`Timing::Exact`), so their replays and suspended runs play as
+  recorded.
 - **A direction before the piece** (engine 4, 0.3.4; the session, not handling). A direction pressed while no
   piece is in play (the countdown, an entry delay, a line clear delay) has nothing to shift, but its DAS runs. If
   it is still the direction held when the next piece enters and DAS is not yet past, the piece enters and moves
@@ -1076,8 +1109,10 @@ impl Handler {
   stay their own Rules settings.
 
 Tests: each rule above as an exact timeline of outputs (DAS 133, ARR 0 and 33, DCD 0 and 50, both directions,
-hand-over, DCD around spawns, charged spawns, soft drop, double presses from two inputs, release_all); the
-determinism property (random presses and notices with random extra `advance` calls give equal output lists).
+hand-over, DCD around spawns, charged spawns, soft drop, double presses from two inputs, release_all); frames: the
+counts a setting names, the grid and its inverse, charges, repeats and DCD on the grid, a charged spawn, an ARR
+under half a millisecond, and a tap under DAS at every part of a frame; the determinism property under both
+timings (random presses and notices with random extra `advance` calls give equal output lists).
 
 ---
 
@@ -1726,6 +1761,17 @@ runs are engine 3. An engine older than ENGINE_OLDEST (2) or newer than this one
 
 0.3.4's engine 4 adds the early direction and the Arcade control style (6.2). Engine 3's runs play without
 either, so their replays and suspended runs end on their digests; a version before 0.3.4 refuses engine 4's.
+0.3.7's engine 5 counts DAS, ARR and DCD in whole frames (6.2); engines 2 to 4 count microseconds as they were
+recorded, and a version before 0.3.7 refuses engine 5's replays and suspended runs.
+
+**Taps in play** (`taps`, 0.3.8). The tap meter (8.3) reads the kept replays' taps of Left and Right: a hold of
+one direction (its press and release, the other direction not held meanwhile: auto shift follows the newer, 6.2)
+let go before it charged is a **tap**; one that charged (DAS after the press as the run's engine counts it,
+`charge_at`: frames from engine 5, microseconds before), was let go within 50 ms of the charge and was followed
+within 600 ms by a press the other way with no hard drop between is a **slip**, a tap that ran past DAS and whose
+slide was taken back; any other hold that charged is a **slide**. The meter offers the shortest DAS longer than every
+tap and slip. Taps made on their own run shorter than taps in play (the owner's, 2026-12-17: often under 30 ms on
+the meter, 45 to 107 ms in play, slips 55 to 107 ms), so the offer reads play only.
 
 ### 7.10 Settings (ids are stable forever)
 
@@ -1801,7 +1847,8 @@ moves a run to the custom board; ghost and every Look are not.
 **Typed settings** (0.3.0). Every setting in milliseconds (DAS, ARR, DCD, lock delay, entry delay, line clear
 delay, Screen pace: `SettingDef::typed()` answers their range) is typed in on the number pad (8.3), any whole
 number in its range: the owner found stepping them with "-" and "+" a hassle. None needs a step: the engine counts
-in microseconds and the pacer works at every pace from 50 to 400 (its property test runs odd paces such as 73,
+in microseconds (DAS, ARR and DCD in whole frames from engine 5, 6.2, and their fields show the frames a value
+counts) and the pacer works at every pace from 50 to 400 (its property test runs odd paces such as 73,
 137 and 333). Their table steps are 1 (big 10); the app never steps them. A value means what it meant: a save
 written before 0.3.0 reads unchanged (`settings_saved_before_0_3_0_read_unchanged`).
 
@@ -1828,6 +1875,9 @@ Old data keeps its meaning:
   save whose DAS and ARR are still exactly the defaults of the version that marked it (mark 1: 300 and 100;
   mark 2: 100 and 10) takes the new ones once; the same pair under another mark was set by the player and is
   kept.
+- 0.3.7 sets DAS to 100 ms, six frames (the owner's ruling of 2026-12-17: "set the default at 100"), with ARR
+  instant, and writes the mark as 4. A save still at 70 and 0 under mark 3 takes them once; 70 under mark 4 was
+  set by the player.
 
 **Default bindings** (`Bindings::defaults`; evdev codes; key 1, key 2, pad 1, pad 2):
 
@@ -1933,8 +1983,9 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 | Records | mode chips, variant chips, Standard / Custom, five records with date; a row opens its replay | menu keys | Replay |
 | Replay | the play screen driven by `ReplayPlayer`, "Replay" in the header, pause and quit | Pause, Backspace | Records or Results |
 | Settings | rows: Handling, Rules, Looks, Screen, Controls, General, About | menu keys | each page |
-| Settings page | rows from `setting_defs()` for the page: a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number in milliseconds is its label and a kit `field` with the value and "ms" ("0 ms (Instant)" for ARR's 0): Enter, South or a tap opens the number pad, a digit typed opens it with that digit; another number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); "Reset this page" at the foot | menu keys, digits | back, Number pad |
-| Number pad | a centred panel: the setting's name, a field with the digits typed and "ms" (empty: the value as it was, muted), the range under it ("From 50 to 500 ms"; "Out of range: 50 to 500 ms" after a refused OK), the keys 1 to 9, Delete, 0, OK in a grid of three, Cancel across the foot, a line on the keys | digits, Backspace, Enter, Esc; arrows or the D-pad, Space or South presses, West deletes, Start sets, East cancels; tap a key, tap the field to empty it | back where it was opened, the value set on OK (refused out of its range: the pad stays) |
+| Settings page | rows from `setting_defs()` for the page: a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number in milliseconds is its label and a kit `field` with the value and "ms" ("0 ms (Instant)" for ARR's 0; DAS, ARR and DCD add the frames they count, "100 ms (6 frames)"): Enter, South or a tap opens the number pad, a digit typed opens it with that digit; another number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); on Handling, a Tap meter row under DAS's help; "Reset this page" at the foot | menu keys, digits | back, Number pad, Tap meter |
+| Number pad | a centred panel: the setting's name, a field with the digits typed and "ms", and the frames for DAS, ARR and DCD (empty: the value as it was, muted), the range under it ("From 50 to 500 ms"; "Out of range: 50 to 500 ms" after a refused OK), the keys 1 to 9, Delete, 0, OK in a grid of three, Cancel across the foot, a line on the keys | digits, Backspace, Enter, Esc; arrows or the D-pad, Space or South presses, West deletes, Start sets, East cancels; tap a key, tap the field to empty it | back where it was opened, the value set on OK (refused out of its range: the pad stays) |
+| Tap meter | a centred panel: "Tap meter", what it does, then the taps in play, read from the kept replays when it opens (7.9, "Taps in play"): "In play, the longest of 31 taps: 67 ms", the slips when there are any ("Slides let go at once and taken back: 6, the longest 67 ms"), DAS beside them ("DAS 100 ms (6 frames) is longer than every tap", or "Taps as long as DAS 50 ms (3 frames): 9 / 31"), "Set DAS to 83 ms (5 frames)" (the shortest DAS, counted in frames, longer than every tap and slip in play, held to 50..500; shown when it differs from DAS, the focus on it), or with no run kept "No runs saved yet: play one, then come back."; then the taps made here, small (eight shown, twenty kept; they offer nothing), Clear the taps when there are any, Back. A tap made here is a press and its release of a key bound to Left or Right, timed by the host's time of each key when it gives one (8.2), else when it is read; a key down again before its release is one tap, and a press over 2 s is none | keys bound to Left and Right measure; Esc, Backspace and the other menu keys work the panel; tap a button | back to Handling, DAS set on Set DAS to |
 | Controls | one row per PlayAction with four chips: key 1, key 2, pad 1, pad 2 (key names; empty shows "-"); Reset to defaults | Enter or tap a chip: capture | Capture |
 | Capture | a centred panel: "Press a key or button for Rotate right", the slot's key now, what the capture does, Clear and Cancel (neither focused: every key binds); the next key pressed is bound (any key, Backspace too); pressing the key already in the slot clears it; 6 s of nothing cancels | any key; tap | Controls, with a toast when a key moved from another action |
 | Help | how to leave (two-finger swipe up, or Esc), the default keys, "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller", "Some Bluetooth keyboards and controllers pair only with Grimoire 2.4 or later", "Shift and Ctrl alone do not reach apps yet: use C and Z", the modes in a sentence each, "No sound: the devices have no speaker for apps" | menu keys | back |
@@ -2087,8 +2138,8 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
 1. **Play draws on asked-for passes only.** While a run is live (countdown or playing) the app calls
    `request_redraw` in every pass for a **frame** on: 100 ms, or the run's pace when that is shorter
    (`pacer::frame_ms`). The run's **pace** is Screen pace held to the host's floor for asked-for passes (2.5), read
-   in every play pass as kit metric 52 `REDRAW_MIN`: an answer from 50 to 100 is the floor, anything else (an older
-   Grimoire's -1) is 100 (`pacer::host_floor`, `effective_pace`). So Screen pace 50 is a frame of 50 only on a host
+   in every play pass as kit metric 52 `REDRAW_MIN`: an answer from 4 to 100 is the floor, anything else (an older
+   Grimoire's -1) is 100 (`pacer::host_floor`, `effective_pace`); under 50 the screen is a computer's (rule 4). So Screen pace 50 is a frame of 50 only on a host
    whose floor is 50 (the Supernote port after Grimoire #542), and plays exactly as 100 on any other: the same
    requests, plans and drawing, pass for pass. Every other pace is a frame of 100, as before. Keys return 0 (rule 0
    aside), and each pass is refreshed `Fast`, never `Ui`, so no thirtieth-refresh flash during play. The margin is
@@ -2155,6 +2206,18 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    host's clean runs; then play resumes. The rest starts with the first event after that clear, a key or a pass,
    whichever comes first (a key is looked at before it is played, and is then not played), not a pass later. "Keep the board fast" off turns the pulse off (the host will then clean
    the board whenever it rests 150 ms).
+4. **A computer's screen draws every frame** (0.3.8; the owner, 2026-12-17: "we need desktop to be unfettered").
+   Rules 0 to 3 are a panel's. A host whose floor is under 50 ms (`pacer::instant`: Grimoire's desktop answers
+   its display's frame, 8 ms at 120 Hz) shows each frame as soon as it is sent and wears nothing, so there: a live
+   run asks for its next pass at the floor, Screen pace aside (`run.pace` is the floor); every pass sends every
+   zone that changed (`Plan::Every`; the first sends them all), nothing settles after it and no mark pulses; Screen
+   clean rests nothing; and a menu never counts a pass as fast, so it draws its grays at once and asks for no pass
+   to add them. The game is the same: it runs by the keys' own moments (2.3), so only the picture comes sooner.
+   (`a_computer_screen_plays_at_its_refresh_and_sends_every_change`; host-sim's
+   `a_computer_screen_draws_every_change_at_its_floor` plays `device.txt` at a floor of 8, with a loop that wakes
+   every millisecond and a screen that shows a refresh at once: nothing queues, a pass every 8 ms, every change sent
+   in the pass after it, and the game an older host plays. With no pulse, a pass after 150 ms with nothing to
+   change is refreshed Ui, which on a computer's screen is the same frame.)
 
 The pacer is a pure function of `(shown, target, sent_at, now, pace, live)` and is unit-tested natively: one
 zone a pass, the order, the pace per zone, the pulse rotation, the first full pass, rests. `tools/host-sim`
@@ -2445,7 +2508,8 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
   and 40 ms), and `pace.txt` (Screen pace 50) at `--redraw-min 50` and `--redraw-min 100` (and with no option, as
   every script), and at `--redraw-min 50` on both slow devices; then `tests/pace.rs` (`--ignored`: it needs the app
   built from the tree) holds pace 50 to pace 100 event for event on the hosts whose floor is 100, and to passes 50
-  to 79 ms apart where it is 50.
+  to 79 ms apart where it is 50, and plays `device.txt` on a computer's screen (a floor of 8, a loop that wakes
+  every millisecond, a panel whose refreshes take no time, `Panel::instant`: 8.5 rule 4).
 - **Copied from Grimoire**: a few host functions are mirrored line for line so the numbers match: `line_in_reach`,
   `read_mem` and `write_mem` (`rust/src/wasmhost.rs`), `line_charge` and the kit's metric ids and text roles
   (`rust/src/kithost.rs`), and the engine setup and import tables (`rust/src/apphost.rs`, `kithost.rs`
@@ -2692,6 +2756,39 @@ that touches one of these follows it, or asks the owner first.
 
 Quotes are verbatim, typos included. Square brackets mark the only edits: other games are never named in this
 repository (section 15), so a bracket says what stood there. Each entry says what the decision set.
+
+**2026-12-17, the desktop's frame rate.**
+
+> also is framerate limited heavily on the desktop version? It feels like it is but if so we need desktop to be
+> unfettered
+
+It was: Screen pace (200 ms by default) and the host's floor for asked-for passes (100 ms on the Mac) held play to
+a few frames a second, rules made for e-ink. Set (0.3.8, with Grimoire's desktop answering its display's frame): a
+computer's screen draws every frame at its own refresh, every change in the pass after it, with no pace, pulse or
+clean (8.5 rule 4).
+
+**2026-12-17, slams after the tap meter.**
+
+> It's still not great - accidental slams to wall when changing directions especially. Keep in mind, this time, it
+> happened even after using the tap tool which showed my taps as being sub 30ms often, and recommended 50ms to me.
+
+The saved runs showed why: every slam was the player's own hold charging, taps in play of 45 to 107 ms against a DAS
+of 50 or 67, while taps made on the meter ran under 30 ms. Set (0.3.8): the meter offers DAS from the taps in play,
+read from the kept replays, counting a slide let go at once and taken back as a tap that ran past DAS (7.9, "Taps
+in play"); taps made on the meter show, and offer nothing.
+
+**2026-12-17, frame-counted auto shift.** Offered, for the repeats at DAS 70: a tap meter (A), auto shift counted in
+frames as a choice (B), and a higher DAS (C):
+
+> Do the frame counted DAS - It's standard and it may just fix the feel. I will mess further with the DAS but set
+> the default at 100.
+
+> A, B, C, but the frame DAS is just how the app has to work now, no option.
+
+Set (0.3.7, engine 5): DAS, ARR and DCD count whole frames of a 60th of a second, always, with no setting for it
+(6.2): a tap shorter than DAS never slides, whatever part of a frame it began in. DAS is 100 ms (six frames) by
+default (7.10), the fields show the frames a value counts, and the tap meter on the Handling page shows how long
+the player's taps are and offers the shortest DAS longer than every one (8.3).
 
 **2026-12-17, the guiding words.**
 

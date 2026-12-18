@@ -1446,6 +1446,31 @@ mod tests {
         assert!(seen, "ten lines were never cleared");
     }
 
+    /// On a computer's screen (a host whose floor is 8 ms) Screen clean rests nothing: the run goes on through the
+    /// clear that passes ten lines, and the next key is played.
+    #[test]
+    fn no_cleaning_rest_on_a_computer_screen() {
+        let mut b = Bot::new("clean, instant");
+        b.h.redraw_min = 8;
+        b.app.save.settings.set(SettingId::CleanEvery, 1);
+        b.start(ModeId::Carrera as usize);
+        let mut passed = false;
+        for _ in 0..200 {
+            let before = b.lines();
+            assert!(b.piece_then(0), "the run ended at {} lines", b.lines());
+            assert!(b.app.run.as_ref().unwrap().rest_until.is_none(), "no rest at {} lines", b.lines());
+            if before / 10 != b.lines() / 10 {
+                passed = true;
+                b.run(100);
+                assert!(b.piece(), "play goes on");
+                assert!(b.app.run.as_ref().unwrap().rest_until.is_none());
+                break;
+            }
+            b.run(100);
+        }
+        assert!(passed, "ten lines were never cleared");
+    }
+
     /// Writes the play scripts into `tools/host-sim/scripts/` (`make scripts`).
     #[test]
     #[ignore]

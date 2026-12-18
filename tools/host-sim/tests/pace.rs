@@ -109,6 +109,67 @@ fn pace_50_is_a_frame_of_50_where_the_host_allows_it_and_100_elsewhere() {
     assert_eq!(run(&bytes, &at_100, 50), run(&bytes, &at_100, -1));
 }
 
+/// A computer's screen (a host whose floor is 8 ms, a 120 Hz refresh, whose loop wakes when a pass is due, here
+/// every millisecond, and whose screen shows a refresh at once): the device script runs, a live run asking for its
+/// passes at the floor whatever Screen pace says, and every pass sending every zone that changed (`every`), never
+/// one zone, a piece or a pulse. The game played is the game an older host plays: the run goes by the keys' moments,
+/// not the passes'. (Its `expect fast-only` lines are a panel's: with no pulse, a pass after 150 ms with nothing to
+/// change is refreshed Ui, which on a computer's screen is the same frame. Nothing queues: `no-queue` holds.)
+#[test]
+#[ignore = "needs the app built from this tree: make sim"]
+fn a_computer_screen_draws_every_change_at_its_floor() {
+    let Some(bytes) = built() else { return };
+    let script: String = DEVICE
+        .lines()
+        .map(|l| if l == "expect fast-only" { "# (a panel's)" } else { l })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_eq!(script.matches("# (a panel's)").count(), 2);
+    let instant = {
+        let mut sim = Sim::load_with(&bytes, Options { redraw_min: 8, ..Options::new(SIZE) }).unwrap();
+        sim.poll_ms = 1;
+        sim.panel.instant = true;
+        sim.launch();
+        let out = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/sim-test"));
+        if let Err(e) = script::run(&mut sim, &script, out) {
+            panic!("host 8: {e}");
+        }
+        let from = mark_line(&script);
+        sim.events
+            .into_iter()
+            .filter(|e| match e {
+                Event::Call(c) => c.line >= from,
+                Event::Refresh(_, line) => *line >= from,
+            })
+            .collect::<Vec<_>>()
+    };
+    let passes = play_passes(&instant);
+    let gaps: Vec<u64> = passes.windows(2).map(|w| w[1].at - w[0].at).collect();
+    assert!(passes.len() > 1_000, "{} passes", passes.len());
+    assert!(gaps.iter().all(|&g| g <= 9), "{gaps:?}");
+    assert!(gaps.iter().filter(|&&g| g == 8).count() * 10 >= gaps.len() * 9, "{gaps:?}");
+    let sent = |c: &CallReport| c.status.split(' ').find_map(|f| f.strip_prefix("sent=")).unwrap_or("").to_string();
+    assert!(
+        passes.iter().all(|c| ["every", "still"].contains(&sent(c).as_str())),
+        "{:?}",
+        passes.iter().map(|c| sent(c)).collect::<Vec<_>>()
+    );
+    assert!(passes.iter().filter(|c| sent(c) == "every").count() >= 50);
+    // (the same game as on an older host: lines and pieces at the end)
+    let older = run(&bytes, &script, -1);
+    let last = |events: &[Event]| {
+        let c = play_passes(events).last().copied().cloned().expect("a play pass");
+        c.status
+            .split(' ')
+            .filter(|f| f.starts_with("lines=") || f.starts_with("pieces="))
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(last(&instant), last(&older));
+    assert!(last(&older).iter().any(|f| f.starts_with("pieces=") && f != "pieces=0"), "{:?}", last(&older));
+}
+
 /// At the default pace (200) a host whose floor is 50 changes nothing: the run asks for a frame of 100 ms as
 /// before, and the hand-played device script runs event for event as on an older host.
 #[test]

@@ -217,6 +217,14 @@ fn every_screen_is_reached_by_keys() {
             seen.insert(r.screen().to_string());
             assert_eq!(r.press(keys::ESC), 1);
             assert_eq!(r.screen(), "settings-page");
+            // (the tap meter's row under DAS's help; Esc leaves it too)
+            let meter = r.item(crate::text::text(r.app.lang, crate::text::Str::TapMeter));
+            r.focus_on(meter);
+            r.menu(MenuKey::Act);
+            assert_eq!(r.screen(), "meter");
+            seen.insert(r.screen().to_string());
+            assert_eq!(r.press(keys::ESC), 1);
+            assert_eq!(r.screen(), "settings-page");
         }
         // (walk the whole page, past its pager)
         while r.menu(MenuKey::Down) == 1 {}
@@ -291,10 +299,11 @@ fn every_screen_is_reached_by_keys() {
         "help",
         "about",
         "keypad",
+        "meter",
     ] {
         assert!(seen.contains(s), "{s} was never reached");
     }
-    assert_eq!(Screen::COUNT, 15, "every screen is in the list above but the replay's");
+    assert_eq!(Screen::COUNT, 16, "every screen is in the list above but the replay's");
 }
 
 /// Ends the run in play as a quit would, then opens its results as a finished run does.
@@ -845,6 +854,58 @@ fn play_asks_for_passes_and_sends_one_zone_at_its_pace() {
     }
 }
 
+/// A computer's screen (metric `REDRAW_MIN` answers under 50: its refresh, 8 ms at 120 Hz, 16 at 60): a live run
+/// asks for its next pass at that floor whatever Screen pace says, and each pass sends every zone that changed
+/// (`every`), nothing settling after the first and no mark pulsing. A menu after play draws its grays at once
+/// (nothing on such a screen is refreshed fast). (Screen clean rests nothing: bot.rs.)
+#[test]
+fn a_computer_screen_plays_at_its_refresh_and_sends_every_change() {
+    for answer in [8, 16] {
+        for pace in [50u32, 200, 400] {
+            let mut r = Rig::new(1860, 2480);
+            r.h.redraw_min = answer;
+            r.app.save.settings.set(SettingId::Pace, pace);
+            from_title_to_play(&mut r);
+            assert_eq!(r.status_field("sent"), "every", "the first pass draws everything");
+            assert_eq!(r.h.redraw, Some(answer), "and asks for the next at the floor, no settle (pace {pace})");
+            let mut moved = 0;
+            for k in 0..400 {
+                let asked = r.h.redraw.unwrap();
+                assert_eq!(asked, answer, "a live run asks for its next pass at the floor (pace {pace})");
+                r.advance(asked as i64);
+                // (a tap one way, then the other, while playing: each moves the piece, and the pass after it sends
+                // the move)
+                let playing = r.status_field("phase") == "playing";
+                let tap = playing && (k % 10 == 2 || k % 10 == 7);
+                if tap {
+                    let key = if k % 10 == 2 { keys::LEFT } else { keys::RIGHT };
+                    r.down(key);
+                    r.up(key);
+                }
+                r.pass();
+                let sent = r.status_field("sent");
+                assert!(["every", "still"].contains(&sent.as_str()), "{sent} (pace {pace})");
+                if tap {
+                    assert_eq!(sent, "every", "the pass after a tap sends its move (pace {pace}, pass {k})");
+                    moved += 1;
+                }
+            }
+            assert!(moved >= 50, "{moved} taps while playing");
+            // (no mark pulses: an instant screen has no flash to avoid)
+            assert_eq!(r.app.run.as_ref().unwrap().pacer.marks, 0);
+            // A menu after play draws every gray and asks for no pass to add them.
+            r.press(keys::ESC);
+            assert_eq!(r.screen(), "pause");
+            r.h.redraw = None;
+            r.menu(MenuKey::Back);
+            r.advance(100);
+            r.pass();
+            assert!(!r.app.chained);
+            assert_eq!(r.app.fast_at, None, "nothing on a computer's screen is refreshed fast");
+        }
+    }
+}
+
 /// A pass `host_loop` brought: when, its status line, the request it made and what it drew, and whether a key
 /// was read at that moment and owed it.
 #[derive(Clone, Debug, PartialEq)]
@@ -948,7 +1009,7 @@ fn pace_50_on_a_host_whose_floor_is_50_brings_a_pass_every_60_ms() {
 }
 
 /// Screen pace 50 on a host that holds requests to 100 (one whose metric `REDRAW_MIN` answers 100, an older one
-/// that answers -1, and ones whose answers are out of 50..=100) is pace 100: pass for pass the same moments, the
+/// that answers -1, and ones whose answers are out of 4..=100) is pace 100: pass for pass the same moments, the
 /// same requests, the same plans and the same drawing, whether the host draws a key's pass at once or not.
 #[test]
 fn pace_50_plays_as_100_on_a_host_whose_floor_is_100() {
@@ -979,7 +1040,7 @@ fn pace_50_plays_as_100_on_a_host_whose_floor_is_100() {
     .collect();
     let mut keys = keys;
     keys.sort_by_key(|k| k.0);
-    for answer in [100, -1, 0, 30, 101] {
+    for answer in [100, -1, 0, 3, 101] {
         for keys_fast in [-1, 1] {
             let run = |pace: u32| {
                 let mut r = Rig::new(1920, 2560);
@@ -1652,21 +1713,22 @@ fn typed(r: &Rig) -> String {
 fn ms_fields_are_typed_on_a_paired_keyboard() {
     let mut r = Rig::new(1860, 2480);
     to_handling(&mut r);
-    // The field shows the value with its unit; Enter opens the pad on it, whose digits the first digit replaces.
-    assert!(r.h.texts().contains(&"70 ms"));
+    // The field shows the value with its unit and the frames it counts; Enter opens the pad on it, whose digits the
+    // first digit replaces.
+    assert!(r.h.texts().contains(&"100 ms (6 frames)"));
     r.menu(MenuKey::Act);
     assert_eq!(r.screen(), "keypad");
-    assert_eq!(typed(&r), "70");
-    // (DAS is 50 to 500 ms: three digits at most)
+    assert_eq!(typed(&r), "100");
+    // (DAS is 50 to 500 ms: three digits at most; the frames show as the digits are typed)
     type_digits(&mut r, "1234");
     assert_eq!(typed(&r), "123");
-    assert!(r.h.texts().contains(&"123 ms"));
+    assert!(r.h.texts().contains(&"123 ms (8 frames)"), "{:?}", r.h.texts());
     assert_eq!(r.press(keys::BACKSPACE), 1);
     type_digits(&mut r, "7");
     assert_eq!(r.press(keys::ENTER), 1);
     assert_eq!(r.screen(), "settings-page");
     assert_eq!(r.app.save.settings.get(SettingId::Das), 127);
-    assert!(r.h.texts().contains(&"127 ms"));
+    assert!(r.h.texts().contains(&"127 ms (8 frames)"));
     // A digit typed on the focused field opens the pad with that digit; Esc cancels and changes nothing.
     type_digits(&mut r, "2");
     assert_eq!(r.screen(), "keypad");
@@ -1699,6 +1761,120 @@ fn ms_fields_are_typed_on_a_paired_keyboard() {
     again.draw(&mut r.h, 1860, 2480);
     assert_eq!(again.save.settings, saved, "the values typed are the values saved");
     assert_eq!((again.save.settings.get(SettingId::Das), again.save.settings.get(SettingId::Arr)), (200, 37));
+}
+
+#[test]
+fn the_tap_meter_offers_a_das_longer_than_every_tap_in_play_and_shows_taps_made_here() {
+    use crate::text::{text, Str};
+    use game_handling::Action;
+    use game_play::replay::{InputEvent, Replay, ReplayHeader};
+    let mut r = Rig::new(1860, 2480);
+    to_handling(&mut r);
+    let meter = r.item(text(r.app.lang, Str::TapMeter));
+    r.focus_on(meter);
+    r.menu(MenuKey::Act);
+    assert_eq!(r.screen(), "meter");
+    // No run saved: nothing offered.
+    let texts = r.h.texts();
+    assert!(texts.contains(&"No runs saved yet: play one, then come back."), "{texts:?}");
+    assert!(texts.contains(&"Tap Left or Right here to see a tap's length."), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("Set DAS to")), "{texts:?}");
+    let slot = |a: PlayAction| r.app.save.settings.bindings.slots[a as usize][0];
+    let (left, right) = (slot(PlayAction::Left), slot(PlayAction::Right));
+    // Two taps here the host timed (KEY's c), read late: 64 ms and 112 ms long, whenever they were read. A release
+    // owes a pass; a press does not. They show, and offer nothing: taps made on their own run short.
+    let now = r.h.clock;
+    assert_eq!(r.key_at(left, true, now - 300), 0);
+    assert_eq!(r.key_at(left, false, now - 236), 1);
+    r.key_at(right, true, now - 150);
+    assert_eq!(r.key_at(right, false, now - 38), 1);
+    r.pass();
+    assert_eq!(r.app.meter.taps, [64, 112]);
+    let texts = r.h.texts();
+    assert!(texts.contains(&"Taps here: 64 112 ms"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("Set DAS to")), "{texts:?}");
+    // A host that does not time its keys: the time each is read. A key down twice (a keyboard's repeat) is one tap.
+    r.down(left);
+    r.down(left);
+    r.advance(40);
+    assert_eq!(r.up(left), 1);
+    r.pass();
+    assert_eq!(r.app.meter.taps, [64, 112, 40]);
+    // A saved run at DAS 100 (six frames): taps of 40 and 73 ms, then a slide let go 7 ms after it charged and taken
+    // back by a tap of 30 ms. The meter reads it when it opens.
+    let mut settings = r.app.save.settings.clone();
+    settings.set(SettingId::Das, 100);
+    let ev = |t: u64, action: Action, down: bool| InputEvent { t: t * 1_000, action, down };
+    let run = Replay {
+        header: ReplayHeader {
+            engine: game_core::ENGINE_VERSION,
+            mode: ModeId::Vigilia,
+            variant: 0,
+            seed: 1,
+            settings,
+            countdown: false,
+            end_time: 4_000_000,
+            digest: 0,
+        },
+        events: vec![
+            ev(1_000, Action::Left, true),
+            ev(1_040, Action::Left, false),
+            ev(2_000, Action::Right, true),
+            ev(2_073, Action::Right, false),
+            ev(3_000, Action::Left, true),
+            ev(3_107, Action::Left, false),
+            ev(3_300, Action::Right, true),
+            ev(3_330, Action::Right, false),
+            ev(3_500, Action::HardDrop, true),
+            ev(3_520, Action::HardDrop, false),
+        ],
+    };
+    let mut bytes = Vec::new();
+    run.encode(&mut bytes);
+    r.app.save.replays.put(bytes, false);
+    assert_eq!(r.press(keys::ESC), 1);
+    meter_open_and_draw(&mut r);
+    assert_eq!((r.app.meter.play.taps.clone(), r.app.meter.play.slips.clone()), (vec![40, 73, 30], vec![107]));
+    let texts = r.h.texts();
+    assert!(texts.contains(&"In play, the longest of 4 taps: 107 ms"), "{texts:?}");
+    assert!(texts.contains(&"Slides let go at once and taken back: 1, the longest 107 ms"), "{texts:?}");
+    assert!(texts.contains(&"Taps as long as DAS 100 ms (6 frames): 1 / 4"), "{texts:?}");
+    // The shortest DAS over every one: 107 ms is under seven frames (116.7 ms), named 117 ms. Enter sets it.
+    assert!(texts.contains(&"Set DAS to 117 ms (7 frames)"), "{texts:?}");
+    assert_eq!(r.menu(MenuKey::Act), 1);
+    assert_eq!(r.app.save.settings.get(SettingId::Das), 117);
+    assert!(r.app.dirty);
+    let texts = r.h.texts();
+    assert!(texts.contains(&"DAS 117 ms (7 frames) is longer than every tap."), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("Set DAS to")), "{texts:?}");
+    // The taps made here are kept until Clear.
+    assert!(texts.contains(&"Taps here: 64 112 40 ms"), "{texts:?}");
+    let clear = r.item(text(r.app.lang, Str::MeterClear));
+    r.tap(clear as i32);
+    assert_eq!(r.app.meter.taps, [] as [u32; 0]);
+    assert!(r.h.texts().contains(&"Tap Left or Right here to see a tap's length."));
+    // Esc: back on the page, which shows the new DAS and writes the save when it is left.
+    assert_eq!(r.press(keys::ESC), 1);
+    assert_eq!(r.screen(), "settings-page");
+    assert!(r.h.texts().contains(&"117 ms (7 frames)"));
+    r.menu(MenuKey::Back);
+    assert!(!r.app.dirty);
+    // (in Spanish, at DAS 100 again)
+    r.app.save.settings.set(SettingId::Language, 1);
+    r.app.save.settings.set(SettingId::Das, 100);
+    r.app.relang();
+    meter_open_and_draw(&mut r);
+    let texts = r.h.texts();
+    assert!(texts.contains(&"En juego, el más largo de 4 toques: 107 ms"), "{texts:?}");
+    assert!(texts.contains(&"Deslizamientos soltados enseguida y deshechos: 1, el más largo 107 ms"), "{texts:?}");
+    assert!(texts.contains(&"Toques tan largos como el DAS 100 ms (6 fotogramas): 1 / 4"), "{texts:?}");
+    assert!(texts.contains(&"Poner el DAS en 117 ms (7 fotogramas)"), "{texts:?}");
+}
+
+fn meter_open_and_draw(r: &mut Rig) {
+    crate::screens::meter::open(&mut r.app);
+    r.pass();
+    assert_eq!(r.screen(), "meter");
 }
 
 #[test]

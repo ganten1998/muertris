@@ -7,7 +7,8 @@
 //! An ordinary tap lasts longer than 50 ms (this player's turns and drops: 59 to 101 ms), so a tap of Left or
 //! Right charged DAS and ARR instant sent the piece to the wall; the first presses of the run were held 166 to
 //! 427 ms, about the time the panel takes to show a piece's first step, so at any DAS under that they crossed the
-//! board too. The tests replay the same presses at the old handling and at the defaults of 0.2.1.
+//! board too. The tests replay the same presses at the old handling and at the defaults of 0.2.1, 0.3.4 and 0.3.7:
+//! the older ones on engine 4, the last to time DAS to the microsecond, and 0.3.7's on engine 5, which counts frames.
 
 use game_core::{Micros, MS};
 use game_handling::Action;
@@ -16,6 +17,9 @@ use game_play::session::{Session, Start};
 use game_play::settings::{SettingId, Settings};
 
 const RUN: &[u8] = include_bytes!("data/manta-2026-12-14.replay");
+
+/// The last engine that timed DAS and ARR to the microsecond: the engine of the tests of 0.3.6 and before.
+const EXACT: u16 = 4;
 
 fn run() -> Replay {
     Replay::decode(RUN).expect("the device's replay decodes")
@@ -29,12 +33,12 @@ struct Move {
     wall: bool,
 }
 
-/// The run's presses played on a session with `settings` (the run's seed, mode and variant), each Left and Right
-/// measured from its press to its release.
-fn moves(r: &Replay, settings: Settings) -> Vec<Move> {
+/// The run's presses played on a session of `engine` with `settings` (the run's seed, mode and variant), each Left
+/// and Right measured from its press to its release.
+fn moves(r: &Replay, settings: Settings, engine: u16) -> Vec<Move> {
     let h = &r.header;
-    let mut s =
-        Session::new(Start { mode: h.mode, variant: h.variant, seed: h.seed, settings, countdown: h.countdown });
+    let start = Start { mode: h.mode, variant: h.variant, seed: h.seed, settings, countdown: h.countdown };
+    let mut s = Session::with_engine(start, engine);
     let place = |s: &Session| s.view().active.map(|a| (a.x, a.cells()));
     let mut down: [Option<(Micros, i8)>; 2] = [None, None];
     let mut out = Vec::new();
@@ -81,7 +85,7 @@ fn the_device_run_plays_back_as_it_was_played() {
 #[test]
 fn at_das_50_and_arr_instant_a_tap_crosses_the_board() {
     let r = run();
-    let m = moves(&r, r.header.settings.clone());
+    let m = moves(&r, r.header.settings.clone(), EXACT);
     let walls: Vec<&Move> = m.iter().filter(|m| m.wall && m.cols > 1).collect();
     let taps_to_wall = walls.iter().filter(|m| m.held < 100 * MS).count();
     assert_eq!(m.len(), 54);
@@ -101,7 +105,7 @@ fn at_0_2_1_s_defaults_a_tap_is_one_column_and_a_press_held_until_seen_goes_a_co
     settings.reset_page(game_play::settings::Page::Handling);
     settings.set(SettingId::Das, 300);
     settings.set(SettingId::Arr, 100);
-    let m = moves(&r, settings);
+    let m = moves(&r, settings, EXACT);
     for mv in &m {
         if mv.held < 300 * MS {
             assert!(mv.cols <= 1, "{mv:?}: held under DAS, at most one column");
@@ -121,8 +125,8 @@ fn at_the_defaults_of_0_3_4_a_tap_under_das_is_one_column() {
     let r = run();
     let mut settings = r.header.settings.clone();
     settings.reset_page(game_play::settings::Page::Handling);
-    assert_eq!((settings.get(SettingId::Das), settings.get(SettingId::Arr)), (70, 0));
-    let m = moves(&r, settings);
+    settings.set(SettingId::Das, 70);
+    let m = moves(&r, settings, EXACT);
     for mv in &m {
         if mv.held < 70 * MS {
             assert!(mv.cols <= 1, "{mv:?}: held under DAS, at most one column");
@@ -131,4 +135,33 @@ fn at_the_defaults_of_0_3_4_a_tap_under_das_is_one_column() {
     let taps = m.iter().filter(|mv| mv.held < 110 * MS).count();
     let slid = m.iter().filter(|mv| mv.held < 110 * MS && mv.cols > 1).count();
     assert!(slid > 0, "the trade-off: a tap past DAS slides ({slid} of {taps})");
+}
+
+#[test]
+fn at_the_defaults_of_0_3_7_counted_in_frames_a_tap_under_das_is_one_column_whenever_it_began() {
+    // DAS 100 (six frames) and ARR instant on engine 5 (the owner's ruling of 2026-12-17). Counted in frames, a
+    // press shorter than 100 ms never charges, whatever part of a frame it began in: every tap of this run (59 to
+    // 101 ms) is one column but one of 100 ms or more, and the presses held until the panel showed the first step
+    // (166 to 427 ms) still cross the board.
+    let r = run();
+    let mut settings = r.header.settings.clone();
+    settings.reset_page(game_play::settings::Page::Handling);
+    assert_eq!((settings.get(SettingId::Das), settings.get(SettingId::Arr)), (100, 0));
+    let m = moves(&r, settings, game_core::ENGINE_VERSION);
+    for mv in &m {
+        if mv.held < 100 * MS {
+            assert!(mv.cols <= 1, "{mv:?}: held under DAS, at most one column");
+        }
+        if mv.held >= 117 * MS && mv.cols > 0 {
+            assert!(mv.wall, "{mv:?}: held a frame past DAS, at the wall");
+        }
+    }
+    let slid: Vec<&Move> = m.iter().filter(|mv| mv.held < 150 * MS && mv.cols > 1).collect();
+    assert!(slid.iter().all(|mv| mv.held >= 100 * MS), "{slid:#?}");
+    // (and fewer taps slide than at 0.3.4's 70 ms)
+    let mut at_70 = r.header.settings.clone();
+    at_70.reset_page(game_play::settings::Page::Handling);
+    at_70.set(SettingId::Das, 70);
+    let then = moves(&r, at_70, EXACT).iter().filter(|mv| mv.held < 150 * MS && mv.cols > 1).count();
+    assert!(slid.len() < then, "{} taps slide now, {then} at 70 ms", slid.len());
 }
