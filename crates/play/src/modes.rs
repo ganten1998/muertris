@@ -71,7 +71,8 @@ pub struct ModeInfo {
     pub metric: Metric,
     /// The settings shown on the mode's intro page (its own options, ids 70 and up).
     pub options: &'static [SettingId],
-    /// The rule settings this mode sets itself (shown as "set by this mode" and not applied).
+    /// The settings this mode sets itself (shown as "set by this mode" and not applied): rule settings, and the
+    /// coach's ghost (Look), which it never shows.
     pub fixed: &'static [SettingId],
 }
 
@@ -168,8 +169,9 @@ static MODES: [ModeInfo; 9] = [
         default_variant: 0,
         metric: Metric::None,
         options: &[SettingId::EscuelaGravity],
-        // (no hold: each drill is the piece shown; the program deals the pieces)
-        fixed: &[SettingId::Hold, SettingId::InitialHold, SettingId::Randomizer],
+        // (no hold: each drill is the piece shown; the program deals the pieces; no ghost: the place's outline is
+        // what the piece is read against)
+        fixed: &[SettingId::Hold, SettingId::InitialHold, SettingId::Randomizer, SettingId::Ghost],
     },
 ];
 

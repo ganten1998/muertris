@@ -74,6 +74,23 @@ fn the_first_program_is_the_long_piece_in_every_place_then_the_rest_in_order() {
     );
 }
 
+/// The coach shows no ghost, in any ghost style, though the setting is on and a run of another mode with the same
+/// settings shows one: the place's outline is what the piece is read against (the owner's words of 2026-12-21).
+/// Its intro page says the mode sets the ghost.
+#[test]
+fn the_coach_shows_no_ghost_whatever_the_setting() {
+    for style in 0..3 {
+        let set = [(SettingId::Ghost, 1), (SettingId::GhostStyle, style)];
+        let s = coach(&set);
+        assert!(s.view().active.is_some(), "style {style}: a piece in play");
+        assert_eq!(s.view().ghost, None, "style {style}: no ghost in the coach");
+        let mut other = Session::new(start(ModeId::Vigilia, 0, 7, &set));
+        other.advance(SECOND);
+        assert!(other.view().ghost.is_some(), "style {style}: Vigilia's ghost");
+    }
+    assert!(game_play::modes::mode(ModeId::Escuela).fixed.contains(&SettingId::Ghost));
+}
+
 #[test]
 fn a_drill_counts_its_keys_and_each_starts_on_an_empty_field() {
     let mut s = coach(&[]);

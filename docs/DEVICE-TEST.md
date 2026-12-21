@@ -212,9 +212,9 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
 
 On the Kindle Scribe (portrait and landscape, a keyboard, then a controller) and on the Manta:
 - [ ] The intro (the last mode) says "Every spot in order, from drill 1/162." and how keys read and count; Gravity
-      None by default; Hold, Initial hold and Randomizer are set by the mode.
-- [ ] Start: the long piece enters; a dashed outline in the well shows where it goes (pure black, not like the
-      ghost in any ghost style); under NEXT, the caption KEYS and the keys as Settings > Controls names them
+      None by default; Hold, Initial hold, Randomizer and Ghost are set by the mode.
+- [ ] Start: the long piece enters with no ghost under it (Settings > Look > Ghost on, in each style: still none);
+      a dashed outline in the well shows where it goes (pure black); under NEXT, the caption KEYS and the keys as Settings > Controls names them
       (arrows for the arrow keys, "|" on the side of a key held to the wall: "|← Space"), readable at arm's length.
 - [ ] Play a drill with the keys shown: the result line says "Fewest keys", the board empties, the next drill's
       outline and keys come. DRILL and FEWEST count up in the stats column.
@@ -225,8 +225,8 @@ On the Kindle Scribe (portrait and landscape, a keyboard, then a controller) and
       first key, and back to the keyboard's after a key there.
 - [ ] Settings > Rules > Rotate 180 off, then on: a flipped T drill shows two turns, then one. Settings > Handling >
       Control style Arcade: every drill ends with the drop then soft drop ("Space ↓"), one key more.
-- [ ] The key line and the result line stay in their place outside the well; between drills only the piece, its
-      ghost and the outline change in the well, with no flash and no trace of the last outline.
+- [ ] The key line and the result line stay in their place outside the well; between drills only the piece and
+      the outline change in the well, with no flash and no trace of the last outline.
 - [ ] Pause, Quit to menu: the intro's line moves on ("from drill 9/162" after eight drills). Leave the app in
       the middle of a drill and come back: Continue resumes the drill with its keys and count.
 - [ ] Play the whole program (or Restart near its end): the results show the drills with the fewest keys, the

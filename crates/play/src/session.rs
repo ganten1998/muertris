@@ -856,7 +856,9 @@ impl Session {
             board: self.game.board(),
             visible_rows: rules.visible_rows,
             active: self.game.active(),
-            ghost: looks.ghost.and(self.game.ghost()),
+            // (the coach has no ghost, whatever the setting: the place's outline is what the piece is read against,
+            // and a ghost on it hides how near the piece is; DESIGN.md 7.13, the owner's words of 2026-12-21)
+            ghost: looks.ghost.filter(|_| self.run.coach.is_none()).and(self.game.ghost()),
             hold: self.game.hold(),
             hold_enabled: rules.hold,
             hold_available: self.game.hold_available(),

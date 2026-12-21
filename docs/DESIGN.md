@@ -2051,7 +2051,8 @@ what the player gets wrong most. `finesse.rs` holds it all; the session deals it
   a quit moves the bookmark past the drills it played.
 - **The run**: the program deals its pieces through `Game::put_next` (the previews show only the program's), the
   board is emptied after each lock (`Game::clear_board`), a top out (never expected) restarts the board. The run
-  ends at the program's last drill, as a goal. Hold and initial hold off, the randomizer fixed (7.4). Gravity
+  ends at the program's last drill, as a goal. Hold and initial hold off, the randomizer fixed (7.4), and no ghost
+  in any style, whatever setting 30 says (`Session::view`; the owner's words of 2026-12-21, section 16). Gravity
   None or Slow (setting 83). No records; no replay (the program is not in the replay's header).
 - **The save** keeps `CoachBooks` (section 7, 7.11). Empty books keep nothing on the heap (a player who never opens
   the coach pays for it nowhere: the pace test compares two runs' fuel call for call, `tools/host-sim/tests/
@@ -2242,11 +2243,11 @@ results centre each of their pages in it.
   cells) hold it.
 - **The coach** (Escuela, 7.13) adds one thing to the well: the drill's place as a dashed outline of its cells'
   outer edges (`board::target`: rules a twelfth of a cell thick, at least 2 px, two dashes an edge), drawn under the
-  piece and the ghost, pure black on white. The keys and the last drill's result are in the Notice zone, in the
+  piece, pure black on white; the coach has no ghost (7.13). The keys and the last drill's result are in the Notice zone, in the
   pixel capitals, under a KEYS caption in the kit's CAPTION role as NEXT is: the keys at their own size, the result
   lines at one size between them (`notice_place`). The stats column shows DRILL (in play, of the program's) and
-  FEWEST (drills right so far) first. Nothing else changes: the well's changed box is the piece's, the ghost's and,
-  between drills, the outline's.
+  FEWEST (drills right so far) first. Nothing else changes: the well's changed box is the piece's and, between drills,
+  the outline's.
 - **Game over**: the end banner (`board::curtain`, `Curtain`), centred on the well both ways and inside it, so
   never over the header or the side columns: a band of paper as wide as the well and an even number of rows high
   (centred, its edges fall between rows: no sliver of a block shows along them), a double rule near its top and
@@ -2941,6 +2942,16 @@ that touches one of these follows it, or asks the owner first.
 
 Quotes are verbatim, typos included. Square brackets mark the only edits: other games are never named in this
 repository (section 15), so a bracket says what stood there. Each entry says what the decision set.
+
+**2026-12-21, no ghost in the coach.**
+
+> I want Muertris' Escuela mode to have a change - it must have the ghost piece OFF - this is good for two reasons -
+> 1. The ghost piece obscures the readability of a piece that is close but not fully aligned with the expected
+> placement, and 2. Finess is about speeding up/optimizing your play, and a robot wouldn't need a ghost piece anyway
+> would it?
+
+Set (0.3.10, 7.13): Escuela shows no ghost in any ghost style, whatever the Ghost setting says, and its intro lists
+Ghost among the settings the mode sets. The well shows the piece and the place's dashed outline alone.
 
 **2026-12-18, the coach, the lock and the display.**
 
