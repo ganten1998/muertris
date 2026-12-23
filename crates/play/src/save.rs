@@ -8,7 +8,8 @@
 //!   3 RECORDS   per board: mode, variant, standard, count, then each record as a length and varints
 //!   4 REPLAYS   (id u16, pinned u8, length u32, the replay's bytes)
 //!   5 SUSPEND   (engine u16, Session::encode bytes)
-//!   6 LIFETIME  varints in Lifetime's order
+//!   6 LIFETIME  varints: the games of modes 0 to 7, pieces, lines, play_ms, then (0.3.10) the games of mode 8
+//!   7 COACH     (0.3.10) the coach's books: CoachBooks::encode
 //! ```
 //!
 //! Reading never fails: a section whose check fails or that does not parse takes its defaults, and a tag this
@@ -19,6 +20,7 @@ use alloc::vec::Vec;
 use game_core::{ENGINE_OLDEST, ENGINE_VERSION, MS};
 
 use crate::codec::{fnv1a, put_u16, put_u32, put_varint, Reader};
+use crate::finesse::CoachBooks;
 use crate::modes::ModeId;
 use crate::records::Records;
 use crate::replay::{KEEP_MAX, MODE_AT};
@@ -30,7 +32,8 @@ use crate::settings::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Lifetime {
-    pub games: [u32; 8],
+    /// Runs played, by mode.
+    pub games: [u32; 9],
     pub pieces: u64,
     pub lines: u64,
     pub play_ms: u64,
@@ -110,6 +113,7 @@ const TAG_RECORDS: u8 = 3;
 const TAG_REPLAYS: u8 = 4;
 const TAG_SUSPEND: u8 = 5;
 const TAG_LIFETIME: u8 = 6;
+const TAG_COACH: u8 = 7;
 
 /// What `SaveFile::finish_run` did with a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -128,6 +132,8 @@ pub struct SaveFile {
     /// Session::encode of a run the app left.
     pub suspended: Option<Vec<u8>>,
     pub lifetime: Lifetime,
+    /// The coach's books of the player's mistakes (DESIGN.md 7.13).
+    pub coach: CoachBooks,
     /// Sections of a newer version, kept as they were: (tag, payload).
     unknown: Vec<(u8, Vec<u8>)>,
 }
@@ -148,6 +154,7 @@ impl SaveFile {
             replays: ReplayStore::default(),
             suspended: None,
             lifetime: Lifetime::default(),
+            coach: CoachBooks::default(),
             unknown: Vec::new(),
         }
     }
@@ -174,6 +181,11 @@ impl SaveFile {
                 TAG_REPLAYS => f.replays = decode_replays(payload).unwrap_or_default(),
                 TAG_SUSPEND => f.suspended = decode_suspend(payload),
                 TAG_LIFETIME => f.lifetime = decode_lifetime(payload),
+                // (a layout this version cannot read is kept as it was, as a newer section is)
+                TAG_COACH => match CoachBooks::decode(payload) {
+                    Some(c) => f.coach = c,
+                    None => f.unknown.push((tag, payload.to_vec())),
+                },
                 _ => {
                     if !f.unknown.iter().any(|(t, _)| *t == tag) {
                         f.unknown.push((tag, payload.to_vec()));
@@ -244,10 +256,20 @@ impl SaveFile {
         }
         p.clear();
         let l = &self.lifetime;
-        for v in l.games.iter().map(|&g| g as u64).chain([l.pieces, l.lines, l.play_ms]) {
+        // (the modes after the first eight after the rest, so a version before 0.3.10 reads its counts as before)
+        let (first, later) = l.games.split_at(8);
+        let counts = first.iter().map(|&g| g as u64).chain([l.pieces, l.lines, l.play_ms]);
+        for v in counts.chain(later.iter().map(|&g| g as u64)) {
             put_varint(&mut p, v);
         }
         section(&mut out, TAG_LIFETIME, &p);
+        // (no section until the coach has something to keep; a coach section this version could not read is
+        // among the unknown, written back as it was)
+        if !self.coach.is_empty() && !self.unknown.iter().any(|(t, _)| *t == TAG_COACH) {
+            p.clear();
+            self.coach.encode(&mut p);
+            section(&mut out, TAG_COACH, &p);
+        }
         for (tag, payload) in &self.unknown {
             section(&mut out, *tag, payload);
         }
@@ -279,6 +301,10 @@ impl SaveFile {
         l.pieces = l.pieces.saturating_add(stats.pieces as u64);
         l.lines = l.lines.saturating_add(stats.lines as u64);
         l.play_ms = l.play_ms.saturating_add(stats.time / MS);
+        // The coach's drills go into the book of the run's half turns, a quit's as well.
+        if let Some(c) = session.coach() {
+            self.coach.book_mut(session.game().rules().half_turns).record_run(c);
+        }
 
         let mut replay = None;
         if session.replay_valid() {
@@ -391,7 +417,8 @@ fn decode_suspend(payload: &[u8]) -> Option<Vec<u8>> {
 fn decode_lifetime(payload: &[u8]) -> Lifetime {
     let mut l = Lifetime::default();
     let mut r = Reader::new(payload);
-    for g in l.games.iter_mut() {
+    let (first, later) = l.games.split_at_mut(8);
+    for g in first.iter_mut() {
         match r.varint32() {
             Some(v) => *g = v,
             None => return l,
@@ -401,6 +428,12 @@ fn decode_lifetime(payload: &[u8]) -> Lifetime {
     for v in rest.iter_mut() {
         match r.varint() {
             Some(x) => *v = x,
+            None => break,
+        }
+    }
+    for g in later.iter_mut() {
+        match r.varint32() {
+            Some(v) => *g = v,
             None => break,
         }
     }
@@ -555,7 +588,9 @@ mod tests {
         f.replays.put(fake_replay(ModeId::Vela, 10), false);
         f.records.insert(&outcome(ModeId::Carrera, 50), &Stats::default(), 1_700_000_000, Some(r));
         f.suspended = Some(vec![9, 8, 7]);
-        f.lifetime = Lifetime { games: [1, 2, 3, 4, 5, 6, 7, 8], pieces: 1234, lines: 567, play_ms: 89_000 };
+        f.lifetime = Lifetime { games: [1, 2, 3, 4, 5, 6, 7, 8, 9], pieces: 1234, lines: 567, play_ms: 89_000 };
+        f.coach.book_mut(true).record(12, false);
+        f.coach.book_mut(false).next = 40;
         f
     }
 
@@ -609,6 +644,7 @@ mod tests {
                 }
                 TAG_SUSPEND => want.suspended = None,
                 TAG_LIFETIME => want.lifetime = Lifetime::default(),
+                TAG_COACH => want.coach = CoachBooks::default(),
                 _ => unreachable!(),
             }
             assert_eq!(g, want, "tag {tag}");
@@ -750,5 +786,52 @@ mod tests {
         let l = decode_lifetime(&p);
         assert_eq!(l.games[..3], [3, 4, 0]);
         assert_eq!(l.pieces, 0);
+        // 0.3.9's: eight games, then pieces, lines and play time; the coach's games none.
+        let mut p = Vec::new();
+        for v in [1u64, 2, 3, 4, 5, 6, 7, 8, 100, 200, 300] {
+            put_varint(&mut p, v);
+        }
+        let l = decode_lifetime(&p);
+        assert_eq!((l.games, l.pieces, l.lines, l.play_ms), ([1, 2, 3, 4, 5, 6, 7, 8, 0], 100, 200, 300));
+        // This version's: the coach's games after the rest, so 0.3.9 reads the first eight and the rest as before.
+        let mut f = SaveFile::new();
+        f.lifetime = Lifetime { games: [1, 2, 3, 4, 5, 6, 7, 8, 9], pieces: 100, lines: 200, play_ms: 300 };
+        let bytes = f.encode();
+        let g = SaveFile::decode(&bytes);
+        assert_eq!(g.lifetime, f.lifetime);
+        let mut p = Vec::new();
+        for v in [1u64, 2, 3, 4, 5, 6, 7, 8, 100, 200, 300, 9] {
+            put_varint(&mut p, v);
+        }
+        let at = bytes.windows(p.len()).position(|w| w == p.as_slice());
+        assert!(at.is_some(), "the lifetime section as 0.3.9 reads it, the coach's count last");
+    }
+
+    #[test]
+    fn a_file_without_the_coach_reads_with_empty_books_and_writes_none_until_there_is_one() {
+        // An older file has no coach section: every book empty, the default program from its start.
+        let mut old = SaveFile::new();
+        old.settings.set(SettingId::Skin, 2);
+        let bytes = old.encode();
+        assert!(!sections(&bytes).iter().any(|s| s.0 == TAG_COACH), "nothing to keep, no section");
+        let f = SaveFile::decode(&bytes);
+        assert!(f.coach.is_empty());
+        assert_eq!(f.coach.book(true).next, 0);
+        // Once it has something, it is written and read back.
+        let mut g = f.clone();
+        g.coach.book_mut(true).record(3, false);
+        let bytes = g.encode();
+        assert!(sections(&bytes).iter().any(|s| s.0 == TAG_COACH));
+        assert_eq!(SaveFile::decode(&bytes).coach, g.coach);
+        // A coach section of a newer layout is kept as it was, and written back unchanged.
+        let mut newer = Vec::new();
+        newer.extend_from_slice(MAGIC);
+        newer.push(VERSION);
+        section(&mut newer, TAG_COACH, &[9, 1, 2, 3]);
+        let mut h = SaveFile::decode(&newer);
+        assert!(h.coach.is_empty());
+        let again = h.encode();
+        let s = sections(&again).into_iter().find(|s| s.0 == TAG_COACH).unwrap();
+        assert_eq!(&again[s.1..s.1 + s.2], &[9, 1, 2, 3]);
     }
 }

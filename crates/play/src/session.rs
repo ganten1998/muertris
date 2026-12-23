@@ -17,6 +17,7 @@ use game_core::{
 use game_handling::{Action, Handler, Notice, Output, Outputs, Side, SoftSpeed, Timing};
 
 use crate::codec::{put_u16, put_u32, put_u64, put_varint, Reader};
+use crate::finesse::{self, CoachRun, Drill, Keys, Program, Solution};
 use crate::modes::{mode, Metric, ModeId};
 use crate::replay::{decode_events, encode_events, InputEvent, Replay, ReplayHeader, KEEP_MAX};
 use crate::run::{Effect, ModeRun};
@@ -117,6 +118,10 @@ pub struct Hud {
     pub rubble_left: Option<u32>,
     /// Calm modes: boards restarted.
     pub falls: Option<u32>,
+    /// The coach: the drill in play (from 1), the program's drills, and the drills done with the fewest keys.
+    pub drill: Option<u16>,
+    pub drills: Option<u16>,
+    pub fewest: Option<u16>,
 }
 
 /// What a screen draws. Its times (`now`, `lock_due`, the notice's `at`) are the game's own clock, which is the
@@ -139,6 +144,21 @@ pub struct View<'a> {
     pub status: Status,
     pub lock_due: Option<Micros>,
     pub now: Micros,
+    /// The coach's drill (Escuela only).
+    pub coach: Option<CoachView>,
+}
+
+/// What the coach shows (DESIGN.md 7.13): the drill in play, where its piece must rest and the fewest keys that put
+/// it there, and how the last drill went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoachView {
+    /// The drill in play (or next to come), from 0, and the program's drills.
+    pub drill: u16,
+    pub drills: u16,
+    /// The drill's place: its piece's cells at rest, and its fewest keys as pressed. None once the program is done.
+    pub target: Option<([(i8, i8); 4], Keys)>,
+    /// The last drill done, and the fewest keys of its place.
+    pub last: Option<(Drill, Keys)>,
 }
 
 /// A moment practice can go back to: the state as a piece entered.
@@ -185,6 +205,8 @@ pub struct Session {
     /// The Arcade control style (engine 4 on): the hard drop key drops without locking, and while soft drop is
     /// held a piece on the stack locks at once.
     arcade: bool,
+    /// The coach (Escuela): the fewest keys to every place by this run's rules.
+    solution: Option<Solution>,
 }
 
 /// Where handling's outputs gather to become commands.
@@ -290,12 +312,19 @@ impl Session {
         let play_start = if start.countdown { Self::COUNTDOWN } else { 0 };
         let mut run = ModeRun::new(&start, play_start);
         let board = run.initial_board();
-        let rules = game_core::Rules {
+        let mut rules = game_core::Rules {
             enter_above: enters_above(engine),
             whole_lock_out: locks_out_whole(engine),
             ..start.settings.rules_of(engine)
         };
+        let coach = start.mode == ModeId::Escuela;
+        if coach {
+            // (each drill is the piece shown: no hold; the program deals the pieces)
+            rules.hold = false;
+            rules.initial_hold = false;
+        }
         let game = Game::with_board(rules, run.timing(), start.seed, play_start, board);
+        let solution = coach.then(|| finesse::solve(&rules));
         let handler = handler_of(&start.settings, engine);
         let mut header_settings = start.settings.clone();
         // (a replay keeps what plays the run back; key bindings do not)
@@ -312,8 +341,9 @@ impl Session {
         };
         let standard = start.settings.is_standard_for(start.mode);
         let arcade = knows_arcade(engine) && start.settings.arcade();
-        let replay_valid = start.mode != ModeId::Taller;
-        Session {
+        // (practice's undo and the coach's program, which comes from the save, are not in a replay)
+        let replay_valid = !matches!(start.mode, ModeId::Taller | ModeId::Escuela);
+        let mut s = Session {
             start,
             game,
             handler,
@@ -332,7 +362,54 @@ impl Session {
             early: None,
             keeps_early: keeps_early_shift(engine),
             arcade,
+            solution,
+        };
+        s.deal_drills();
+        s
+    }
+
+    /// The coach: the player's own program (`Program::next_for` of the save's book) in the place of every place in
+    /// order, before the first piece enters. False when it is too late (a piece has entered), the run is not the
+    /// coach's, or the program is empty.
+    pub fn set_program(&mut self, program: Program) -> bool {
+        let fresh = self.game.spawns() == 0 && self.outcome.is_none();
+        match &mut self.run.coach {
+            Some(c) if fresh && c.done.is_empty() && !program.drills.is_empty() => {
+                *c = CoachRun::new(program);
+                self.deal_drills();
+                true
+            }
+            _ => false,
         }
+    }
+
+    /// The coach's drills to come as the game's next pieces: the queue's first is the drill after those that
+    /// have entered.
+    fn deal_drills(&mut self) {
+        let Some(c) = &self.run.coach else { return };
+        let from = self.game.spawns() as usize;
+        for i in 0..PREVIEW_MAX {
+            let Some(&spot) = c.program.drills.get(from + i) else { break };
+            if let Some((piece, _)) = finesse::spot(spot) {
+                self.game.put_next(i, piece);
+            }
+        }
+    }
+
+    /// The coach's book of the run: its program and drills (Escuela only).
+    pub fn coach(&self) -> Option<&CoachRun> {
+        self.run.coach.as_ref()
+    }
+
+    /// The fewest keys to every place by this run's rules (Escuela only).
+    pub fn solution(&self) -> Option<&Solution> {
+        self.solution.as_ref()
+    }
+
+    /// The fewest keys of place `i` as this run presses them (its control style, initial rotation).
+    pub fn coach_keys(&self, i: u8) -> Option<Keys> {
+        let sol = self.solution.as_ref()?;
+        Some(sol.keys(i, self.arcade, self.game.rules().initial_rotation))
     }
 
     pub fn press(&mut self, t: Micros, a: Action) {
@@ -360,6 +437,12 @@ impl Session {
             self.handler.press(tg, a, &mut Gathered(&mut outs));
         } else {
             self.handler.release(tg, a, &mut Gathered(&mut outs));
+            if let Some(c) = &mut self.run.coach {
+                // (a turn let go is no longer held from before the last lock)
+                if !self.handler.held().contains(a) {
+                    c.held_at_lock &= !(1 << a.index());
+                }
+            }
         }
         self.absorb(VecDeque::new(), outs);
         if let (true, Some(side)) = (self.keeps_early, side_of(a)) {
@@ -538,8 +621,9 @@ impl Session {
     fn observe(&mut self, t: Micros, e: &Event, events: &mut VecDeque<Event>) {
         let mut fx = Vec::new();
         match e {
-            Event::Spawned { .. } => {
+            Event::Spawned { initial_turn, .. } => {
                 self.run.on_spawn(t);
+                self.coach_spawned(*initial_turn);
                 if self.undo_enabled() {
                     if self.undo.len() == UNDO_DEPTH {
                         self.undo.pop_front();
@@ -557,6 +641,7 @@ impl Session {
                 self.count_lock(r);
                 self.run.on_lock(t, r, &mut fx);
                 self.stats.score = self.run.score();
+                self.judge_drill(r, &mut fx);
             }
             Event::ToppedOut(_) => self.run.on_top_out(&mut fx),
             _ => {}
@@ -566,6 +651,63 @@ impl Session {
             if self.outcome.is_some() {
                 return;
             }
+        }
+    }
+
+    /// The coach: a drill's piece entered. The drills after it go into the queue; a turn held from before the last
+    /// lock into this entry (initial rotation) counts for this drill as the turn it replaces (DESIGN.md 7.13).
+    fn coach_spawned(&mut self, initial_turn: Option<Turn>) {
+        let Some(c) = &mut self.run.coach else { return };
+        let held = match initial_turn {
+            Some(Turn::Cw) => Action::RotateCw,
+            Some(Turn::Ccw) => Action::RotateCcw,
+            Some(Turn::Half) => Action::Rotate180,
+            None => Action::Hold,
+        };
+        if initial_turn.is_some() && c.held_at_lock & (1 << held.index()) != 0 {
+            c.credit = 1;
+        }
+        c.held_at_lock = 0;
+        self.deal_drills();
+    }
+
+    /// The coach: a drill's piece locked. Its keys are the presses since the last drill locked (a held direction
+    /// once, every turn, the drop's), and it is right when the piece rests in the drill's place with no more keys
+    /// than the fewest. Then the board is emptied for the next drill, or the program is done.
+    fn judge_drill(&mut self, r: &game_core::LockReport, fx: &mut Vec<Effect>) {
+        let Some(sol) = &self.solution else { return };
+        let presses = self.presses_base.saturating_add(self.handler.presses());
+        let held = self.handler.held();
+        let turns_held = [Action::RotateCw, Action::RotateCcw, Action::Rotate180]
+            .into_iter()
+            .filter(|&a| held.contains(a))
+            .fold(0u16, |b, a| b | 1 << a.index());
+        // (each drill locks on an empty field: the board holds its piece alone)
+        let board = self.game.board();
+        let mut cells = [(0i8, 0i8); 4];
+        let mut n = 0;
+        for y in 0..board.height() as i8 {
+            for x in 0..game_core::COLS as i8 {
+                if !board.get(x, y).is_empty() {
+                    if n < 4 {
+                        cells[n] = (x, y);
+                    }
+                    n += 1;
+                }
+            }
+        }
+        let Some(c) = &mut self.run.coach else { return };
+        let Some(spot) = c.in_play() else { return };
+        let right_spot = n == 4 && finesse::spot_of(r.piece, &cells) == Some(spot);
+        let keys = presses.saturating_sub(c.mark).saturating_add(c.credit as u32).min(u8::MAX as u32) as u8;
+        c.done.push(Drill { spot, keys, fewest: sol.fewest(spot, self.arcade), right_spot });
+        c.mark = presses;
+        c.credit = 0;
+        c.held_at_lock = turns_held;
+        if c.done.len() >= c.program.drills.len() {
+            fx.push(Effect::Finish(End::Goal));
+        } else {
+            fx.push(Effect::ClearBoard);
         }
     }
 
@@ -617,6 +759,7 @@ impl Session {
             Effect::Timing(timing) => self.game.set_timing(t, timing, &mut Heard(events)),
             Effect::Garbage(holes) => self.game.add_garbage(t, &holes, &mut Heard(events)),
             Effect::RestartBoard => self.game.restart_board(t, Board::new(), &mut Heard(events)),
+            Effect::ClearBoard => self.game.clear_board(t, &mut Heard(events)),
             Effect::Finish(end) => self.finish(t, end),
         }
     }
@@ -699,8 +842,13 @@ impl Session {
         let rules = self.game.rules();
         let looks = self.start.settings.looks();
         let mut next = [None; PREVIEW_MAX];
+        // (the coach's previews are its drills to come, and none past the program's end)
+        let queued =
+            self.run.coach.as_ref().map(|c| c.program.drills.len().saturating_sub(self.game.spawns() as usize));
         for (i, slot) in next.iter_mut().enumerate().take(looks.previews as usize) {
-            *slot = Some(self.game.next(i));
+            if queued.is_none_or(|q| i < q) {
+                *slot = Some(self.game.next(i));
+            }
         }
         let now = self.game_now();
         let status = self.status();
@@ -708,7 +856,9 @@ impl Session {
             board: self.game.board(),
             visible_rows: rules.visible_rows,
             active: self.game.active(),
-            ghost: looks.ghost.and(self.game.ghost()),
+            // (the coach has no ghost, whatever the setting: the place's outline is what the piece is read against,
+            // and a ghost on it hides how near the piece is; DESIGN.md 7.13, the owner's words of 2026-12-21)
+            ghost: looks.ghost.filter(|_| self.run.coach.is_none()).and(self.game.ghost()),
             hold: self.game.hold(),
             hold_enabled: rules.hold,
             hold_available: self.game.hold_available(),
@@ -720,7 +870,18 @@ impl Session {
             status,
             lock_due: self.game.lock_due(),
             now,
+            coach: self.coach_view(),
         }
+    }
+
+    fn coach_view(&self) -> Option<CoachView> {
+        let c = self.run.coach.as_ref()?;
+        let target = match (c.in_play(), self.outcome.is_none()) {
+            (Some(i), true) => finesse::spot(i).zip(self.coach_keys(i)).map(|((_, cells), k)| (cells, k)),
+            _ => None,
+        };
+        let last = c.done.last().and_then(|d| Some((*d, self.coach_keys(d.spot)?)));
+        Some(CoachView { drill: c.done.len() as u16, drills: c.program.drills.len() as u16, target, last })
     }
 
     pub fn stats(&self) -> &Stats {

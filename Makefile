@@ -24,6 +24,8 @@ SCRIPTS := $(sort $(wildcard tools/host-sim/scripts/*.txt))
 # The body sizes of DESIGN.md 8.4 besides host-sim's own (1860 x 2480), and the scripts run at each.
 SIM_SIZES := 2480x1860 1920x2560 1404x1872 1200x900
 SIZE_SCRIPTS := menus looks race gallery ui finish well next entry
+# The finesse coach's script at the devices' sizes as well (1200 x 900 pages its intro, whose lines it reads).
+COACH_SIZES := 2480x1860 1920x2560 1404x1872
 # Slow devices (DESIGN.md 9, "Time in a pass"): the host's ms before the app draws, and the fuel the device runs a
 # ms (a play pass is about 0.8M fuel: 20 ms and 32 ms here). The hand-played scripts run again on each, so play
 # stays Fast when a pass takes time.
@@ -76,6 +78,12 @@ sim: wasm
 		$(CARGO) run -q -p host-sim --release -- run $(WASM) $$s --size $$size --out $$out/ > $$out.log 2>&1 \
 			|| { tail -20 $$out.log >&2; echo "sim: $$s at $$size failed ($$out.log)" >&2; exit 1; }; \
 	done; done
+	@for size in $(COACH_SIZES); do \
+		s=tools/host-sim/scripts/escuela.txt; out=build/sim/escuela-$$size; mkdir -p $$out; \
+		echo "sim: $$s at $$size"; \
+		$(CARGO) run -q -p host-sim --release -- run $(WASM) $$s --size $$size --out $$out/ > $$out.log 2>&1 \
+			|| { tail -20 $$out.log >&2; echo "sim: $$s at $$size failed ($$out.log)" >&2; exit 1; }; \
+	done
 	@for dev in $(SLOW_DEVICES); do for name in $(SLOW_SCRIPTS); do \
 		host=$${dev%%:*}; fuel=$${dev##*:}; s=tools/host-sim/scripts/$$name.txt; out=build/sim/$$name-slow-$$host-$$fuel; \
 		mkdir -p $$out; echo "sim: $$s on a slow device (host $$host ms, $$fuel fuel a ms)"; \
@@ -96,7 +104,7 @@ sim: wasm
 	done
 	@echo "sim: pace 50 against pace 100 on each host (tools/host-sim/tests/pace.rs); the bare well and the end banner (tools/host-sim/tests/well.rs)"
 	@$(CARGO) test -q -p host-sim --release --test pace --test well -- --ignored
-	@echo "sim: $(words $(SCRIPTS)) scripts passed, $(words $(SIZE_SCRIPTS)) at each of $(words $(SIM_SIZES)) more body sizes, $(words $(SLOW_SCRIPTS)) on each of $(words $(SLOW_DEVICES)) slow devices, and the pace script on $(words $(REDRAW_MINS)) more hosts and $(words $(SLOW_DEVICES)) slow ones"
+	@echo "sim: $(words $(SCRIPTS)) scripts passed, $(words $(SIZE_SCRIPTS)) at each of $(words $(SIM_SIZES)) more body sizes, the coach's at $(words $(COACH_SIZES)), $(words $(SLOW_SCRIPTS)) on each of $(words $(SLOW_DEVICES)) slow devices, and the pace script on $(words $(REDRAW_MINS)) more hosts and $(words $(SLOW_DEVICES)) slow ones"
 
 pack: wasm
 	$(CARGO) run -q -p pack --release -- --wasm $(WASM) --out dist

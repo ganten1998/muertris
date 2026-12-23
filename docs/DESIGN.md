@@ -574,6 +574,8 @@ impl Queue {
     pub fn new(randomizer: Randomizer, seed: u64) -> Queue; // Rng::new(seed, streams::PIECES)
     /// The i-th piece to come (0 = the next), for i < PREVIEW_MAX.
     pub fn peek(&self, i: usize) -> Piece;
+    /// Puts `p` in the place of the i-th piece to come, for i < PREVIEW_MAX (`Game::put_next`).
+    pub fn put(&mut self, i: usize, p: Piece);
     pub fn take(&mut self) -> Piece;
     pub fn randomizer(&self) -> Randomizer;
 }
@@ -631,6 +633,19 @@ pub struct Rules {
                                  // off = engines 3 to 5's lock out of any cell above
 }
 impl Default for Rules { fn default() -> Rules; } // 20, Standard, true, true, false, false, Bag7, TPiece, true, true
+
+/// The engine's own tests and moves, which `Game` itself uses, for a caller that works out moves without a game
+/// (the coach's solver, 7.13).
+impl Rules {
+    /// Clear of the walls, the floor and the stack, and under the ceiling (the rows over the field, entering above).
+    pub fn fits(&self, board: &Board, a: &Active) -> bool;
+    /// Where `piece`'s box enters (5.2, Entry), before its one-row drop.
+    pub const fn entry_place(&self, piece: Piece) -> (i8, i8);
+    /// That drop: one row down when the row under it is free (entering above), else where it is.
+    pub fn entry_drop(&self, board: &Board, a: Active) -> Active;
+    /// A turn: the first kick that fits and its index; None when none fits or the rules refuse it.
+    pub fn turned(&self, board: &Board, a: Active, turn: Turn) -> Option<(Active, u8)>;
+}
 
 /// What a mode may change between pieces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -750,6 +765,12 @@ impl Game {
     pub fn add_garbage(&mut self, t: Micros, holes: &[u8], sink: &mut dyn Sink);
     /// After a top out (or at any time): a fresh board and play goes on with the next piece (calm modes).
     pub fn restart_board(&mut self, t: Micros, board: Board, sink: &mut dyn Sink);
+    /// Advances to `t`, then empties the board and nothing else: the piece in play stays (falling again if it
+    /// rested on what went), no new piece (`BoardRestarted`). The coach's drills (7.13).
+    pub fn clear_board(&mut self, t: Micros, sink: &mut dyn Sink);
+    /// The i-th piece to come (i < PREVIEW_MAX) is `piece` from now on, in the randomizer's place: the coach's
+    /// program (7.13).
+    pub fn put_next(&mut self, i: usize, piece: Piece);
     /// Ends the game at `t` (a goal reached, time up, the player quit): Phase::Stopped.
     pub fn stop(&mut self, t: Micros);
 
@@ -922,7 +943,10 @@ lines and comes back under it plays on, and a lock out ends the game at the lock
 board. By the old rule, a lock wholly at rows >= visible_rows that cleared nothing), pushed out (garbage past the
 top, 5.2 Garbage). The owner's runs of 0.3.7 and 0.3.8 had ended seven times in eight on a lock that left one or
 two cells over the field. Each ends with `ToppedOut` and `Phase::Over`. `restart_board` replaces the board, keeps hold and
-the queue, ends combo and streak, and brings the next piece at once (`BoardRestarted`, `Spawned`).
+the queue, ends combo and streak, and brings the next piece at once (`BoardRestarted`, `Spawned`). The coach's two
+calls (0.3.10, 7.13) change no rule and no engine: `clear_board` empties the board under the piece in play, which
+stays where it is (`BoardRestarted` alone; a piece that rested on what went falls again from that moment), and
+`put_next(i, piece)` puts a piece in the place of the i-th to come, the randomizer's pieces behind it as dealt.
 
 **Commands and phases.** Shift, turns, hard drop and hold act only in `Falling`; elsewhere they return false and
 emit nothing (initial rotation and hold work through the held input). Nothing acts in `Over` or `Stopped`.
@@ -1155,6 +1179,7 @@ pub use game_core;
 pub use game_handling;
 
 pub mod clock;    // GameClock
+pub mod finesse;  // the coach (7.13): solve, Solution, Keys, Book, CoachBooks, Program, CoachRun, Drill
 pub mod i18n;     // Lang, TextId, text()
 pub mod modes;    // ModeId, ModeInfo, VariantInfo, Metric, catalogue, gravity curves
 pub mod records;  // Records, Record, BoardKey
@@ -1202,10 +1227,12 @@ pub fn text(lang: Lang, id: TextId) -> &'static str;
 // modes.rs
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
-pub enum ModeId { Vigilia = 0, Carrera = 1, Vela = 2, Ofrenda = 3, Cripta = 4, Catrina = 5, Tierra = 6, Taller = 7 }
+pub enum ModeId {
+    Vigilia = 0, Carrera = 1, Vela = 2, Ofrenda = 3, Cripta = 4, Catrina = 5, Tierra = 6, Taller = 7, Escuela = 8,
+}
 
 impl ModeId {
-    pub const ALL: [ModeId; 8];
+    pub const ALL: [ModeId; 9];
     pub const fn from_index(i: u8) -> Option<ModeId>;
 }
 
@@ -1301,6 +1328,9 @@ pub struct Hud {
     pub grade_points: Option<u8>,   // 0..=99 toward the next grade
     pub rubble_left: Option<u32>,
     pub falls: Option<u32>,         // calm modes: boards restarted
+    pub drill: Option<u16>,         // the coach: the drill in play, from 1, of `drills`
+    pub drills: Option<u16>,
+    pub fewest: Option<u16>,        // the coach: drills done with the fewest keys
 }
 
 pub struct View<'a> {
@@ -1320,6 +1350,15 @@ pub struct View<'a> {
     pub status: Status,
     pub lock_due: Option<Micros>,
     pub now: Micros,
+    /// The coach (Escuela): the drill's place and keys, and how the last one went.
+    pub coach: Option<CoachView>,
+}
+
+pub struct CoachView {
+    pub drill: u16,                                   // drills done
+    pub drills: u16,                                  // the program's
+    pub target: Option<([(i8, i8); 4], Keys)>,        // the drill in play: its place's cells at rest, its keys
+    pub last: Option<(Drill, Keys)>,                  // the last drill and its place's keys
 }
 
 pub struct Session { /* private */ }
@@ -1352,6 +1391,12 @@ impl Session {
     /// ENGINE_OLDEST..=ENGINE_VERSION.
     pub fn encode(&self) -> alloc::vec::Vec<u8>;
     pub fn decode(bytes: &[u8]) -> Option<Session>;
+    /// The coach (7.13): the program a new run deals (only before its first piece); its drills and results; the
+    /// fewest keys found for its rules; place `i`'s keys as the run's style presses them.
+    pub fn set_program(&mut self, program: Program) -> bool;
+    pub fn coach(&self) -> Option<&CoachRun>;
+    pub fn solution(&self) -> Option<&Solution>;
+    pub fn coach_keys(&self, i: u8) -> Option<Keys>;
 }
 ```
 
@@ -1589,7 +1634,7 @@ impl Settings {
 ```rust
 // save.rs
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct Lifetime { pub games: [u32; 8], pub pieces: u64, pub lines: u64, pub play_ms: u64 }
+pub struct Lifetime { pub games: [u32; 9], pub pieces: u64, pub lines: u64, pub play_ms: u64 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ReplayStore { /* private: (id, kind, bytes) */ }
@@ -1608,6 +1653,7 @@ pub struct SaveFile {
     pub replays: ReplayStore,
     pub suspended: Option<alloc::vec::Vec<u8>>,  // Session::encode of a run the app left
     pub lifetime: Lifetime,
+    pub coach: CoachBooks,                        // the coach's books (7.13)
     /* private: sections of a newer version, kept as they were */
 }
 
@@ -1670,6 +1716,7 @@ Names are Spanish in both languages. Variants are part of a records board's key;
 | 5 | **Catrina** | Expert trial: 200 lines; gravity climbs to instant by line 100, then the delays shrink. Earn a grade from 1 to 18, and the Catrina title. | one | 200 lines, or a top out | grade high, then lines high, then time low |
 | 6 | **Tierra** | Survival: rubble rises from below, faster and faster. Last as long as you can. | Calm, Standard (default), Fierce | a top out | time survived, high |
 | 7 | **Taller** | Practice: every setting applies. Choose the gravity and the rubble, undo a piece. No records. | one | the player leaves | none |
+| 8 | **Escuela** | Finesse coach: learn the fewest keys for every spot. | one (Drills) | the program's last drill, or the player leaves | none |
 
 Per mode (all integer; a game's `Timing` takes lock delay, move resets, entry delay and clear delay from the
 settings unless the mode fixes them):
@@ -1719,6 +1766,11 @@ settings unless the mode fixes them):
   start 0..18 rows; undo on or off (the last 32 entries kept as `Game` snapshots; undo returns to the moment the
   last piece entered and drops the replay, which is not kept in practice). A top out restarts the board as in
   Ofrenda. No records.
+- **Escuela** (0.3.10). The finesse coach, 7.13: a program of drills on an empty field, each piece's place shown
+  with the fewest keys to it. Option: gravity None (default) or Slow. The mode fixes hold off, initial hold off
+  and the randomizer (the program deals the pieces); every Rule setting else applies, so the keys are the
+  player's own (half turns, initial rotation, kicks, the control style). No records, no replay; lifetime counts
+  its games.
 
 **Standard and custom.** A run is on the standard board when `Settings::is_standard_for(mode)` held at its start:
 every Rule setting at its default and every option of the mode (other than the variant) at its default.
@@ -1860,6 +1912,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 80 | Taller: level | Mode(Taller) | ModeOption | 1..20 | 1 |
 | 81 | Taller: rubble | Mode(Taller) | ModeOption | 0..18 rows | 0 |
 | 82 | Taller: undo | Mode(Taller) | ModeOption | toggle | on |
+| 83 | Escuela: gravity | Mode(Escuela) | ModeOption | None, Slow | None |
 
 A new setting takes the next free id and one row of `setting_defs()`; the pages, the storage and the clamping follow
 from the table. Hold size and place, the wallpaper and the screen border (43 to 46, 0.3.0) are Looks: they never
@@ -1935,7 +1988,12 @@ sections, each:   tag u8, length u32 LE, payload, check u32 LE (FNV-1a 32 of the
               Record's order, varints; a longer entry from a newer version is read for the fields known)
   4 REPLAYS   (id u16, pinned u8, length u32, the replay's bytes)
   5 SUSPEND   (engine u16, Session::encode bytes)
-  6 LIFETIME  varints in Lifetime's order
+  6 LIFETIME  varints: the games of modes 0 to 7, pieces, lines, play_ms, then (0.3.10) the games of mode 8, so
+              an older version reads its own fields as before and skips the rest
+  7 COACH     (0.3.10) format u8 (1), count u8 (2), then each book (half turns off, then on): the default
+              program's next drill varint, the count of places marked varint, per place its index u8, mistakes
+              varint, streak u8. Written only once a book holds something; a file without it reads as two
+              empty books (`a_file_without_the_coach_reads_with_empty_books_and_writes_none_until_there_is_one`)
 ```
 
 A section whose check fails, or that does not parse, takes its defaults; a tag this version does not know is
@@ -1948,7 +2006,63 @@ and the title); points and attack tables; records order and ties, standard and c
 `verify` over 200 random sessions per mode; `GameClock` across the u32 wrap, pauses and a gap; the save file
 round trip, a damaged section, an unknown section kept, the size cap; settings clamping; every `SettingId` has
 one def and the ids are unique; every `TextId` has English and Spanish with no em dash; the gravity table against
-the formula.
+the formula. The coach (7.13): the solver (`finesse.rs`), key counting, the programs and a book's round trip in
+the save (`tests/coach.rs`).
+
+### 7.13 The finesse coach (Escuela, 0.3.10)
+
+The owner's ask (16, 2026-12-18): a mode that shows the fewest keys that land each piece, by the player's control
+style; a program that starts with every piece in every place in order, the keys shown for each, and later drills
+what the player gets wrong most. `finesse.rs` holds it all; the session deals it; the app shows it.
+
+- **Places.** A place is a piece's cells at rest on the empty field: one for each distinct shape of its four
+  rotations and each column it fits, 162 in all, in program order I (17), O (9), T (34), S (17), Z (17), J (34),
+  L (34); within a piece by shape (spawn, right, half, left, a shape already seen skipped), then from the left
+  (`spot`, `spot_of`, `first_of`).
+- **The solver** (`solve(&Rules)`): a search over one key at a time from where the piece enters (after its entry
+  drop), each key the engine's own move through `Rules::fits`, `entry_drop` and `turned` (5.1), so the kicks are
+  the engine's, never a copy: tap left or right, hold left or right to the wall (DAS), turn right, left, half (when
+  the rules allow it). A place is reached where the piece rests dropped straight down from a state. The first paths
+  to reach a place are its fewest; among them, fewer turns, then turns before shifts, then taps before holds (the
+  `Move` order). A turn first may be **held while the piece enters** (initial rotation on): the path says so when
+  the turned entry is where the turn after the entry puts it. With half turns on the longest path is 3 moves
+  (4 without: a flipped T, J or L is two turns). It stops for a piece once each of its places is reached. Cost: about
+  3.6M fuel (12% of a call), once at a run's start and at a resume (`Session::with_engine`); `HOST_SIM_WALL`
+  measured it at 0.8 to 1.2 ms on the Mac's simulator, some 10 ms at the Kindle's 350,000 fuel a ms (9).
+- **Keys** (`Keys::of`): a path's moves, then the drop as the control style makes it: Standard, Hard drop (one key);
+  Arcade, Hard drop then Soft drop to lock (two: in Arcade a drop does not lock, 6.2). Kicks never change a fewest
+  count on the empty field (tested with standard kicks and none), so books are kept per half-turn setting only:
+  the style adds the same drop keys to every place, and initial rotation only lets a turn be held earlier.
+- **Counting** (the session, at each lock): the keys pressed since the last lock, as handling counts presses
+  (6.1): a key pressed counts once however long it is held (a hold to the wall is one key); every tap and turn one;
+  the drop one (two in Arcade); hold is off; a soft drop counts in either style (in Standard a soft drop and the
+  lock delay's wait stand for the hard drop, one key; a soft drop then a hard drop is two); two keys pressed at the
+  same moment count as two. A turn still held from the last piece into this one's entry (initial rotation) counts for
+  this one, once. A drill is **right** when the piece rests on its place with no more keys than the fewest. Fewer
+  counts as right (Arcade: the lock delay locks a piece that was never soft dropped).
+- **Chords.** Two keys at once are faster, never fewer, and safe only in open air: near a wall or the stack a turn
+  may kick or a shift stop by which comes first, and a Bluetooth keyboard may send both in one report. The intro's
+  help says so (`Str::CoachHelp`).
+- **The program** (`Program::next_for(book, seed)`): the default program, every place in order, from the book's
+  bookmark (`Book::next`) until it has been played through once; then the **weak** places (missed, and not yet
+  right three times in a row since), the most missed first, grouped by piece in round robin, each as many times as
+  its streak lacks, padded to 21 drills with places drawn at random; with nothing weak, a review of 4 places a
+  piece. A run's drills go into the book of its half-turn setting when it ends or is quit (`Book::record_run`);
+  a quit moves the bookmark past the drills it played.
+- **The run**: the program deals its pieces through `Game::put_next` (the previews show only the program's), the
+  board is emptied after each lock (`Game::clear_board`), a top out (never expected) restarts the board. The run
+  ends at the program's last drill, as a goal. Hold and initial hold off, the randomizer fixed (7.4), and no ghost
+  in any style, whatever setting 30 says (`Session::view`; the owner's words of 2026-12-21, section 16). Gravity
+  None or Slow (setting 83). No records; no replay (the program is not in the replay's header).
+- **The save** keeps `CoachBooks` (section 7, 7.11). Empty books keep nothing on the heap (a player who never opens
+  the coach pays for it nowhere: the pace test compares two runs' fuel call for call, `tools/host-sim/tests/
+  pace.rs`).
+- **The app** (8.3, 8.4): the place's outline in the well, the keys in the Notice zone under a KEYS caption, as the
+  player bound them (Settings > Controls' names; the controller's when the last game key came from one), with
+  arrows for the arrow keys and the D-pad, a bar for a hold to the wall (`|Left`, `Right|`), brackets for a turn held
+  as the piece enters (`[Up]`); then the last drill's result ("Fewest keys", "4 keys, fewest 2:", "Wrong spot:")
+  and, when it was not right, its place's keys. Results: the drills with the fewest keys over those done, time,
+  keys a piece, and the three places missed most with their keys.
 
 ---
 
@@ -2001,11 +2115,11 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 | screen | shows | keys and touch | goes to |
 |---|---|---|---|
 | Title | the wordmark (`brand::LOGO` drawn by the cell banner, 8.8), a double rule as wide as the rows, the rows: one block in the ornate frame, centred on the body, the wallpaper around; rows as short as the menus' buttons and drawn as they are (8.8), centred, each label centred: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
-| Mode select | eight rows: name and the short description, the board's best under each; paged with `list_page` and `pager` | menu keys; tap | Mode intro |
-| Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start | menu keys; Enter on Start | Play (countdown) |
+| Mode select | nine rows: name and the short description, the board's best under each; paged with `list_page` and `pager` | menu keys; tap | Mode intro |
+| Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start. The coach's (7.13): what the next program drills ("Every spot in order, from drill 1/162.", "Your most missed spots first: 7.", a review) and how keys read and count, in place of the board's lines | menu keys; Enter on Start | Play (countdown) |
 | Play | 8.4 | bindings; tap the pause mark | Pause, Results |
 | Pause | a card over the board, centred, in the ornate frame (no wallpaper: the board is behind): Resume, Restart, Quit to menu, the controls in one line | menu keys, Pause again resumes | Play, Mode intro |
-| Results | the end in words, the big number (time, score, grade), "New best" or its place, "Custom rules" when the run's were, statistics, rows: Again (also R and Enter), Watch replay, Records, Menu; one centred block, on the result's page first where it pages, each page centred in the frame (8.8) | menu keys | Play, Replay, Records, Mode select |
+| Results | the end in words, the big number (time, score, grade), "New best" or its place, "Custom rules" when the run's were, statistics, rows: Again (also R and Enter), Watch replay, Records, Menu; one centred block, on the result's page first where it pages, each page centred in the frame (8.8). The coach's: the drills with the fewest keys over those done ("157/162", "with the fewest keys"), "Most missed:" and up to three places with their keys ("T: [Up] Space (2)"), time, drills, keys a piece | menu keys | Play, Replay, Records, Mode select |
 | Records | mode chips, variant chips, Standard / Custom, five records with date; a row opens its replay | menu keys | Replay |
 | Replay | the play screen driven by `ReplayPlayer`, "Replay" in the header, pause and quit | Pause, Backspace | Records or Results |
 | Settings | rows: Handling, Rules, Looks, Screen, Controls, General, About | menu keys | each page |
@@ -2114,10 +2228,26 @@ results centre each of their pages in it.
   its resume, with each grid) and `tools/host-sim/tests/well.rs` (on `app.wasm`, a poll at a time, with a model of
   the panel the refreshes leave) read the well back cell by cell at every pass: each cell is the grid's, a block
   or the ghost, every cell is empty while the run counts down, and the first pass with the piece changes its cells
-  and the ghost's alone, so nothing in the middle of the well ever needs sending. Open, for a device to answer
-  (DEVICE-TEST.md asks): a resume, and a start with the countdown off, refresh their pass at full depth with the
-  piece and its ghost in it, and the next fast pass moves them; if that leaves the kind of trace the mark left, the
-  piece and its ghost could wait for the first fast pass, or play could rest briefly after it.
+  and the ghost's alone, so nothing in the middle of the well ever needs sending.
+- **The first pass** (0.3.10). A pass that draws everything while the run plays (a resume from the pause screen,
+  Continue from the Title, a start or Again with the countdown off, a held replay let go, a new layout) is refreshed
+  at full depth; until 0.3.10 it drew the piece and its ghost, and the next fast pass moved them, which could leave
+  a trace as the countdown's mark did. Now that pass draws the well without them (`Run::unseen`), and the game clock
+  stands from it until the pass that sends the board with them: the pulse's pass after the settle, then the board,
+  fast, about 400 ms after the resume. No gravity or lock delay runs on a piece the player could not see. A key in
+  between is played at the clock's standing time, and its pass shows the piece where it went. On an instant screen
+  (8.5 rule 4) nothing waits. `the_piece_waits_for_the_pass_after_the_one_at_full_depth` (native: a start and a
+  resume, with the pulse on and off) and `tools/host-sim/tests/well.rs` (on `app.wasm`, its panel model: each of
+  `well.txt`'s three resumes and its start with the countdown off is refreshed at full depth with no ghost in the
+  well, and the first pass that changes the well after it is fast and only adds the piece and its ghost, on empty
+  cells) hold it.
+- **The coach** (Escuela, 7.13) adds one thing to the well: the drill's place as a dashed outline of its cells'
+  outer edges (`board::target`: rules a twelfth of a cell thick, at least 2 px, two dashes an edge), drawn under the
+  piece, pure black on white; the coach has no ghost (7.13). The keys and the last drill's result are in the Notice zone, in the
+  pixel capitals, under a KEYS caption in the kit's CAPTION role as NEXT is: the keys at their own size, the result
+  lines at one size between them (`notice_place`). The stats column shows DRILL (in play, of the program's) and
+  FEWEST (drills right so far) first. Nothing else changes: the well's changed box is the piece's and, between drills,
+  the outline's.
 - **Game over**: the end banner (`board::curtain`, `Curtain`), centred on the well both ways and inside it, so
   never over the header or the side columns: a band of paper as wide as the well and an even number of rows high
   (centred, its edges fall between rows: no sliver of a block shows along them), a double rule near its top and
@@ -2220,7 +2350,12 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    shows at most every `pace`; the other zones fill the passes between (at a pace of a frame or less, the board, when
    it changes in every pass, takes every pass, and the others wait until it holds still). A key's `Plan::Piece`
    (rule 0) is the same at both frames: the piece and its ghost at once, the board counted sent. The first pass of the play screen (entering, resuming,
-   after a size change) draws every zone from its target.
+   after a size change) draws every zone from its target, the well without the piece and its ghost while the run
+   plays (8.4, "The first pass"). After it the next pass only pulses (it is refreshed `Ui`, as a chain starts) and
+   the zones go from the one after. With "Keep the board fast" off there is no pulse to end that settle: once
+   `SETTLE_MS` has passed the zones go as at any pass, the first of them refreshed `Ui` (until 0.3.10 the pacer
+   waited for a pulse that never came, and play stood still on the screen after every start and resume:
+   `the_piece_waits_for_the_pass_after_the_one_at_full_depth` plays both).
 3. **Cleaning happens at rests.** Pause, the end of a run and leaving the play screen stop the pulse and the
    requests; the host then cleans everything the fast refreshes touched (one flash of that part). **The end**: the
    pass that finds the run over draws every zone, the end banner with them, and is refreshed `Fast`, chained to
@@ -2576,9 +2711,15 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
    board), a top out (no place), and a race with a rule changed in Spanish (the custom rules' note and the longest
    statistics), then reads the results' pages with keys, and tops out a race with hold as large as a board cell at
    the right under Next; `well.txt` plays a race's countdown, first pieces, a pause
-   and its resume with the grid's lines, its dots and none. Both run at each body size, and
-   `tools/host-sim/tests/well.rs` steps them on `app.wasm`: the bare well at 1920 x 2560 and 1404 x 1872, the end
-   banner at every size.
+   and its resume with the grid's lines, its dots and none, then a race with the countdown off. Both run at each
+   body size, and `tools/host-sim/tests/well.rs` steps them on `app.wasm`: the bare well and the first passes
+   (8.4) at 1920 x 2560 and 1404 x 1872, the end banner at every size. The coach (0.3.10, 7.13): `escuela.txt`
+   plays its intro, the first drills with the fewest keys, with a stray tap, in the wrong place and on a
+   controller, a relaunch that resumes the run, a quit and a new run from the drill after the last, each step
+   checked on the status line (`drills=`, `fewest=`); it runs at host-sim's size and at 2480 x 1860, 1920 x 2560
+   and 1404 x 1872 (`COACH_SIZES`; at 1200 x 900 the intro pages, and the script reads the program's line there).
+   `escuela-program.txt` plays the whole default program with five mistakes to its results, then Again: the
+   places missed come first.
 5. `pack` builds `dist/muertris/` and its manifest matches the files.
 
 ---
@@ -2598,6 +2739,17 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
 - **The host**: section 12's changes each slot in without changing the game: event times feed the same
   `press(t, ..)`, lone modifiers become bindable codes that already sit in the defaults, a host pacing or A2
   hint makes `pace` lower.
+- **Finesse faults in every mode** (the coach's second step, scoped with it and not built in 0.3.10). A setting,
+  off by default, would count faults in normal games into the same books. The session already judges a lock: the
+  coach's counting (7.13) needs only where a piece came to rest and the keys since the last lock. Only a place a
+  straight drop reaches on the real board counts (a tuck or a twist is no fault), and that place is the coach's
+  place of the same shape and columns, so the book needs nothing new. Off the empty field the fewest keys can
+  depend on the stack (a wall of blocks stops a hold short of the wall), so each lock would solve the one piece on
+  the board as it is (`solve` over one piece from its entry: about a seventh of the coach's 3.6M fuel, in the pass
+  of the lock) and count a fault when the keys exceed those fewest. Shown as a count in the stats and on the
+  results; the coach's next program drills them first. Left for later because the solve at every lock is a cost to
+  measure on the slow devices (9) before it runs in play, and the words for "the fewest keys that reach it here"
+  are for the owner to see.
 
 ---
 
@@ -2765,8 +2917,8 @@ From LEGAL.md, for everything in this repository except LEGAL.md itself (which n
   folk tune; never another game's name.
 - Use **piece** for the falling shapes (the letters I O T S Z J L are fine), **quad** for four lines,
   **streak** for consecutive difficult clears, **clean board** for an empty board after a clear.
-- Mode names are the eight of 7.4. Describe modes in plain words ("line race", "level climb", "score attack",
-  "calm", "dig race", "expert trial", "survival", "practice").
+- Mode names are the nine of 7.4. Describe modes in plain words ("line race", "level climb", "score attack",
+  "calm", "dig race", "expert trial", "survival", "practice", "finesse coach").
 - No em dashes anywhere.
 
 - Avoid the other genre words LEGAL.md lists (the mode names other games use, the rule book's name, the words
@@ -2790,6 +2942,42 @@ that touches one of these follows it, or asks the owner first.
 
 Quotes are verbatim, typos included. Square brackets mark the only edits: other games are never named in this
 repository (section 15), so a bracket says what stood there. Each entry says what the decision set.
+
+**2026-12-21, no ghost in the coach.**
+
+> I want Muertris' Escuela mode to have a change - it must have the ghost piece OFF - this is good for two reasons -
+> 1. The ghost piece obscures the readability of a piece that is close but not fully aligned with the expected
+> placement, and 2. Finess is about speeding up/optimizing your play, and a robot wouldn't need a ghost piece anyway
+> would it?
+
+Set (0.3.10, 7.13): Escuela shows no ghost in any ghost style, whatever the Ghost setting says, and its intro lists
+Ghost among the settings the mode sets. The well shows the piece and the place's dashed outline alone.
+
+**2026-12-18, the coach, the lock and the display.**
+
+> build Muertris' fixes - don't immediately lock a piece spawned above line, finesse mode, and whatever display
+> quirks you were working on
+
+Set (0.3.10): the lock rule of 0.3.9 pinned by tests (a piece that enters resting on the stack keeps its whole
+lock delay, moves and falls, and only a lock wholly above the field ends the game: 5.2); the finesse coach built as
+scoped below (Escuela, mode 8, 7.13); and the display question 8.4 had left open: a pass at full depth during play
+now leaves the piece and its ghost out, and the clock stands until a fast pass shows them (8.4, "The first pass").
+On the way, play no longer stands still on screen after a start or a resume with Keep the board fast off (8.5).
+
+**2026-12-18, the finesse coach.**
+
+> Also scope out the following: A Finesse Coach mode - based on the control style (Standard or [an arcade series]),
+> Displays the optimal key combo for placing pieces in a row. It should have a varied "program" of drills which
+> changes based on your most frequent finesse mistakes e.g. 1st time playing, You get all minos in all positions in
+> order. So maybe starting with the long mino, and you place every position in a row for that piece until the next
+> piece. The program must default cover every mino, every position, in order, while displaying the proper keybind
+> to land it
+
+Set (0.3.10, 7.13): Escuela, "Finesse coach: learn the fewest keys for every spot." The fewest keys to each of the
+162 places, found with the game's own moves and kicks, shown with the player's own bindings, ending with the
+control style's drop (Arcade: the drop, then soft drop to lock). The default program is every piece in every place
+in order, the long piece first; after it has been played through, the places missed most come first, each until it
+is right three times in a row; the results show the three missed most with their keys.
 
 **2026-12-18, the field's height and the lock out.**
 

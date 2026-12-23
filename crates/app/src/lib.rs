@@ -4,6 +4,7 @@
 
 pub mod abi;
 pub mod brand;
+pub mod coach;
 pub mod keys;
 pub mod persist;
 pub mod render;

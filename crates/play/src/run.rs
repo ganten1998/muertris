@@ -12,6 +12,7 @@ use game_core::rng::streams;
 use game_core::{Board, Gravity, LockReport, Micros, Rng, Timing, COLS, MS, SECOND};
 
 use crate::codec::{put_u64, put_varint, Reader};
+use crate::finesse::{CoachRun, Program};
 use crate::modes::{mode, Curve, ModeId, LEVEL_MAX, SLOW};
 use crate::score::{self, GradeMeter, TITLE, TITLE_TIME, TRIAL_LINES};
 use crate::session::{End, Grade, Hud, Start};
@@ -26,6 +27,8 @@ pub(crate) enum Effect {
     Garbage(Vec<u8>),
     /// A fresh, empty board after a top out (calm and practice).
     RestartBoard,
+    /// The board emptied under the piece in play: the coach's next drill (Escuela).
+    ClearBoard,
     /// The run ends.
     Finish(End),
 }
@@ -108,6 +111,9 @@ pub(crate) struct ModeRun {
     decay_left: Micros,
 
     ends_at: Option<Micros>,
+
+    /// The coach's program and drills (Escuela only).
+    pub coach: Option<CoachRun>,
 }
 
 /// The timing the player's rule settings give: lock delay, move resets, entry delay (also after a clear) and the
@@ -145,6 +151,7 @@ impl ModeRun {
                 ModeId::Carrera => s.get(SettingId::CarreraGravity) as u8,
                 ModeId::Ofrenda => s.get(SettingId::OfrendaGravity) as u8,
                 ModeId::Taller => s.get(SettingId::TallerGravity) as u8,
+                ModeId::Escuela => s.get(SettingId::EscuelaGravity) as u8,
                 _ => 0,
             },
             practice_level: s.get(SettingId::TallerLevel) as u16,
@@ -167,6 +174,8 @@ impl ModeRun {
             decay_at: None,
             decay_left: score::decay(Grade(1)),
             ends_at: None,
+            // (every place in order until the caller gives the player's own program: `Session::set_program`)
+            coach: (start.mode == ModeId::Escuela).then(|| CoachRun::new(Program::default_from(0))),
         };
         match start.mode {
             ModeId::Vela => run.ends_at = Some(play_start + CANDLE_MINUTES[variant as usize] * 60 * SECOND),
@@ -262,6 +271,10 @@ impl ModeRun {
                 1 => SLOW,
                 _ => Curve::Standard.gravity(level),
             },
+            ModeId::Escuela => match self.gravity_option {
+                1 => SLOW,
+                _ => Gravity::None,
+            },
             ModeId::Cripta | ModeId::Tierra | ModeId::Catrina => SLOW,
         }
     }
@@ -348,7 +361,8 @@ impl ModeRun {
     /// The stack passed the top at `t`: calm and practice start a fresh board, every other mode ends.
     pub(crate) fn on_top_out(&mut self, fx: &mut Vec<Effect>) {
         match self.mode {
-            ModeId::Ofrenda | ModeId::Taller => {
+            // (the coach's drills are on an empty field, where nothing tops out; were it to, the board starts again)
+            ModeId::Ofrenda | ModeId::Taller | ModeId::Escuela => {
                 self.falls = self.falls.saturating_add(1);
                 fx.push(Effect::RestartBoard);
             }
@@ -402,6 +416,14 @@ impl ModeRun {
                 h.grade_points = Some(self.meter.points.min(99) as u8);
             }
             ModeId::Tierra => {}
+            ModeId::Escuela => {
+                if let Some(c) = &self.coach {
+                    let n = c.program.drills.len() as u16;
+                    h.drill = Some((c.done.len() as u16 + 1).min(n));
+                    h.drills = Some(n);
+                    h.fewest = Some(c.fewest_count() as u16);
+                }
+            }
         }
     }
 
@@ -432,6 +454,10 @@ impl ModeRun {
         opt(out, self.decay_at);
         put_varint(out, self.decay_left);
         opt(out, self.ends_at);
+        // (the coach's own, after every field the modes before it had: a run of another mode reads as before)
+        if let Some(c) = &self.coach {
+            c.encode(out);
+        }
     }
 
     /// Reads `encode` onto a run made fresh from the same `Start`.
@@ -469,6 +495,9 @@ impl ModeRun {
         self.decay_at = opt(r)?;
         self.decay_left = r.varint()?;
         self.ends_at = opt(r)?;
+        if self.mode == ModeId::Escuela {
+            self.coach = Some(CoachRun::decode(r)?);
+        }
         if self.rubble_added > self.rubble_total {
             return None;
         }

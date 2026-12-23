@@ -5,9 +5,10 @@
 //! "differs" means "the pixels would change".
 
 use game_core::{Piece, Spin, PREVIEW_MAX};
+use game_play::finesse::{Drill, Keys};
 use game_play::i18n::Lang;
 use game_play::session::View;
-use game_play::settings::Looks;
+use game_play::settings::{Bindings, Looks};
 
 use crate::abi::{flags, role, Host};
 use crate::render::board::{self, Block, BoardLooks, BoardShot, EndWord, Paint, ABOVE, GHOST};
@@ -32,6 +33,17 @@ pub struct NoticeShot {
     /// Counts notices, so the same words again are drawn again.
     pub serial: u32,
     pub shown: bool,
+    /// The coach's key line and result line in the clear words' place (Escuela: no lines clear there).
+    pub coach: Option<CoachShot>,
+}
+
+/// What the coach's lines show (DESIGN.md 7.13): the fewest keys of the drill in play, how the last drill went and
+/// its place's keys, named for the device the player last used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoachShot {
+    pub now: Option<Keys>,
+    pub last: Option<(Drill, Keys)>,
+    pub pad: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -61,6 +73,10 @@ pub enum Stat {
     Pps,
     Kpp,
     Apm,
+    /// The coach's drill in play, of the program's.
+    Drill,
+    /// The coach's drills done with the fewest keys.
+    Fewest,
 }
 
 impl Stat {
@@ -78,6 +94,8 @@ impl Stat {
             Stat::Pps => Str::StatPps,
             Stat::Kpp => Str::StatKpp,
             Stat::Apm => Str::StatApm,
+            Stat::Drill => Str::StatDrill,
+            Stat::Fewest => Str::StatFewest,
         }
     }
 }
@@ -144,8 +162,9 @@ impl Shots {
 }
 
 /// The targets of a pass, from the session's view. `max_stats` is how many statistics the column holds; `end` is
-/// the banner's word once the run has ended.
-pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>) -> Shots {
+/// the banner's word once the run has ended; `pad`, that the player last pressed a controller's button (the coach
+/// names its keys).
+pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>, pad: bool) -> Shots {
     let rows = view.visible_rows.clamp(1, 24);
     let mut board = BoardShot { rows, ..BoardShot::default() };
     for (y, row) in board.cells.iter_mut().enumerate().take(rows as usize) {
@@ -184,6 +203,8 @@ pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>
     }
     board.clearing = (view.clearing & ((1u64 << rows) - 1)) as u32;
     board.end = end;
+    // (the coach's place for the piece: its outline, while the run is on)
+    board.target = view.coach.and_then(|c| c.target).filter(|_| end.is_none()).map(|(cells, _)| cells);
 
     let notice = match view.notice {
         Some(n) if looks.show.notice && view.now < n.at.saturating_add(NOTICE_US) => NoticeShot {
@@ -198,8 +219,17 @@ pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>
             clean: n.clean_board,
             serial: n.serial,
             shown: true,
+            coach: None,
         },
         _ => NoticeShot::default(),
+    };
+    let notice = match view.coach {
+        Some(c) => NoticeShot {
+            shown: true,
+            coach: Some(CoachShot { now: c.target.map(|t| t.1), last: c.last, pad }),
+            ..NoticeShot::default()
+        },
+        None => notice,
     };
 
     let next = NextShot { pieces: view.next };
@@ -223,11 +253,21 @@ pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>
     if let Some(f) = h.falls {
         stats.push(Stat::Falls, Num::of_u64(f as u64), max);
     }
+    if let (Some(d), Some(n)) = (h.drill, h.drills) {
+        let mut v = Num::of_u64(d as u64);
+        v.push(b'/');
+        v.push_u64(n as u64, 1);
+        stats.push(Stat::Drill, v, max);
+    }
+    if let Some(f) = h.fewest {
+        stats.push(Stat::Fewest, Num::of_u64(f as u64), max);
+    }
     let show = looks.show;
     if show.time {
         stats.push(Stat::Time, Num::clock(h.time), max);
     }
-    if show.lines {
+    // (the coach's drills clear no lines)
+    if show.lines && h.drill.is_none() {
         let mut n = Num::of_u64(h.lines as u64);
         if let Some(goal) = h.lines_goal {
             n.push(b'/');
@@ -262,6 +302,8 @@ pub struct Scene<'a> {
     pub paint: Paint,
     pub looks: BoardLooks,
     pub lang: Lang,
+    /// The run's keys, for the coach's lines.
+    pub bindings: &'a Bindings,
 }
 
 impl Scene<'_> {
@@ -331,9 +373,24 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
             if !n.shown {
                 return;
             }
+            let (lines, top, even) = match &n.coach {
+                Some(c) => {
+                    // (the coach: "Keys" as a caption, as Next's, over the drill's keys at their own size; how the
+                    // last drill went under them, its lines at one size)
+                    let lines = crate::coach::notice_lines(s.lang, s.bindings, c.now.as_ref(), c.last.as_ref(), c.pad);
+                    if c.now.is_some() {
+                        let r = l.notice;
+                        let t = text(s.lang, Str::CoachKeys);
+                        host.kit_text(r.x, r.y, r.w, l.caption_line, t, role::CAPTION, s.tone(flags::LEFT));
+                    }
+                    let n = c.now.is_some() as usize;
+                    (lines, l.notice.y + n as i32 * l.caption_line, n)
+                }
+                None => (notice_lines(s.lang, n), l.notice.y, usize::MAX),
+            };
             // (in the app's own pixel capitals: they change during play, under fast refreshes, where kit text's
             // gray edges would stay as a smear)
-            for (t, y, px) in notice_place(l, &notice_lines(s.lang, n)) {
+            for (t, y, px) in notice_place(l, &lines, top, even) {
                 digits::draw_words(host, &t, l.notice.x, y, px, p.ink);
             }
         }
@@ -410,11 +467,17 @@ const NOTICE_MIN_PX: i32 = 3;
 
 /// The notice's lines as drawn: (text, top, design pixel size), for the lines that fit the zone. A line is drawn
 /// at the digits' size, smaller when it is too wide for the column, and broken between its words when it would be
-/// smaller than `NOTICE_MIN_PX`; a line that does not fit under the others is left out.
-pub fn notice_place(l: &Layout, lines: &[String]) -> Vec<(String, i32, i32)> {
+/// smaller than `NOTICE_MIN_PX`; a line that does not fit under the others is left out. The first line's top is
+/// `top`; the lines from `even` on are all at the size of the smallest of them.
+pub fn notice_place(l: &Layout, lines: &[String], top: i32, even: usize) -> Vec<(String, i32, i32)> {
     let fit = |t: &str| l.dpx.min(l.notice.w / digits::words_width(t).max(1)).max(1);
     let mut rows: Vec<(String, i32)> = Vec::with_capacity(lines.len() + 2);
-    for t in lines {
+    // (the row where the even lines start: a line broken between its words makes more rows)
+    let mut from = usize::MAX;
+    for (i, t) in lines.iter().enumerate() {
+        if i == even {
+            from = rows.len();
+        }
         let px = fit(t);
         if px >= NOTICE_MIN_PX || !t.contains(' ') {
             rows.push((t.clone(), px));
@@ -434,7 +497,11 @@ pub fn notice_place(l: &Layout, lines: &[String]) -> Vec<(String, i32, i32)> {
         let px = fit(&row);
         rows.push((row, px));
     }
-    let mut y = l.notice.y;
+    if let Some(tail) = rows.get_mut(from..) {
+        let least = tail.iter().map(|r| r.1).min().unwrap_or(1);
+        tail.iter_mut().for_each(|r| r.1 = least);
+    }
+    let mut y = top;
     let mut out = Vec::with_capacity(rows.len());
     for (t, px) in rows {
         let h = (digits::MARK_ROOM + digits::HEIGHT) * px;

@@ -139,13 +139,15 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
       then None: for the second before the first piece the well is bare (only the grid's lines or dots; Next
       shows the coming pieces and TIME reads 0:00), with no mark in its middle; when the first piece comes, nothing
       is left behind it anywhere in the well, at once and in every pass after.
-- [ ] Look for, and report (not yet known): a faint trace of the piece or its ghost where they stood when play
-      began or went on from a pass refreshed at full depth, then moved by a fast one. Those passes: a resume from
-      the pause screen (Continue from the Title comes back that way too), a run started or played again with
-      Settings > General > Countdown off, and the replay of such a run. Note whether a trace is there at all,
-      whether it is plainer than what an ordinary move leaves, and whether it stays until the next pause, with
-      Settings > Screen > Keep the board fast on and off. (The simulator's panel keeps no trace, so only a device
-      can say; a fix would hold the piece and its ghost to the first fast pass, or rest briefly after it.)
+- [ ] The first pass (0.3.10, DESIGN.md 8.4): play that begins or goes on from a pass at full depth shows the
+      well without the piece and its ghost for that pass, and they come with the next fast one, about 0.4 s later;
+      the clock (TIME) and gravity wait until then. Those passes: a resume from the pause screen (Continue from the
+      Title comes back that way too), a run started or played again with Settings > General > Countdown off, and
+      the replay of such a run. Check that the piece appears where it was (nothing fell while it was unseen), and
+      that no trace of the piece or its ghost stays where they first showed once they move, with Settings >
+      Screen > Keep the board fast on and off.
+- [ ] With Settings > Screen > Keep the board fast off: start a race and resume one from the pause screen; play
+      draws as it goes (until 0.3.10 the screen stood still after the first pass, the game going on unseen).
 - [ ] The end banner: end a race at its goal ("¡Meta!"), top one out ("Fin"), and let Vela's candle burn down
       ("¡Tiempo!"). A band of paper as wide as the well crosses its middle, with a double rule
       near its top and its foot, a marigold on each with paper between its petals and the blocks beyond the band,
@@ -199,12 +201,38 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
 
 ## Modes, records, replays
 
-- [ ] Each of the eight modes starts from its intro page with its variant chips and options.
+- [ ] Each of the nine modes starts from its intro page with its variant chips and options.
 - [ ] A Carrera 40-line race ends with the results: the time, the statistics, a new best; Again (and R) plays
       again.
 - [ ] The record shows on Records with its date; Watch replay plays the run back as it was.
 - [ ] Changing a rule (Settings > Rules) moves the next record to the custom board, and the intro page says so.
 - [ ] Spanish (Settings > General > Language): every screen reads in Spanish.
+
+## The finesse coach (Escuela, 0.3.10)
+
+On the Kindle Scribe (portrait and landscape, a keyboard, then a controller) and on the Manta:
+- [ ] The intro (the last mode) says "Every spot in order, from drill 1/162." and how keys read and count; Gravity
+      None by default; Hold, Initial hold, Randomizer and Ghost are set by the mode.
+- [ ] Start: the long piece enters with no ghost under it (Settings > Look > Ghost on, in each style: still none);
+      a dashed outline in the well shows where it goes (pure black); under NEXT, the caption KEYS and the keys as Settings > Controls names them
+      (arrows for the arrow keys, "|" on the side of a key held to the wall: "|← Space"), readable at arm's length.
+- [ ] Play a drill with the keys shown: the result line says "Fewest keys", the board empties, the next drill's
+      outline and keys come. DRILL and FEWEST count up in the stats column.
+- [ ] Play one with a stray tap (left, then right, then the keys): "4 keys, fewest 2:" and the right keys under
+      it. Drop one where it enters when its place is elsewhere: "Wrong spot:" and the right keys.
+- [ ] Hold a direction to the wall for a "|" key: it counts as one key. Press two keys at once: they count as two.
+- [ ] On a controller: the keys shown turn to the controller's names (D-pad arrows, East, South, West) after its
+      first key, and back to the keyboard's after a key there.
+- [ ] Settings > Rules > Rotate 180 off, then on: a flipped T drill shows two turns, then one. Settings > Handling >
+      Control style Arcade: every drill ends with the drop then soft drop ("Space ↓"), one key more.
+- [ ] The key line and the result line stay in their place outside the well; between drills only the piece and
+      the outline change in the well, with no flash and no trace of the last outline.
+- [ ] Pause, Quit to menu: the intro's line moves on ("from drill 9/162" after eight drills). Leave the app in
+      the middle of a drill and come back: Continue resumes the drill with its keys and count.
+- [ ] Play the whole program (or Restart near its end): the results show the drills with the fewest keys, the
+      time, keys a piece and "Most missed:" with up to three places and their keys. Again: the intro said "Your
+      most missed spots first", and those drills come first.
+- [ ] Spanish: "Escuela", "Entrenador de finesse", TECLAS, the result lines in Spanish.
 
 ## Report
 

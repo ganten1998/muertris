@@ -1,4 +1,4 @@
-# The bare well: a race's countdown, first pieces, a pause and its resume, with each grid.
+# The bare well: a race's countdown, first pieces, a pause and its resume, with each grid; then a race without the countdown.
 # Written by `make scripts` (crates/app/src/bot.rs): a plain player's inputs, replayed on app.wasm.
 draw
 press 108
@@ -194,6 +194,58 @@ run 400
 press 59
 run 600
 press 106
+press 57
+run 100
+press 59
+run 400
+press 108
+press 108
+press 28
+run 400
+expect status~ screen=mode-intro
+press 14
+run 400
+press 14
+run 400
+press 108
+press 108
+press 28
+run 400
+press 108
+press 108
+press 108
+press 28
+run 400
+expect status screen=settings-page focus=0
+press 108
+press 28
+press 14
+run 400
+press 14
+run 400
+press 28
+run 400
+press 28
+run 400
+press 28
+expect status~ phase=playing
+png well-no-countdown-start.png
+run 600
+png well-no-countdown-first.png
+press 106
+press 106
+press 106
+press 106
+press 57
+run 100
+press 105
+press 105
+press 105
+press 57
+run 100
+press 105
+press 105
+press 105
 press 57
 run 100
 press 59
