@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use game_core::{Board, Command, Dir, Game, Micros, Phase, Rng, Turn, COLS, MS, SECOND};
@@ -24,6 +25,10 @@ pub static WEIGHTS: [AtomicI64; 6] = [
     AtomicI64::new(150),
     AtomicI64::new(180),
 ];
+
+/// The last engine whose Arcade style is what two keys mean, for the tests of that style (arcade_runs.rs tests the
+/// one since).
+pub const OLD_ARCADE: u16 = 7;
 
 pub fn start(mode: ModeId, variant: u8, seed: u64, set: &[(SettingId, u32)]) -> Start {
     let mut settings = Settings::defaults();
@@ -74,6 +79,14 @@ fn shape(board: &Board, clearing: u64) -> Shape {
     Shape { agg, holes, cover, bump, rubble: b.garbage_rows() as i64 }
 }
 
+/// Has `g` drop and lock its piece: an Arcade game by its drop key and then soft drop.
+fn drop_and_lock(g: &mut Game, t: Micros) {
+    let keys: &[Command] = if g.rules().arcade { &[Command::Drop(true), Command::Lock] } else { &[Command::HardDrop] };
+    for &c in keys {
+        g.command(t, c, &mut ());
+    }
+}
+
 /// The keys for one placement: the turns, the shifts, then a hard drop.
 pub fn plan(game: &Game, t: Micros) -> Option<Vec<Action>> {
     game.active()?;
@@ -105,7 +118,7 @@ pub fn plan(game: &Game, t: Micros) -> Option<Vec<Action>> {
                 // (a placement a wall or the stack stops short is the same as a shorter one, tried already)
                 continue;
             }
-            g.command(t, Command::HardDrop, &mut ());
+            drop_and_lock(&mut g, t);
             keys.push(Action::HardDrop);
             let lines = (g.lines() - game.lines()) as i64;
             let score = if matches!(g.phase(), Phase::Over(_)) {
@@ -187,6 +200,100 @@ pub fn random_play(s: &mut Session, seed: u64, until: Micros, extra: bool) {
     }
     // A pause lets everything go, as the app does.
     s.release_all(t);
+}
+
+/// A busy player: the bot's placements keyed as fingers key them, a key down before the last is up,
+/// and strays between them (a direction held to the wall, both at once, soft drop or a turn held from one piece into
+/// the next, hold).
+pub struct Busy {
+    rng: Rng,
+    /// The keys to come, by their moment and the order they were thought of.
+    keys: BTreeMap<(Micros, u32), (Action, bool)>,
+    thought: u32,
+    /// When the piece is looked at next.
+    look: Micros,
+    arcade: bool,
+    rubble: bool,
+}
+
+impl Busy {
+    /// `arcade`: the drop key does not lock, so soft drop follows it. `rubble`: some comes from outside as it plays.
+    pub fn new(seed: u64, arcade: bool, rubble: bool) -> Busy {
+        Busy { rng: Rng::new(seed, 41), keys: BTreeMap::new(), thought: 0, look: 300 * MS, arcade, rubble }
+    }
+
+    fn ms(&mut self, from: u32, to: u32) -> Micros {
+        (from + self.rng.below(to - from + 1)) as Micros * MS
+    }
+
+    fn key(&mut self, t: Micros, a: Action, held: Micros) {
+        self.keys.insert((t, self.thought), (a, true));
+        self.keys.insert((t + held, self.thought + 1), (a, false));
+        self.thought += 2;
+    }
+
+    fn think(&mut self, s: &mut Session) {
+        let mut t = self.look;
+        s.advance(t);
+        if self.rubble && self.rng.below(12) == 0 {
+            s.add_rubble(t, 1 + self.rng.below(2) as u8, self.rng.below(10) as u8);
+        }
+        if let Some(mut keys) = plan(s.game(), t) {
+            if self.arcade {
+                keys.push(Action::SoftDrop);
+            }
+            // (a finger lets a key go before it presses it again)
+            let mut up = [0; 8];
+            for k in keys {
+                t = (t + self.ms(5, 45)).max(up[k.index()]);
+                let held = self.ms(20, 90);
+                self.key(t, k, held);
+                up[k.index()] = t + held + 5 * MS;
+            }
+        }
+        t += self.ms(10, 60);
+        match self.rng.below(16) {
+            0 | 1 => self.key(t, Action::Hold, 50 * MS),
+            2 => {
+                let held = self.ms(150, 350);
+                self.key(t, Action::Left, held);
+                self.key(t + 60 * MS, Action::Right, 120 * MS);
+            }
+            3 => {
+                let held = self.ms(150, 350);
+                self.key(t, Action::Right, held);
+                self.key(t + held / 2, Action::Left, held);
+            }
+            4 => {
+                let held = self.ms(80, 400);
+                self.key(t, Action::SoftDrop, held);
+            }
+            5 => self.key(t, Action::RotateCcw, 250 * MS),
+            6 => self.key(t, Action::Rotate180, 40 * MS),
+            _ => {}
+        }
+        self.look = t + self.ms(30, 400);
+    }
+
+    /// Plays until `until`: every key and thought at or before it.
+    pub fn play(&mut self, s: &mut Session, until: Micros) {
+        while s.status() != Status::Finished {
+            let next = self.keys.keys().next().copied().filter(|k| k.0 <= self.look);
+            match next {
+                Some(k) if k.0 <= until => {
+                    let (a, down) = self.keys.remove(&k).unwrap();
+                    if down {
+                        s.press(k.0, a);
+                    } else {
+                        s.release(k.0, a);
+                    }
+                }
+                None if self.look <= until => self.think(s),
+                _ => break,
+            }
+        }
+        s.advance(until);
+    }
 }
 
 /// Advances in steps of `step` until `until` or the end of the run, with no input.

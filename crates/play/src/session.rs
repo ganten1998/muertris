@@ -6,24 +6,32 @@
 //! that moment. Stepping deadline by deadline is what makes a run the same however often the caller advances: the
 //! mode always reacts at the moment of the lock, never at the caller's `t`.
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use game_core::{
-    counts_frames, enters_above, keeps_early_shift, knows_arcade, locks_out_whole, Active, Board, Command, Dir, Event,
-    Game, HeldInput, Micros, Phase, Piece, RowMask, Sink, SoftDrop, Spin, Turn, ENGINE_OLDEST, ENGINE_VERSION, MS,
-    PREVIEW_MAX,
+    carries_outside, counts_frames, enters_above, keeps_early_shift, knows_arcade, locks_out_whole, plays,
+    turns_arcade, Active, Board, Command, Dir, Event, Game, HeldInput, Micros, Phase, Piece, RowMask, Sink, SoftDrop,
+    Spin, Turn, COLS, ENGINE_OLDEST, ENGINE_VERSION, MS, PREVIEW_MAX, ROWS,
 };
-use game_handling::{Action, Handler, Notice, Output, Outputs, Side, SoftSpeed, Timing};
+use game_handling::{Action, Handler, HeldSet, Notice, Output, Outputs, Side, SoftSpeed, Timing};
 
 use crate::codec::{put_u16, put_u32, put_u64, put_varint, Reader};
-use crate::finesse::{self, CoachRun, Drill, Keys, Program, Solution};
+use crate::finesse::{
+    self, room, CoachRun, Drill, Finesse, Judge, KeyCount, Keys, Lessons, LockPresses, Program, Solution,
+};
 use crate::modes::{mode, Metric, ModeId};
-use crate::replay::{decode_events, encode_events, InputEvent, Replay, ReplayHeader, KEEP_MAX};
+use crate::records::RuleSet;
+use crate::replay::{
+    decode_events, decode_outside, encode_events, encode_outside, InputEvent, OutsideEvent, Replay, ReplayHeader,
+    KEEP_MAX,
+};
 use crate::run::{Effect, ModeRun};
 use crate::score;
 use crate::settings::{Bindings, SettingId, Settings};
 use crate::stats::Stats;
+use crate::versus::{Attack, Format, SeatRun, VersusStart};
 
 #[derive(Clone, Debug)]
 pub struct Start {
@@ -77,8 +85,8 @@ pub struct Outcome {
     pub score: u64,
     pub lines: u32,
     pub grade: Option<Grade>,
-    /// All rule settings and mode options at their defaults: the run counts on the standard board.
-    pub standard: bool,
+    /// Whose board the run counts on.
+    pub rules: RuleSet,
     /// Whether this run may enter the records at all (not a quit, a mode with records).
     pub ranked: bool,
 }
@@ -122,6 +130,8 @@ pub struct Hud {
     pub drill: Option<u16>,
     pub drills: Option<u16>,
     pub fewest: Option<u16>,
+    /// Finesse in every mode (DESIGN.md 7.14), where it is counted.
+    pub finesse: Option<Finesse>,
 }
 
 /// What a screen draws. Its times (`now`, `lock_due`, the notice's `at`) are the game's own clock, which is the
@@ -172,11 +182,21 @@ struct Snapshot {
 
 /// How many piece entries practice keeps for undo.
 const UNDO_DEPTH: usize = 32;
+/// The latest a suspended run's clock may be (a thousand years): a damaged one past it would overflow the frame grid's
+/// sums.
+const NOW_MAX: Micros = 1 << 55;
 /// Steps at one moment past which the loop stops trusting it (a guard against a rules bug turning into a hang).
 const SAME_MOMENT_MAX: u32 = 10_000;
+/// Locks at one moment past which the Arcade style waits for the next (`Session::absorb`). With soft drop held where a
+/// piece is on the stack as it enters, a mode that a full field only restarts would lock for ever in engines 4 to 7; a
+/// moment that ends has fewer (they fill the field once at most, and the rows that go need cells that were there).
+const SAME_MOMENT_LOCKS: u32 = 300;
+/// An ordinary press at its longest: soft drop held no longer locks one Arcade piece (`Session::at_once`).
+const PRESS: Micros = 100 * MS;
 /// The version of `Session::encode`'s own layout (beside ENGINE_VERSION, which covers the rules).
 const SESSION_FORMAT: u8 = 1;
 
+#[derive(Clone)]
 pub struct Session {
     start: Start,
     game: Game,
@@ -195,6 +215,7 @@ pub struct Session {
     shift: Micros,
     /// Presses counted by handlers this run replaced (an undo, a resume).
     presses_base: u32,
+    /// Every rule setting left to the player and every option at its default.
     standard: bool,
     undo: VecDeque<Snapshot>,
     /// Engine 4: a direction pressed while no piece was in play, still the one held, whose press has moved nothing
@@ -202,11 +223,22 @@ pub struct Session {
     early: Option<Side>,
     /// Whether the run's engine keeps `early` (engine 4 on).
     keeps_early: bool,
-    /// The Arcade control style (engine 4 on): the hard drop key drops without locking, and while soft drop is
-    /// held a piece on the stack locks at once.
+    /// The Arcade control style (engine 4 on): the hard drop key drops without locking, and while soft drop is held a
+    /// piece on the stack locks at once. (Its turns, engine 9 on, are the game's own rules: `Rules::arcade`.)
     arcade: bool,
-    /// The coach (Escuela): the fewest keys to every place by this run's rules.
+    /// Arcade from engine 9 on: soft drop has been held since before the last lock (`guarded`).
+    soft_spent: bool,
+    /// The coach (Escuela): the fewest keys to every place by this run's rules. (None for the Arcade style up to engine
+    /// 7, `counts_finesse`.)
     solution: Option<Solution>,
+    /// Finesse in every mode (DESIGN.md 7.14): every mode's run of engine 7 on but the coach's, a versus seat's too
+    /// (its own locks, nothing of it sent or in a round's proof).
+    judge: Option<Box<Judge>>,
+    /// A seat's part of a versus round (DESIGN.md 17.3): its queue of rubble and the attacks it sent.
+    versus: Option<SeatRun>,
+    /// Every event of the game so far, by the caller's clock.
+    #[cfg(test)]
+    heard: Vec<(Micros, Event)>,
 }
 
 /// Where handling's outputs gather to become commands.
@@ -243,8 +275,8 @@ const fn side_of(a: Action) -> Option<Side> {
     }
 }
 
-/// Handling's output as the game's command (DESIGN.md 7.2: one to one; the Arcade style's hard drop is the
-/// `absorb` exception).
+/// Handling's output as the game's command (DESIGN.md 7.2: one to one; the Arcade style's exceptions are
+/// `Session::absorb`'s).
 const fn command_of(o: Output) -> Command {
     match o {
         Output::Shift(s) => Command::Shift(dir(s)),
@@ -290,7 +322,13 @@ fn whole_ms(t: Micros, floor: Micros) -> Micros {
     }
 }
 
-/// The handling of `engine`'s runs: DAS, ARR and DCD in whole frames from engine 5 on, in microseconds before, so an
+/// Whether a run of `engine` counts finesse (DESIGN.md 7.13, 7.14): not the Arcade style as engines 4 to 7 have it,
+/// whose fewest keys no table holds any more. Its runs play on as they did, and show none.
+fn counts_finesse(settings: &Settings, engine: u16) -> bool {
+    !(knows_arcade(engine) && settings.arcade()) || turns_arcade(engine)
+}
+
+/// The handler of `engine`'s runs: DAS, ARR and DCD in whole frames from engine 5 on, in microseconds before, so an
 /// older replay or suspended run plays as it was recorded.
 fn handler_of(settings: &Settings, engine: u16) -> Handler {
     let timing = if counts_frames(engine) { Timing::Frames } else { Timing::Exact };
@@ -308,9 +346,33 @@ impl Session {
     /// suspended run of engine 2 enters its pieces as it did when it was recorded (`Rules::enter_above` off), so it
     /// plays back exactly. Its replay keeps that engine.
     pub fn with_engine(start: Start, engine: u16) -> Session {
+        Session::build(start, engine, None)
+    }
+
+    /// A run of `engine` that has `lines` already, on `board`: for a test of what a run comes to late.
+    #[cfg(test)]
+    pub(crate) fn late_in(engine: u16, start: Start, lines: u32, board: game_core::Board) -> Session {
+        let mut s = Session::with_engine(start, engine);
+        s.run.starts_at(lines);
+        s.game = Game::with_board(*s.game.rules(), s.run.timing(), s.start.seed, s.run.play_start, board);
+        s
+    }
+
+    /// A seat's run of a versus round (DESIGN.md 17.3), engine ENGINE_VERSION: `start` from `Format::start`.
+    pub fn versus(start: Start, vs: VersusStart) -> Session {
+        Session::build(start, ENGINE_VERSION, Some(vs))
+    }
+
+    /// A run of `engine`, a versus round's when `versus` is given (engine 7 on; an older engine plays alone).
+    pub(crate) fn build(start: Start, engine: u16, versus: Option<VersusStart>) -> Session {
         let engine = engine.clamp(ENGINE_OLDEST, ENGINE_VERSION);
+        let versus = versus.filter(|_| carries_outside(engine));
         let play_start = if start.countdown { Self::COUNTDOWN } else { 0 };
         let mut run = ModeRun::new(&start, play_start);
+        if versus.is_some_and(|v| v.format == Format::Duel) {
+            run.without_rise();
+        }
+        let handler = handler_of(&start.settings, engine);
         let board = run.initial_board();
         let mut rules = game_core::Rules {
             enter_above: enters_above(engine),
@@ -324,8 +386,12 @@ impl Session {
             rules.initial_hold = false;
         }
         let game = Game::with_board(rules, run.timing(), start.seed, play_start, board);
-        let solution = coach.then(|| finesse::solve(&rules));
-        let handler = handler_of(&start.settings, engine);
+        let arcade = knows_arcade(engine) && start.settings.arcade();
+        let counts = counts_finesse(&start.settings, engine);
+        let solution = (coach && counts).then(|| finesse::solve(&rules));
+        // (runs of engine 7 on, which a suspended run carries it in; not the coach's)
+        let judges = carries_outside(engine) && !coach && counts;
+        let judge = judges.then(|| Box::new(Judge::new(&rules, &handler.config(), engine)));
         let mut header_settings = start.settings.clone();
         // (a replay keeps what plays the run back; key bindings do not)
         header_settings.bindings = Bindings::defaults();
@@ -338,9 +404,10 @@ impl Session {
             countdown: start.countdown,
             end_time: 0,
             digest: 0,
+            versus,
         };
-        let standard = start.settings.is_standard_for(start.mode);
-        let arcade = knows_arcade(engine) && start.settings.arcade();
+        let standard = start.settings.rule_set(start.mode, engine) != RuleSet::Custom;
+        let start_seed = start.seed;
         // (practice's undo and the coach's program, which comes from the save, are not in a replay)
         let replay_valid = !matches!(start.mode, ModeId::Taller | ModeId::Escuela);
         let mut s = Session {
@@ -348,8 +415,8 @@ impl Session {
             game,
             handler,
             run,
-            stats: Stats::default(),
-            replay: Replay { header, events: Vec::new() },
+            stats: Stats { finesse: judge.is_some().then(Finesse::default), ..Stats::default() },
+            replay: Replay { header, events: Vec::new(), outside: Vec::new() },
             replay_valid,
             outcome: None,
             notice: None,
@@ -362,7 +429,12 @@ impl Session {
             early: None,
             keeps_early: keeps_early_shift(engine),
             arcade,
+            soft_spent: false,
             solution,
+            judge,
+            versus: versus.map(|v| SeatRun::new(v, start_seed)),
+            #[cfg(test)]
+            heard: Vec::new(),
         };
         s.deal_drills();
         s
@@ -401,15 +473,26 @@ impl Session {
         self.run.coach.as_ref()
     }
 
+    /// What the places this run judged by the coach's table taught, not yet put in the coach's book (DESIGN.md
+    /// 7.14): `SaveFile::finish_run` puts it there, and `take_learned` takes it for a run suspended.
+    pub fn learned(&self) -> Option<&Lessons> {
+        self.judge.as_ref().map(|j| &j.learned)
+    }
+
+    /// What play taught so far (`learned`), taken out of the run: for the book, as the run is suspended (a
+    /// suspended run carries none of it).
+    pub fn take_learned(&mut self) -> Option<Lessons> {
+        self.judge.as_mut().map(|j| core::mem::take(&mut j.learned))
+    }
+
     /// The fewest keys to every place by this run's rules (Escuela only).
     pub fn solution(&self) -> Option<&Solution> {
         self.solution.as_ref()
     }
 
-    /// The fewest keys of place `i` as this run presses them (its control style, initial rotation).
+    /// The fewest keys of place `i` as this run presses them.
     pub fn coach_keys(&self, i: u8) -> Option<Keys> {
-        let sol = self.solution.as_ref()?;
-        Some(sol.keys(i, self.arcade, self.game.rules().initial_rotation))
+        Some(self.solution.as_ref()?.keys(i, self.game.rules()))
     }
 
     pub fn press(&mut self, t: Micros, a: Action) {
@@ -433,14 +516,33 @@ impl Session {
         self.replay.events.push(InputEvent { t, action: a, down });
         let tg = t - self.shift;
         let mut outs = VecDeque::new();
+        let again = down && self.handler.held().contains(a);
+        if a == Action::SoftDrop {
+            // (pressed again, on a second key too, or let go: what it is held for is no longer the last lock)
+            self.soft_spent &= !down && self.handler.held().contains(a);
+        }
         if down {
+            let before = self.handler.presses();
             self.handler.press(tg, a, &mut Gathered(&mut outs));
+            if a == Action::SoftDrop && again && self.game.soft_drop().is_none() {
+                // (the coach's, done with at the last lock: a second key has it work again)
+                outs.push_back((tg, Output::SoftOn(self.handler.config().soft)));
+            }
+            if self.handler.presses() > before {
+                let hold = self.game.rules().hold;
+                if let Some(k) = self.key_count() {
+                    k.pressed(a, hold);
+                }
+            }
         } else {
             self.handler.release(tg, a, &mut Gathered(&mut outs));
-            if let Some(c) = &mut self.run.coach {
-                // (a turn let go is no longer held from before the last lock)
-                if !self.handler.held().contains(a) {
-                    c.held_at_lock &= !(1 << a.index());
+            // (a key let go is no longer held from before the last lock)
+            if !self.handler.held().contains(a) {
+                if let Some(k) = self.key_count() {
+                    k.released(a);
+                }
+                if a == Action::HardDrop && self.game.rules().arcade {
+                    self.game.command(tg, Command::Drop(false), &mut ());
                 }
             }
         }
@@ -462,6 +564,79 @@ impl Session {
         }
     }
 
+    /// Rubble from outside that enters at once (DESIGN.md 17.2): `rows` rows with their hole in column `hole`, from the
+    /// bottom, at `t` (a whole millisecond, as inputs are), through the game's own `add_garbage`. Kept in the replay
+    /// as an outside event. False when refused: an engine before 7, a versus run, a finished run, no rows, more than
+    /// the board or a hole outside it.
+    pub fn add_rubble(&mut self, t: Micros, rows: u8, hole: u8) -> bool {
+        let engine = self.replay.header.engine;
+        let refused = !carries_outside(engine) || self.versus.is_some() || self.outcome.is_some();
+        if refused || rows == 0 || rows as usize > ROWS {
+            return false;
+        }
+        if hole as usize >= COLS {
+            return false;
+        }
+        let number = self.replay.outside.len() as u32;
+        self.outside(OutsideEvent { t, after: 0, number, rows, hole })
+    }
+
+    /// An attack of the other seat that arrived at `t` (DESIGN.md 17.3): it waits in this seat's queue, with the hole
+    /// the hole stream gives its number, and is kept in the replay as an outside event. False when refused: not a
+    /// versus run of a format that trades rubble, a finished run, no rows or more than the board.
+    pub fn receive(&mut self, t: Micros, number: u32, rows: u8) -> bool {
+        let Some(v) = &mut self.versus else { return false };
+        if !v.start.format.trades_rubble() || self.outcome.is_some() || rows == 0 || rows as usize > ROWS {
+            return false;
+        }
+        let hole = v.hole(number);
+        self.outside(OutsideEvent { t, after: 0, number, rows, hole })
+    }
+
+    /// The run's versus start, for a seat's run of a versus round.
+    pub fn versus_start(&self) -> Option<&VersusStart> {
+        self.versus.as_ref().map(|v| &v.start)
+    }
+
+    /// The attacks this seat has sent, in order (17.3); none for a run played alone.
+    pub fn sent(&self) -> &[Attack] {
+        self.versus.as_ref().map_or(&[], |v| &v.sent)
+    }
+
+    /// Rows waiting in this seat's queue (17.3).
+    pub fn waiting(&self) -> u32 {
+        self.versus.as_ref().map_or(0, |v| v.waiting())
+    }
+
+    /// An outside event of a replay, played back (`ReplayPlayer`): it does what it did when it was logged.
+    pub(crate) fn deliver(&mut self, e: OutsideEvent) {
+        if carries_outside(self.replay.header.engine) && self.outcome.is_none() {
+            self.outside(e);
+        }
+    }
+
+    /// Advances to the event's time, logs it after the key events so far, and lets its rows in (17.2), or, in a
+    /// versus run, queues them (17.3).
+    fn outside(&mut self, e: OutsideEvent) -> bool {
+        let t = whole_ms(e.t, self.now);
+        self.advance(t);
+        if self.outcome.is_some() {
+            return false;
+        }
+        let e = OutsideEvent { t, after: self.replay.events.len() as u32, ..e };
+        self.replay.outside.push(e);
+        if let Some(v) = &mut self.versus {
+            v.arrive(t, e.number, e.rows, e.hole);
+            return true;
+        }
+        let holes = alloc::vec![e.hole; e.rows as usize];
+        let mut events = VecDeque::new();
+        self.game.add_garbage(t - self.shift, &holes, &mut Heard(&mut events));
+        self.absorb(events, VecDeque::new());
+        self.update_time();
+        true
+    }
+
     /// Everything let go at `t`: each held action released once for every input that holds it (two keys on one
     /// action are two releases, as the replay logs them), so nothing stays held whatever the caller saw.
     pub fn release_all(&mut self, t: Micros) {
@@ -472,7 +647,8 @@ impl Session {
         }
     }
 
-    /// What the player holds for the next piece to enter: a turn (right, else left, else a half turn) and hold.
+    /// What the player holds for the next piece to enter: a turn (right, else left, else a half turn, which is a left
+    /// one in the Arcade style) and hold.
     fn held_input(&self) -> HeldInput {
         let held = self.handler.held();
         let turn = if held.contains(Action::RotateCw) {
@@ -480,7 +656,7 @@ impl Session {
         } else if held.contains(Action::RotateCcw) {
             Some(Turn::Ccw)
         } else if held.contains(Action::Rotate180) {
-            Some(Turn::Half)
+            Some(if self.game.rules().arcade { Turn::Ccw } else { Turn::Half })
         } else {
             None
         };
@@ -572,6 +748,7 @@ impl Session {
     /// apply at once) and handling; each output becomes a command whose events join the queue. Events before
     /// commands, each in the order it came.
     fn absorb(&mut self, mut events: VecDeque<Event>, mut outs: VecDeque<(Micros, Output)>) {
+        let mut locks = 0;
         loop {
             if let Some(e) = events.pop_front() {
                 let t = self.game.now();
@@ -592,13 +769,27 @@ impl Session {
                     }
                 }
             } else if let Some((t, o)) = outs.pop_front() {
+                // (Arcade: the hard drop key takes the piece down and keeps it there, once a press up to engine 7;
+                // the 180 key is a second left key)
+                let own_turns = self.game.rules().arcade;
                 let c = match o {
-                    Output::HardDrop if self.arcade => Command::Drop,
+                    Output::HardDrop if self.arcade => Command::Drop(true),
+                    Output::Rotate180 if own_turns => Command::Rotate(Turn::Ccw),
                     o => command_of(o),
                 };
                 self.game.command(t, c, &mut Heard(&mut events));
-            } else if self.arcade_lock_due() {
+                if matches!(c, Command::Drop(_)) && !own_turns {
+                    self.game.command(t, Command::Drop(false), &mut Heard(&mut events));
+                }
+            } else if locks < SAME_MOMENT_LOCKS && self.arcade_lock_due() {
+                locks += 1;
                 // Arcade: soft drop held, the piece on the stack locks (as it lands, or as soft drop is pressed)
+                self.key_acted(Action::SoftDrop);
+                if self.run.coach.is_some() && self.game.rules().arcade && self.at_once() {
+                    // (the coach: this press is still down as the next drill enters, and would have it on the floor
+                    // before a key of its own, where an I cannot stand up. It is done with, until pressed again)
+                    self.game.command(self.game.now(), Command::SoftDrop(None), &mut Heard(&mut events));
+                }
                 if !self.game.command(self.game.now(), Command::Lock, &mut Heard(&mut events)) {
                     return;
                 }
@@ -608,22 +799,45 @@ impl Session {
         }
     }
 
-    /// Arcade only: soft drop is held and the piece in play rests on the stack.
+    /// Arcade: soft drop is held and the piece in play rests on the stack.
     fn arcade_lock_due(&self) -> bool {
         self.arcade
             && self.outcome.is_none()
             && self.game.phase() == Phase::Falling
             && self.handler.held().contains(Action::SoftDrop)
             && self.game.grounded()
+            && !self.guarded()
+    }
+
+    /// Arcade from engine 9 on: soft drop held from one piece into the next takes it down, but locks nothing until it
+    /// is let go or pressed again. (In the coach it may be done with altogether: `absorb`.)
+    fn guarded(&self) -> bool {
+        self.soft_spent && (self.game.soft_drop().is_none() || self.at_once())
+    }
+
+    /// Whether a piece is on the stack so soon, by soft drop or gravity, that one ordinary press of soft drop would
+    /// lock it and the next: its way down takes no longer than the press. And in all of the expert trial.
+    fn at_once(&self) -> bool {
+        let g = &self.game;
+        self.start.mode == ModeId::Catrina || room(g.rules(), g.speed(), g.board()) <= PRESS
     }
 
     /// One event: statistics, the notice, practice's snapshots and the mode's reaction.
     fn observe(&mut self, t: Micros, e: &Event, events: &mut VecDeque<Event>) {
+        #[cfg(test)]
+        self.heard.push((t + self.shift, *e));
         let mut fx = Vec::new();
         match e {
             Event::Spawned { initial_turn, .. } => {
                 self.run.on_spawn(t);
-                self.coach_spawned(*initial_turn);
+                let arcade = self.arcade;
+                if let Some(k) = self.key_count() {
+                    k.entered(*initial_turn, arcade);
+                }
+                self.deal_drills();
+                if let Some(j) = &mut self.judge {
+                    j.entered(self.game.rules(), self.game.timing().gravity, self.game.board(), t);
+                }
                 if self.undo_enabled() {
                     if self.undo.len() == UNDO_DEPTH {
                         self.undo.pop_front();
@@ -638,12 +852,42 @@ impl Session {
                 }
             }
             Event::Locked(r) => {
+                self.soft_spent = self.game.rules().arcade && self.handler.held().contains(Action::SoftDrop);
+                // (the piece's presses, closed: the coach's drill or finesse in every mode judges them)
+                let held = finesse::keys_held(self.handler.held());
+                let presses = self.key_count().map(|k| k.close(held)).unwrap_or_default();
                 self.count_lock(r);
+                self.judge_lock(r, presses);
                 self.run.on_lock(t, r, &mut fx);
                 self.stats.score = self.run.score();
-                self.judge_drill(r, &mut fx);
+                self.judge_drill(r, presses, &mut fx);
+                // (a versus seat's offset, attack and rubble in, after the mode's own reaction: 17.3)
+                if let Some(v) = &mut self.versus {
+                    v.on_lock(t + self.shift, r, &mut fx);
+                }
             }
             Event::ToppedOut(_) => self.run.on_top_out(&mut fx),
+            Event::Held { .. } => {
+                // (a piece kept: its count ends, and it is not judged)
+                let held = finesse::keys_held(self.handler.held());
+                if let Some(k) = self.key_count() {
+                    k.close(held);
+                }
+                if let Some(j) = &mut self.judge {
+                    j.kept();
+                }
+            }
+            Event::Garbage { .. } | Event::BoardRestarted => {
+                if let Some(j) = &mut self.judge {
+                    let g = &self.game;
+                    j.board_changed(g.rules(), g.timing().gravity, g.board(), g.active(), t);
+                }
+            }
+            Event::Shifted { dir: Dir::Left, .. } => self.key_acted(Action::Left),
+            Event::Shifted { dir: Dir::Right, .. } => self.key_acted(Action::Right),
+            // (not in the Arcade style, where soft drop's work is the lock, `absorb`: the press that locks a piece is
+            // most often still down for the next one's first rows, which wants a drop of its own all the same)
+            Event::Fell { soft: true, .. } if !self.game.rules().arcade => self.key_acted(Action::SoftDrop),
             _ => {}
         }
         for f in fx {
@@ -654,34 +898,42 @@ impl Session {
         }
     }
 
-    /// The coach: a drill's piece entered. The drills after it go into the queue; a turn held from before the last
-    /// lock into this entry (initial rotation) counts for this drill as the turn it replaces (DESIGN.md 7.13).
-    fn coach_spawned(&mut self, initial_turn: Option<Turn>) {
-        let Some(c) = &mut self.run.coach else { return };
-        let held = match initial_turn {
-            Some(Turn::Cw) => Action::RotateCw,
-            Some(Turn::Ccw) => Action::RotateCcw,
-            Some(Turn::Half) => Action::Rotate180,
-            None => Action::Hold,
-        };
-        if initial_turn.is_some() && c.held_at_lock & (1 << held.index()) != 0 {
-            c.credit = 1;
+    /// The presses of the piece in play (DESIGN.md 7.13, 7.14): the one count of a run, the coach's drill's or, in
+    /// every other mode, finesse's (a coach run judges nothing more: at most one of them).
+    fn key_count(&mut self) -> Option<&mut KeyCount> {
+        match (&mut self.run.coach, &mut self.judge) {
+            (Some(c), _) => Some(&mut c.count),
+            (None, Some(j)) => Some(&mut j.count),
+            (None, None) => None,
         }
-        c.held_at_lock = 0;
-        self.deal_drills();
     }
 
-    /// The coach: a drill's piece locked. Its keys are the presses since the last drill locked (a held direction
-    /// once, every turn, the drop's), and it is right when the piece rests in the drill's place with no more keys
-    /// than the fewest. Then the board is emptied for the next drill, or the program is done.
-    fn judge_drill(&mut self, r: &game_core::LockReport, fx: &mut Vec<Effect>) {
-        let Some(sol) = &self.solution else { return };
-        let presses = self.presses_base.saturating_add(self.handler.presses());
-        let held = self.handler.held();
-        let turns_held = [Action::RotateCw, Action::RotateCcw, Action::Rotate180]
-            .into_iter()
-            .filter(|&a| held.contains(a))
-            .fold(0u16, |b, a| b | 1 << a.index());
+    /// A key held from before the last lock into this piece's entry acted on the piece (a direction moved it; soft
+    /// drop dropped it, or in the Arcade style locked it): it counts for this piece too, once (`KeyCount::acted`).
+    fn key_acted(&mut self, a: Action) {
+        if let Some(k) = self.key_count() {
+            k.acted(a);
+        }
+    }
+
+    /// Finesse in every mode: the piece in play locked after `presses` (DESIGN.md 7.14). Judged clean or at fault,
+    /// or not judged.
+    fn judge_lock(&mut self, r: &game_core::LockReport, presses: LockPresses) {
+        let Some(j) = &mut self.judge else { return };
+        let fault = j.locked(self.game.rules(), self.game.board(), r, presses);
+        if let (Some(fault), Some(f)) = (fault, &mut self.stats.finesse) {
+            f.judged = f.judged.saturating_add(1);
+            f.faults = f.faults.saturating_add(fault as u32);
+        }
+    }
+
+    /// The coach: a drill's piece locked. Its presses are those since the last drill locked, by kind, and it is right
+    /// when the piece rests in the drill's place and the judge finds them clean (`finesse::clean`: no more moves than
+    /// the place's fewest, a drop of the style's own). Then the board is emptied for the next drill, or the program
+    /// is done.
+    fn judge_drill(&mut self, r: &game_core::LockReport, presses: LockPresses, fx: &mut Vec<Effect>) {
+        let Some(c) = &mut self.run.coach else { return };
+        let Some(spot) = c.in_play() else { return };
         // (each drill locks on an empty field: the board holds its piece alone)
         let board = self.game.board();
         let mut cells = [(0i8, 0i8); 4];
@@ -696,14 +948,10 @@ impl Session {
                 }
             }
         }
-        let Some(c) = &mut self.run.coach else { return };
-        let Some(spot) = c.in_play() else { return };
         let right_spot = n == 4 && finesse::spot_of(r.piece, &cells) == Some(spot);
-        let keys = presses.saturating_sub(c.mark).saturating_add(c.credit as u32).min(u8::MAX as u32) as u8;
-        c.done.push(Drill { spot, keys, fewest: sol.fewest(spot, self.arcade), right_spot });
-        c.mark = presses;
-        c.credit = 0;
-        c.held_at_lock = turns_held;
+        // (a replay of the Arcade style up to engine 7 has no fewest to hold them to: any are)
+        let fewest = self.solution.as_ref().map_or(presses.moves, |s| s.fewest_moves(spot));
+        c.done.push(Drill::judged(spot, right_spot, presses, fewest, self.arcade));
         if c.done.len() >= c.program.drills.len() {
             fx.push(Effect::Finish(End::Goal));
         } else {
@@ -778,7 +1026,11 @@ impl Session {
         self.replay.header.end_time = at;
         self.replay.header.digest = self.game.digest();
         let metric = mode(self.start.mode).metric;
-        let ranked = end != End::Quit && metric != Metric::None && (metric != Metric::TimeLow || end == End::Goal);
+        // (a versus run enters no record: 17.4)
+        let ranked = end != End::Quit
+            && metric != Metric::None
+            && (metric != Metric::TimeLow || end == End::Goal)
+            && self.versus.is_none();
         self.outcome = Some(Outcome {
             mode: self.start.mode,
             variant: self.run.variant,
@@ -787,9 +1039,17 @@ impl Session {
             score: self.stats.score,
             lines: self.stats.lines,
             grade: self.run.grade(),
-            standard: self.standard,
+            rules: self.rule_set(),
             ranked,
         });
+    }
+
+    fn rule_set(&self) -> RuleSet {
+        match (self.standard, self.game.rules().arcade) {
+            (false, _) => RuleSet::Custom,
+            (true, true) => RuleSet::Arcade,
+            (true, false) => RuleSet::Standard,
+        }
     }
 
     pub fn next_deadline(&self) -> Option<Micros> {
@@ -812,6 +1072,11 @@ impl Session {
         self.handler.direction().filter(|_| self.handler.charged())
     }
 
+    /// When the direction held now charges (session time), if one is held that has not.
+    pub fn charges_at(&self) -> Option<Micros> {
+        self.handler.charges_at().map(|at| at + self.shift)
+    }
+
     pub fn status(&self) -> Status {
         if self.outcome.is_some() {
             Status::Finished
@@ -832,6 +1097,7 @@ impl Session {
             kpp_x100: s.kpp_x100(),
             apm_x10: s.apm_x10(),
             attack: s.attack,
+            finesse: s.finesse,
             ..Hud::default()
         };
         self.run.hud(&mut h, self.game_now());
@@ -889,7 +1155,7 @@ impl Session {
     }
 
     /// The actions held now, as handling counts them.
-    pub fn held(&self) -> game_handling::HeldSet {
+    pub fn held(&self) -> HeldSet {
         self.handler.held()
     }
 
@@ -961,11 +1227,21 @@ impl Session {
         let Some(snap) = self.undo.back().cloned() else { return false };
         let presses = self.stats.presses;
         self.game = snap.game;
+        // (the keys held as the piece entered are not held now: it is there as if none had been, and the next undo
+        // goes back past it)
+        self.game.let_go();
+        if let Some(snap) = self.undo.back_mut() {
+            (snap.game, snap.revision) = (self.game.clone(), self.game.revision());
+        }
         self.run = snap.run;
         self.stats = snap.stats;
         self.presses_base = presses;
         self.handler = handler_of(&self.start.settings, self.replay.header.engine);
         self.count_presses();
+        if let Some(j) = &mut self.judge {
+            let g = &self.game;
+            j.undone(g.rules(), g.timing().gravity, g.board(), g.active().is_some(), g.now());
+        }
         self.shift = self.now - self.game.now();
         self.notice = None;
         self.replay_valid = false;
@@ -974,11 +1250,11 @@ impl Session {
     }
 
     /// For suspending a run when the app leaves (7.11), with the run's engine; `decode` refuses an engine it cannot
-    /// play (older than ENGINE_OLDEST, newer than ENGINE_VERSION).
+    /// play (`game_core::plays`).
     ///
     /// Everything but handling's state and practice's undo entries: a run is suspended paused, after
-    /// `release_all`, when a fresh handler is the same as the old one. A run encoded with keys held comes back
-    /// with none held and its replay no longer valid.
+    /// `release_all`, when a fresh handler is the same as the old one. A run encoded with keys held comes back with
+    /// none held and its replay no longer valid.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         put_u16(&mut out, self.replay.header.engine);
@@ -1064,13 +1340,27 @@ impl Session {
         if keep {
             out.extend_from_slice(&events);
         }
+        // (engine 7 on: the outside events beside the key events, and whether the run is versus, which never resumes)
+        if carries_outside(self.replay.header.engine) {
+            if keep {
+                encode_outside(&self.replay.outside, &mut out);
+            }
+            out.push(self.versus.is_some() as u8);
+            // (0.3.11: finesse in every mode, its count and the piece in play's; a run suspended before carries
+            // none, and resumes without it, and a versus seat's none, as it never resumes: DESIGN.md 7.14)
+            if let (Some(j), Some(f), None) = (&self.judge, &self.stats.finesse, &self.versus) {
+                put_varint(&mut out, f.judged as u64);
+                put_varint(&mut out, f.faults as u64);
+                j.encode(&mut out);
+            }
+        }
         out
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Session> {
         let mut r = Reader::new(bytes);
         let engine = r.u16()?;
-        if !(ENGINE_OLDEST..=ENGINE_VERSION).contains(&engine) || r.u8()? != SESSION_FORMAT {
+        if !plays(engine) || r.u8()? != SESSION_FORMAT {
             return None;
         }
         let mode = ModeId::from_index(r.u8()?)?;
@@ -1078,14 +1368,18 @@ impl Session {
         let seed = r.u64()?;
         let countdown = r.flag()?;
         let mut settings = Settings::replay_base();
-        settings.decode_values(&mut r)?;
+        settings.decode_values_of(&mut r, engine)?;
         let blen = r.varint()? as usize;
         settings.bindings = Bindings::decode(r.take(blen)?)?;
+        let counts = counts_finesse(&settings, engine);
+        if mode == ModeId::Escuela && !counts {
+            return None;
+        }
         let mut s = Session::with_engine(Start { mode, variant, seed, settings, countdown }, engine);
 
         s.now = r.varint()?;
         s.shift = r.varint()?;
-        if s.shift > s.now {
+        if s.shift > s.now || s.now > NOW_MAX {
             return None;
         }
         s.presses_base = r.varint32()?;
@@ -1112,16 +1406,22 @@ impl Session {
                 score,
                 lines,
                 grade,
-                standard: s.standard,
+                rules: s.rule_set(),
                 ranked,
             });
         }
 
         let n = r.varint()? as usize;
+        let fresh = *s.game.rules();
         s.game = Game::decode(r.take(n)?)?;
-        // (the snapshot's entry and lock out rules are the engine's)
+        // (the snapshot's entry and lock out rules are the engine's, and its style the settings' in that engine)
         let rules = s.game.rules();
-        if rules.enter_above != enters_above(engine) || rules.whole_lock_out != locks_out_whole(engine) {
+        if (rules.enter_above, rules.whole_lock_out, rules.arcade)
+            != (fresh.enter_above, fresh.whole_lock_out, fresh.arcade)
+        {
+            return None;
+        }
+        if s.game.now() > s.game_now() {
             return None;
         }
         s.run = s.run.clone().decode(&mut r)?;
@@ -1148,6 +1448,7 @@ impl Session {
             max_combo: tiny(v[12])?,
             max_streak: tiny(v[13])?,
             clean_boards: small(v[14])?,
+            finesse: None,
         };
         // A fresh handler has counted nothing: the presses so far carry over.
         s.presses_base = s.stats.presses;
@@ -1164,19 +1465,285 @@ impl Session {
             s.notice = Some(ClearNotice { lines, spin, piece, combo, streak, clean_board, at, serial });
         }
 
-        // A fresh handler holds nothing, so the game does not either: no soft drop it could never let go of.
+        // A fresh handler holds nothing, so the game does not either: no soft drop it could never let go of, nor an
+        // Arcade drop key.
         s.game.set_held_input(HeldInput::default());
-        if s.outcome.is_none() && s.game.soft_drop().is_some() {
+        if s.outcome.is_none() {
             let t = s.game.now();
-            s.game.command(t, Command::SoftDrop(None), &mut ());
+            if s.game.soft_drop().is_some() {
+                s.game.command(t, Command::SoftDrop(None), &mut ());
+            }
+            if fresh.arcade {
+                s.game.command(t, Command::Drop(false), &mut ());
+            }
         }
         s.replay_valid = r.flag()? && mode != ModeId::Taller;
         if s.replay_valid {
             s.replay.events = decode_events(&mut r)?;
         }
+        if carries_outside(engine) {
+            if s.replay_valid {
+                s.replay.outside = decode_outside(&mut r, &s.replay.events)?;
+            }
+            if r.flag()? {
+                return None;
+            }
+        }
+        // (0.3.11 counted the Arcade style of its engine too: that count is read, and left behind)
+        if (s.judge.is_some() || !counts) && !r.is_empty() {
+            let f = Finesse { judged: r.varint32()?, faults: r.varint32()? };
+            let piece = Judge::decode(&mut r)?;
+            if f.faults > f.judged {
+                return None;
+            }
+            if let Some(j) = &mut s.judge {
+                j.resumed(piece, s.game.board());
+                s.stats.finesse = Some(f);
+            }
+        } else {
+            s.judge = None;
+        }
         if !r.is_empty() {
             return None;
         }
         Some(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::settings::{setting_defs, Kind, Scope};
+    use game_core::{Gravity, Rng, SECOND};
+
+    /// A run's settings and options at random, half of its rows at an end of their range: both styles' own but for the
+    /// style, and half turns on (off, the Standard style's 180 key does nothing).
+    fn any_start(rng: &mut Rng) -> Start {
+        let mut settings = Settings::defaults();
+        for d in setting_defs().iter().filter(|d| matches!(d.scope, Scope::Handling | Scope::Rule | Scope::ModeOption))
+        {
+            let (min, max) = match d.kind {
+                Kind::Toggle => (0, 1),
+                Kind::Choice(labels) => (0, labels.len() as u32 - 1),
+                Kind::Number { min, max, .. } => (min, max),
+            };
+            let v = match rng.below(4) {
+                0 => min,
+                1 => max,
+                _ => min + rng.below(max - min + 1),
+            };
+            settings.set(d.id, v);
+        }
+        settings.set(SettingId::ControlStyle, 0);
+        settings.set(SettingId::HalfTurns, 1);
+        // (the coach's program deals its own pieces)
+        let modes: Vec<ModeId> = ModeId::ALL.into_iter().filter(|&m| m != ModeId::Escuela).collect();
+        let mode = modes[rng.below(modes.len() as u32) as usize];
+        let variant = settings.variant(mode);
+        Start { mode, variant, seed: rng.next_u32() as u64, settings, countdown: rng.below(4) == 0 }
+    }
+
+    /// The same run in both styles, the Arcade one's second, under the same keys; its pieces are those `deal` makes of
+    /// the randomizer's.
+    struct Both {
+        runs: [Session; 2],
+        deal: fn(Piece) -> Piece,
+    }
+
+    impl Both {
+        /// Every key and time goes through here: the pieces to come are dealt before `act` can bring one.
+        fn each(&mut self, act: impl Fn(&mut Session)) {
+            for s in &mut self.runs {
+                for i in 0..PREVIEW_MAX {
+                    let p = (self.deal)(s.game.next(i));
+                    s.game.put_next(i, p);
+                }
+                act(s);
+            }
+        }
+
+        fn advance(&mut self, t: Micros) {
+            while let Some(d) = self.runs.iter().filter_map(|s| s.next_deadline()).min().filter(|&d| d < t) {
+                self.each(|s| s.advance(d));
+            }
+            self.each(|s| s.advance(t));
+        }
+    }
+
+    /// How long soft drop may be held from now with no piece coming to rest, whatever moves it sideways: under the time
+    /// it takes to come down to the stack's highest cell, but for three rows the stack may rise.
+    fn soft_in_the_air(s: &Session) -> Option<Micros> {
+        let SoftSpeed::Factor(f) = s.start.settings.handling().soft else { return None };
+        let row = match s.game.timing().gravity {
+            Gravity::Every(g) => g,
+            Gravity::None => SECOND,
+            Gravity::Instant => return None,
+        };
+        let lowest = s.game.active()?.cells().iter().map(|c| c.1).min()?;
+        let rows = lowest - s.game.board().height() as i8 - 3;
+        Some((rows.max(0) as Micros * (row / f as Micros)).min(400 * MS))
+    }
+
+    /// The events of a short run of random keys in each style, and the runs.
+    fn played(seed: u64, keys: &[Action], deal: fn(Piece) -> Piece) -> Both {
+        let mut rng = Rng::new(seed, 13);
+        let start = any_start(&mut rng);
+        let mut arcade = start.clone();
+        arcade.settings.set(SettingId::ControlStyle, 1);
+        let mut b = Both { runs: [start, arcade].map(Session::new), deal };
+        let end = if b.runs[0].start.countdown { SECOND } else { 0 } + (4 + rng.below(20)) as Micros * SECOND;
+        let mut held: Vec<(Micros, Action)> = Vec::new();
+        let mut t = 0;
+        loop {
+            t += if t < end { rng.below(220) as Micros * MS } else { SECOND };
+            held.sort_by_key(|h| h.0);
+            while held.first().is_some_and(|&(up, _)| up <= t) {
+                let (up, a) = held.remove(0);
+                b.advance(up);
+                b.each(|s| s.release(up, a));
+            }
+            b.advance(t);
+            if t >= end + SECOND {
+                return b;
+            }
+            let a = keys[rng.below(keys.len() as u32) as usize];
+            if held.iter().any(|h| h.1 == a) {
+                continue;
+            }
+            let long = if rng.below(3) == 0 { 700 } else { 90 };
+            let mut up = t + (1 + rng.below(long)) as Micros * MS;
+            if a == Action::SoftDrop {
+                let Some(most) = soft_in_the_air(&b.runs[0]).filter(|&m| m > 3 * MS) else { continue };
+                up = up.min(whole_ms(t, 0) + most - 2 * MS);
+            }
+            b.each(|s| s.press(t, a));
+            held.push((up, a));
+        }
+    }
+
+    /// The first event two runs differ by, as `seen` has them, and how many they share.
+    fn same_events(b: &Both, seed: u64, seen: fn(Event) -> Event) -> usize {
+        let [standard, arcade] = &b.runs;
+        let of = |s: &Session| s.heard.iter().map(|&(t, e)| (t, seen(e))).collect::<Vec<_>>();
+        let (x, y) = (of(standard), of(arcade));
+        let differ = (0..x.len().max(y.len())).find(|&i| x.get(i) != y.get(i));
+        assert!(
+            differ.is_none(),
+            "{seed}: Standard {:?}, Arcade {:?}, {:?} {:?}",
+            differ.and_then(|i| x.get(i)),
+            differ.and_then(|i| y.get(i)),
+            standard.start.mode,
+            standard.start.settings.handling(),
+        );
+        let bare = |s: &Session| (Stats { finesse: None, ..s.stats }, s.outcome().map(|o| (o.end, o.time, o.score)));
+        assert_eq!(bare(standard), bare(arcade), "{seed}");
+        assert_eq!(standard.game.board(), arcade.game.board(), "{seed}");
+        x.len()
+    }
+
+    /// `runs` seeds shared out over a few threads: what `run` counts, summed.
+    fn over(runs: u64, run: impl Fn(u64) -> [usize; 4] + Sync) -> [usize; 4] {
+        const THREADS: u64 = 8;
+        std::thread::scope(|sc| {
+            let some = (0..THREADS).map(|k| {
+                let run = &run;
+                sc.spawn(move || (0..runs / THREADS).map(|i| run(i * THREADS + k)).fold([0; 4], add))
+            });
+            some.collect::<Vec<_>>().into_iter().map(|t| t.join().expect("a run differs")).fold([0; 4], add)
+        })
+    }
+
+    fn add(a: [usize; 4], b: [usize; 4]) -> [usize; 4] {
+        core::array::from_fn(|i| a[i] + b[i])
+    }
+
+    fn count(s: &Session, what: fn(&Event) -> bool) -> usize {
+        s.heard.iter().filter(|(_, e)| what(e)).count()
+    }
+
+    /// The Arcade style changes no speed and no delay of the player's (DESIGN.md 6.3): with neither a turn nor a piece
+    /// that comes to rest under a drop key, a run of the O and the I, which enter as the Standard style's do, is the
+    /// Standard style's event for event, whatever the settings.
+    #[test]
+    fn without_a_turn_or_a_drop_an_arcade_run_is_a_standard_run() {
+        use Action::{Hold, Left, Right, SoftDrop};
+        let keys = [Left, Right, Left, Right, Hold, SoftDrop, SoftDrop];
+        let deal = |p: Piece| if (p as u8).is_multiple_of(2) { Piece::O } else { Piece::I };
+        let n = over(10_000, |seed| {
+            let b = played(seed, &keys, deal);
+            let s = &b.runs[1];
+            [
+                same_events(&b, seed, |e| e),
+                count(s, |e| matches!(e, Event::Locked(_))),
+                count(s, |e| matches!(e, Event::Locked(r) if r.lines > 0)),
+                count(s, |e| matches!(e, Event::Fell { soft: true, .. })),
+            ]
+        });
+        std::println!("{n:?} events, locks, clears, soft drop rows");
+        assert!(n[0] > 900_000 && n[1] > 20_000 && n[2] > 100 && n[3] > 80_000, "{n:?}");
+    }
+
+    /// With turns too, on O pieces alone, which no turn moves: the same events, but for which turn it was (the Arcade
+    /// style's 180 key turns left).
+    #[test]
+    fn turning_an_o_an_arcade_run_is_a_standard_run() {
+        use Action::{Hold, Left, Right, Rotate180, RotateCcw, RotateCw, SoftDrop};
+        let keys = [Left, Right, Hold, SoftDrop, RotateCw, RotateCcw, Rotate180];
+        let seen = |e: Event| match e {
+            Event::Rotated { kick, .. } => Event::Rotated { turn: Turn::Cw, kick },
+            Event::Spawned { piece, from_hold, initial_turn } => {
+                Event::Spawned { piece, from_hold, initial_turn: initial_turn.map(|_| Turn::Cw) }
+            }
+            e => e,
+        };
+        let n = over(4_000, |seed| {
+            let b = played(seed, &keys, |_| Piece::O);
+            let s = &b.runs[1];
+            [
+                same_events(&b, seed, seen),
+                count(s, |e| matches!(e, Event::Locked(_))),
+                count(s, |e| matches!(e, Event::Rotated { .. })),
+                count(s, |e| matches!(e, Event::Spawned { initial_turn: Some(_), .. })),
+            ]
+        });
+        std::println!("{n:?} events, locks, turns, turns held into an entry");
+        assert!(n[0] > 300_000 && n[1] > 5_000 && n[2] > 100_000 && n[3] > 1_000, "{n:?}");
+    }
+
+    /// One ordinary press of soft drop locks one Arcade piece, at every level and soft drop factor and over every
+    /// stack: on a piece the drop key has put to rest, or from the moment one enters.
+    #[test]
+    fn one_ordinary_press_locks_one_piece() {
+        let mut presses = 0;
+        for (level, sdf) in (1..=20).flat_map(|l| [1, 10, 20, 40, 41].map(|f| (l, f))) {
+            let mut settings = Settings::defaults();
+            for (id, v) in [(SettingId::ControlStyle, 1), (SettingId::VigiliaStartLevel, level), (SettingId::Sdf, sdf)]
+            {
+                settings.set(id, v);
+            }
+            for (high, first) in [0, 5, 9, 12, 15, 17, 18].into_iter().flat_map(|h| [(h, true), (h, false)]) {
+                let mut board = Board::new();
+                for (x, y) in (2..8).flat_map(|x| (0..high).map(move |y| (x, y))) {
+                    board.set(x, y, game_core::Cell::of(Piece::O));
+                }
+                let seed = (level + sdf) as u64;
+                let start =
+                    Start { mode: ModeId::Vigilia, variant: 0, seed, settings: settings.clone(), countdown: true };
+                let mut s = Session::late_in(ENGINE_VERSION, start, 0, board);
+                let t = SECOND + 20 * MS;
+                if first {
+                    s.press(t - 10 * MS, Action::HardDrop);
+                    s.release(t - 5 * MS, Action::HardDrop);
+                }
+                s.press(t, Action::SoftDrop);
+                s.release(t + PRESS, Action::SoftDrop);
+                let pieces = s.stats().pieces;
+                assert!(pieces == 1 || pieces == 0 && !first, "level {level}, {sdf} x, {high} rows: {pieces} locks");
+                presses += 1;
+            }
+        }
+        assert_eq!(presses, 20 * 5 * 14);
     }
 }

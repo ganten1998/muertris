@@ -10,6 +10,7 @@ use crate::charges::{self, Face, CHARGE_BYTE, CHARGE_CALL, CHARGE_CORNER, CHARGE
 use crate::font;
 use crate::geom::{drawn, Rect};
 use crate::kit;
+use crate::refresh::Grimoire;
 
 /// The limits of a call and of the module (APPS.md, Limits).
 pub const MEMORY_MAX: usize = 48 << 20;
@@ -139,6 +140,8 @@ pub struct HostState {
     /// What the host answers for the kit's metric `REDRAW_MIN` (52): -1 as Grimoire before #542 (its floor is 100
     /// ms), or the host's floor for asked-for passes, which `request_redraw` holds a request to (`redraw_floor`).
     pub redraw_min: i32,
+    /// Which Grimoire it is: what it answers for `KEYS_FAST` (50) and `HOLDS_CLEAN` (53), 1 or -1.
+    pub grimoire: Grimoire,
     /// The app's clock (`clock_ms`), and the wall clock in ms since the epoch (`now`, `now_ms`, the time and date),
     /// at the start of the call.
     pub clock: u32,
@@ -715,6 +718,14 @@ pub fn kit_call(caller: &mut Caller<'_, HostState>, name: &str, args: &[Val]) ->
             // #542 answers)
             if a.i(0) == kit::M_REDRAW_MIN {
                 return i(st.redraw_min);
+            }
+            let since = match a.i(0) {
+                kit::M_KEYS_FAST => Some(Grimoire::KeysFast),
+                kit::M_HOLDS_CLEAN => Some(Grimoire::HoldsClean),
+                _ => None,
+            };
+            if let Some(since) = since {
+                return i(if st.grimoire >= since { 1 } else { -1 });
             }
             i(kit::metric(a.i(0), st.body, bar))
         }

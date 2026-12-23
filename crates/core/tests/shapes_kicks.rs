@@ -90,8 +90,8 @@ fn every_piece_enters_in_the_top_two_visible_rows() {
             assert_eq!(p.spawn(v).1 + n, v as i8, "{p:?}: the box's top is the top visible row");
         }
     }
-    assert_eq!(Piece::T.spawn(VISIBLE_DEFAULT), (3, 17));
-    assert_eq!(Piece::O.spawn(VISIBLE_DEFAULT), (4, 18));
+    assert_eq!(Piece::T.spawn(VISIBLE_DEFAULT), (3, 19));
+    assert_eq!(Piece::O.spawn(VISIBLE_DEFAULT), (4, 20));
 }
 
 /// DESIGN.md 5.2's kick tables, row by row: from, to, offsets.

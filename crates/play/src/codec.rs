@@ -60,6 +60,13 @@ impl<'a> Reader<'a> {
         Some(s)
     }
 
+    /// The bytes left, all of them.
+    pub(crate) fn rest(&mut self) -> &'a [u8] {
+        let s = self.bytes.get(self.pos..).unwrap_or(&[]);
+        self.pos = self.bytes.len();
+        s
+    }
+
     pub(crate) fn u8(&mut self) -> Option<u8> {
         self.take(1).map(|s| s[0])
     }

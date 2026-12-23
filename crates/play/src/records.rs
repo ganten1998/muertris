@@ -1,21 +1,36 @@
-//! Records: one board per (mode, variant, standard or custom), five records each (DESIGN.md 7.8).
+//! Records: one board per (mode, variant, rule set), five records each (DESIGN.md 7.8).
 
 use core::cmp::Ordering;
 
 use alloc::vec::Vec;
 
-use game_core::{ENGINE_VERSION, MS};
+use game_core::{plays, ENGINE_VERSION, MS};
 
 use crate::codec::{put_varint, Reader};
 use crate::modes::{mode, Metric, ModeId};
 use crate::session::Outcome;
 use crate::stats::Stats;
 
+/// Whose board a run counts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RuleSet {
+    /// The Standard style, every rule setting and every option of the mode at its default.
+    Standard,
+    /// The Arcade style, those it leaves to the player at their defaults (DESIGN.md 6.3, 7.10).
+    Arcade,
+    /// Either style with one of them changed.
+    Custom,
+}
+
+impl RuleSet {
+    pub const ALL: [RuleSet; 3] = [RuleSet::Standard, RuleSet::Arcade, RuleSet::Custom];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BoardKey {
     pub mode: ModeId,
     pub variant: u8,
-    pub standard: bool,
+    pub rules: RuleSet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +49,13 @@ pub struct Record {
     pub engine: u16,
     /// Its id in the ReplayStore.
     pub replay: Option<u16>,
+}
+
+impl Record {
+    /// Its replay to watch: None with none kept, or with one of an engine whose runs no longer play.
+    pub fn watchable(&self) -> Option<u16> {
+        self.replay.filter(|_| plays(self.engine))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -76,12 +98,15 @@ impl Records {
             engine,
             replay,
         };
-        let key = BoardKey { mode: outcome.mode, variant: outcome.variant, standard: outcome.standard };
+        let key = BoardKey { mode: outcome.mode, variant: outcome.variant, rules: outcome.rules };
         let at = match self.boards.iter().position(|(k, _)| *k == key) {
             Some(i) => i,
             None => {
-                self.boards.push((key, Vec::new()));
-                self.boards.len() - 1
+                // (the Arcade boards last, as the save's sections come)
+                let first_arcade = self.boards.iter().take_while(|(k, _)| k.rules != RuleSet::Arcade).count();
+                let at = if key.rules == RuleSet::Arcade { self.boards.len() } else { first_arcade };
+                self.boards.insert(at, (key, Vec::new()));
+                at
             }
         };
         let board = &mut self.boards[at].1;
@@ -101,7 +126,7 @@ impl Records {
         copy.insert(outcome, stats, date, None)
     }
 
-    /// Every board, in the order they were first entered.
+    /// Every board, in the order they were first entered, the Arcade style's after the rest.
     pub fn boards(&self) -> impl Iterator<Item = (BoardKey, &[Record])> {
         self.boards.iter().map(|(k, r)| (*k, r.as_slice()))
     }
@@ -132,11 +157,12 @@ impl Records {
         }
     }
 
-    /// The save file's RECORDS section: per board (mode u8, variant u8, standard u8, count u8), then per record a
-    /// length u8 and its fields in Record's order as varints (the replay as 0 for none, else its id + 1).
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-        for (k, records) in &self.boards {
-            out.extend_from_slice(&[k.mode as u8, k.variant, k.standard as u8, records.len() as u8]);
+    /// The save file's RECORDS section, or with `arcade` its RECORDS_ARCADE, the Arcade boards alone: per board (mode
+    /// u8, variant u8, 0 for a custom board else 1, count u8), then per record a length u8 and its fields in Record's
+    /// order as varints (the replay as 0 for none, else its id + 1).
+    pub(crate) fn encode(&self, arcade: bool, out: &mut Vec<u8>) {
+        for (k, records) in self.boards.iter().filter(|(k, _)| (k.rules == RuleSet::Arcade) == arcade) {
+            out.extend_from_slice(&[k.mode as u8, k.variant, (k.rules != RuleSet::Custom) as u8, records.len() as u8]);
             for r in records {
                 let mut f = Vec::new();
                 for v in [
@@ -160,11 +186,11 @@ impl Records {
         }
     }
 
-    /// Reads the RECORDS section. A longer entry from a newer version is read for the fields known; a board of an
-    /// unknown mode is skipped; None when the bytes are damaged.
-    pub(crate) fn decode(bytes: &[u8]) -> Option<Records> {
+    /// Reads one of the two sections. A longer entry from a newer version is read for the fields known; a board of an
+    /// unknown mode is skipped; None, and nothing read, when the bytes are damaged.
+    pub(crate) fn decode(&mut self, arcade: bool, bytes: &[u8]) -> Option<()> {
         let mut r = Reader::new(bytes);
-        let mut out = Records::default();
+        let mut out = self.clone();
         while !r.is_empty() {
             let (m, variant, standard, count) = (r.u8()?, r.u8()?, r.flag()?, r.u8()?);
             let mut records = Vec::new();
@@ -194,12 +220,19 @@ impl Records {
                 continue;
             }
             records.truncate(Self::PER_BOARD);
-            let key = BoardKey { mode: m, variant, standard };
+            let rules = match (arcade, standard) {
+                (false, true) => RuleSet::Standard,
+                (false, false) => RuleSet::Custom,
+                (true, true) => RuleSet::Arcade,
+                (true, false) => continue,
+            };
+            let key = BoardKey { mode: m, variant, rules };
             if !out.boards.iter().any(|(k, _)| *k == key) {
                 out.boards.push((key, records));
             }
         }
-        Some(out)
+        *self = out;
+        Some(())
     }
 }
 
@@ -239,7 +272,7 @@ mod tests {
             score,
             lines,
             grade: grade.map(Grade),
-            standard: true,
+            rules: RuleSet::Standard,
             ranked: end != End::Quit && metric != Metric::None && (metric != Metric::TimeLow || end == End::Goal),
         }
     }
@@ -249,7 +282,7 @@ mod tests {
     }
 
     fn key(m: ModeId, variant: u8) -> BoardKey {
-        BoardKey { mode: m, variant, standard: true }
+        BoardKey { mode: m, variant, rules: RuleSet::Standard }
     }
 
     #[test]
@@ -335,15 +368,17 @@ mod tests {
     }
 
     #[test]
-    fn standard_and_custom_boards_are_apart() {
+    fn the_three_rule_sets_boards_are_apart() {
         let mut r = Records::default();
-        let mut custom = run(ModeId::Carrera, 1, End::Goal, 20, 0, 40, None);
-        custom.standard = false;
-        r.insert(&custom, &stats(), 0, None);
-        r.insert(&run(ModeId::Carrera, 1, End::Goal, 50, 0, 40, None), &stats(), 0, None);
-        assert_eq!(r.best(key(ModeId::Carrera, 1)).map(|x| x.time_ms), Some(50_000));
-        let ck = BoardKey { standard: false, ..key(ModeId::Carrera, 1) };
-        assert_eq!(r.best(ck).map(|x| x.time_ms), Some(20_000));
+        for (rules, secs) in [(RuleSet::Arcade, 30), (RuleSet::Custom, 20), (RuleSet::Standard, 50)] {
+            let run = run(ModeId::Carrera, 1, End::Goal, secs, 0, 40, None);
+            r.insert(&Outcome { rules, ..run }, &stats(), 0, Some(secs as u16));
+            let k = BoardKey { rules, ..key(ModeId::Carrera, 1) };
+            assert_eq!(r.best(k).map(|x| x.time_ms), Some(secs as u32 * 1_000));
+            assert!(r.is_best_replay(secs as u16), "pinned on each");
+        }
+        let order: Vec<RuleSet> = r.boards().map(|(k, _)| k.rules).collect();
+        assert_eq!(order, [RuleSet::Custom, RuleSet::Standard, RuleSet::Arcade]);
         assert_eq!(r.rank_of(&run(ModeId::Carrera, 1, End::Goal, 40, 0, 40, None), &stats(), 1), Some(0));
         assert_eq!(r.board(key(ModeId::Carrera, 1)).len(), 1, "rank_of enters nothing");
     }
@@ -368,24 +403,42 @@ mod tests {
         r.insert(&run(ModeId::Carrera, 1, End::Goal, 50, 0, 40, None), &stats(), 1_700_000_000, Some(3));
         r.insert(&run(ModeId::Catrina, 0, End::Goal, 470, 0, 200, Some(19)), &stats(), 5, None);
         r.insert(&run(ModeId::Vigilia, 1, End::ToppedOut, 900, u64::MAX, 1000, None), &stats(), 6, None);
+        let of = |arcade: bool, bytes: &[u8]| {
+            let mut r = Records::default();
+            r.decode(arcade, bytes).map(|()| r)
+        };
         let mut out = Vec::new();
-        r.encode(&mut out);
-        assert_eq!(Records::decode(&out), Some(r.clone()));
+        r.encode(false, &mut out);
+        assert_eq!(of(false, &out), Some(r.clone()));
+
+        // The Arcade boards are a section of their own, laid out the same; the other's bytes stay as they were.
+        let mut both = r.clone();
+        let arcade = Outcome { rules: RuleSet::Arcade, ..run(ModeId::Carrera, 1, End::Goal, 45, 0, 40, None) };
+        both.insert(&arcade, &stats(), 7, Some(4));
+        let (mut same, mut own) = (Vec::new(), Vec::new());
+        both.encode(false, &mut same);
+        both.encode(true, &mut own);
+        assert_eq!(same, out);
+        let mut back = of(false, &same).unwrap();
+        assert_eq!(back.decode(true, &own[..own.len() - 1]), None);
+        assert_eq!(back, r, "a damaged section is not read in part");
+        assert_eq!(back.decode(true, &own), Some(()));
+        assert_eq!(back, both);
 
         // A newer version's longer entry: one extra field after the known ones.
         let mut one = Records::default();
         one.insert(&run(ModeId::Cripta, 2, End::Goal, 300, 0, 100, None), &stats(), 9, None);
         let mut out = Vec::new();
-        one.encode(&mut out);
+        one.encode(false, &mut out);
         let len = out[4] as usize;
         let mut longer = out[..4].to_vec();
         longer.push(len as u8 + 1);
         longer.extend_from_slice(&out[5..5 + len]);
         longer.push(42);
-        assert_eq!(Records::decode(&longer), Some(one));
+        assert_eq!(of(false, &longer), Some(one));
 
         // A damaged section is refused; a board of an unknown mode is skipped.
-        assert_eq!(Records::decode(&out[..out.len() - 1]), None);
-        assert_eq!(Records::decode(&[99, 0, 1, 0]), Some(Records::default()));
+        assert_eq!(of(false, &out[..out.len() - 1]), None);
+        assert_eq!(of(false, &[99, 0, 1, 0]), Some(Records::default()));
     }
 }

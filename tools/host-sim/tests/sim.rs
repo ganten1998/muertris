@@ -2,7 +2,7 @@
 //! against a sum worked by hand, the limits of a call, the redraw rule, and the host's refreshes (chained and
 //! rested passes, the clean after the pause, the 30th Ui, a refresh queued behind another).
 
-use host_sim::{script, Event, Mode, Options, Refresh, Sim, CALL_FUEL, GRIMOIRE_CALLS, KIT_CALLS};
+use host_sim::{script, Event, Grimoire, Mode, Options, Refresh, Sim, CALL_FUEL, GRIMOIRE_CALLS, KIT_CALLS};
 
 const SIZE: (i32, i32) = (1860, 2480);
 
@@ -676,6 +676,28 @@ fn what_was_refreshed_fast_is_cleaned_a_pause_after() {
         modes(&sim),
         [(Mode::Full, 0), (Mode::Ui, 120), (Mode::Fast, 240), (Mode::Fast, 360), (Mode::Clean, 630)]
     );
+}
+
+/// On a Grimoire that holds the clean (`--holds-clean`), passes 100 ms apart that change nothing hold it for as long as
+/// they come, and it goes out a pause after the last; passes past the pause apart do not hold it. On 2.5.0
+/// (`--keys-fast`) they hold it as on an older one: once.
+#[test]
+fn a_grimoire_that_holds_the_clean_waits_for_the_app_s_passes() {
+    let on = |grimoire, bytes: &[u8]| {
+        let mut sim = Sim::load_with(bytes, Options { grimoire, ..Options::new(SIZE) }).unwrap();
+        sim.launch();
+        sim.run(3_000);
+        let clean = sim.refreshes().filter(|r| r.mode == Mode::Clean).map(|r| r.sent).collect::<Vec<_>>();
+        (clean, sim.calls().filter(|c| c.export == "app_draw").last().unwrap().at)
+    };
+    // (a square that moves three times and stands still for the passes after)
+    let app = animation(4, 16, 100);
+    let ((older, _), (fast, _)) = (on(Grimoire::Older, &app), on(Grimoire::KeysFast, &app));
+    assert!(older[0] < 700 && fast[0] < 1_200, "{older:?} {fast:?}");
+    let (held, last) = on(Grimoire::HoldsClean, &app);
+    assert!(last > 1_800, "{last}");
+    // (a pause after the last tick that waited for it, the one before that pass)
+    assert!(held.len() == 1 && (120..=180).contains(&(held[0] - last)), "{held:?} after {last}");
 }
 
 #[test]

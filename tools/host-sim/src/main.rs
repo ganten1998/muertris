@@ -1,5 +1,6 @@
 //! `host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state]
-//!                [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N] [--redraw-min N]`
+//!                [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N] [--redraw-min N]
+//!                [--keys-fast | --holds-clean]`
 //! `host-sim imports APP.wasm`
 //!
 //! Loads the app as Grimoire's app host does, launches it and runs a script against it (tools/host-sim/scripts/),
@@ -10,16 +11,18 @@
 //! device runs a millisecond, so a call takes fuel / N ms and the app's clock moves through it. `--redraw-min` is
 //! what the host answers for the kit's metric REDRAW_MIN (52) and so its floor for asked-for passes: 50 for the
 //! Supernote port after Grimoire #542, 100 for a Kindle, under 50 for a computer's screen (its refresh: 8 at
-//! 120 Hz); without it the host answers -1 and holds requests to 100 ms, as Grimoire before #542.
+//! 120 Hz); without it the host answers -1 and holds requests to 100 ms, as Grimoire before #542. `--keys-fast` is
+//! Grimoire 2.5.0's loop, where a key's pass is refreshed Fast while the app animates and every pass waits for the
+//! panel; `--holds-clean` one that also holds the clean while the app's next pass is due (Grimoire #651).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use host_sim::{script, Options, Sim};
+use host_sim::{script, Grimoire, Options, Sim};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state] [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N] [--redraw-min N]"
+        "usage: host-sim run APP.wasm [SCRIPT] [--out DIR] [--size WxH] [--status-bar] [--no-storage] [--keep-state] [--setting KEY=VALUE]... [--host-ms N] [--fuel-per-ms N] [--redraw-min N] [--keys-fast | --holds-clean]"
     );
     eprintln!("       host-sim imports APP.wasm");
     ExitCode::from(2)
@@ -86,6 +89,8 @@ fn main() -> ExitCode {
                 Some(n) => opts.redraw_min = n,
                 None => return usage(),
             },
+            "--keys-fast" => opts.grimoire = Grimoire::KeysFast,
+            "--holds-clean" => opts.grimoire = Grimoire::HoldsClean,
             "--status-bar" => opts.status_bar = true,
             "--no-storage" => opts.storage = false,
             "--keep-state" => keep_state = true,

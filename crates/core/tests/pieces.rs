@@ -436,12 +436,12 @@ fn a_piece_over_the_field_ends_the_game_only_locked_wholly_above_it() {
 }
 
 // ---- a piece that enters resting on the stack (the owner, 2026-12-18: "don't immediately lock a piece spawned
-// above line"), on the default field of 20 rows and on the tests' 22, with the default timing (a row a second, a
-// lock delay of 500 ms, 15 move resets)
+// above line"), on engine 6's default field of 20 rows and on the default 22, with the default timing (a row a
+// second, a lock delay of 500 ms, 15 move resets)
 
-/// The fields the pins below run on: the default (20 rows) and the tests' 22.
+/// The fields the pins below run on: engine 6's default (20 rows, 0.3.9 and 0.3.10) and the default, 22.
 fn both_heights() -> [Rules; 2] {
-    [Rules::default(), std_rules()]
+    [Rules { visible_rows: 20, ..Rules::default() }, std_rules()]
 }
 
 /// A stack of `rows` rows from the floor, filled where `row` has `#` (the same row each time).

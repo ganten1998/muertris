@@ -20,6 +20,10 @@ pub const M_LINE_MONO: i32 = 9;
 /// The least time the host lets an app ask for a pass at (Grimoire #542, after `cd1f52b0`): answered by the host's
 /// options (`HostState::redraw_min`), -1 by default as `cd1f52b0` answers it.
 pub const M_REDRAW_MIN: i32 = 52;
+/// Whether a key's pass is refreshed fast while the app animates, and whether the clean waits for the app's next pass:
+/// answered by which Grimoire the options name (`refresh::Grimoire`), -1 on an older one.
+pub const M_KEYS_FAST: i32 = 50;
+pub const M_HOLDS_CLEAN: i32 = 53;
 
 /// Gothic's sizes (KIT.md, Metrics).
 pub const TEXT_BODY: i32 = 44;

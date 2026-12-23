@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use game_core::{MS, SECOND};
 use game_play::modes::ModeId;
-use game_play::records::BoardKey;
+use game_play::records::{BoardKey, RuleSet};
 use game_play::replay::Replay;
 use game_play::save::SaveFile;
 use game_play::session::{End, Session};
@@ -22,7 +22,7 @@ fn race(seed: u64, every_ms: u64) -> Session {
 #[test]
 fn records_keep_the_five_best_runs_and_their_replays() {
     let mut f = SaveFile::new();
-    let key = BoardKey { mode: ModeId::Carrera, variant: 0, standard: true };
+    let key = BoardKey { mode: ModeId::Carrera, variant: 0, rules: RuleSet::Standard };
     let mut times = Vec::new();
     for (i, every) in [90u64, 70, 110, 50, 130, 60, 150, 40].into_iter().enumerate() {
         let s = race(3, every);
@@ -68,19 +68,38 @@ fn a_custom_run_goes_on_the_custom_board_and_a_quit_on_none() {
     let mut s = Session::new(start(ModeId::Carrera, 0, 3, &[(SettingId::Previews, 1)]));
     bot_play(&mut s, 0, 10 * MINUTE, 50 * MS);
     let o = s.outcome().unwrap();
-    assert!(!o.standard && o.ranked);
+    assert!(o.rules == RuleSet::Custom && o.ranked);
     assert_eq!(f.finish_run(&s, 1).rank, Some(0));
-    assert_eq!(f.records.board(BoardKey { mode: ModeId::Carrera, variant: 0, standard: false }).len(), 1);
-    assert!(f.records.board(BoardKey { mode: ModeId::Carrera, variant: 0, standard: true }).is_empty());
+    assert_eq!(f.records.board(BoardKey { mode: ModeId::Carrera, variant: 0, rules: RuleSet::Custom }).len(), 1);
+    assert!(f.records.board(BoardKey { mode: ModeId::Carrera, variant: 0, rules: RuleSet::Standard }).is_empty());
     // A look is not a rule: ghost off stays standard.
     let mut g = Session::new(start(ModeId::Carrera, 0, 3, &[(SettingId::Ghost, 0)]));
     bot_play(&mut g, 0, 10 * MINUTE, 50 * MS);
-    assert!(g.outcome().unwrap().standard);
+    assert_eq!(g.outcome().unwrap().rules, RuleSet::Standard);
+    // The Arcade style has a board of its own, whatever the two rows it decides itself are set to; with another rule
+    // changed its runs are custom too, as the Standard style's are.
+    for (set, rules) in [
+        (
+            vec![(SettingId::ControlStyle, 1), (SettingId::HalfTurns, 0), (SettingId::Kicks, 1), (SettingId::Das, 60)],
+            RuleSet::Arcade,
+        ),
+        (vec![(SettingId::ControlStyle, 1), (SettingId::LockDelay, 900)], RuleSet::Custom),
+    ] {
+        let mut a = Session::new(start(ModeId::Tierra, 0, 3, &set));
+        random_play(&mut a, 3, 10 * MINUTE, true);
+        let (o, mut f) = (a.outcome().expect("it ends"), SaveFile::new());
+        assert_eq!((o.end, o.rules, f.finish_run(&a, 1).rank), (End::ToppedOut, rules, Some(0)));
+        let of = |r: RuleSet, f: &SaveFile| f.records.board(BoardKey { mode: o.mode, variant: 0, rules: r }).len();
+        let back = SaveFile::decode(&f.encode());
+        assert_eq!(RuleSet::ALL.map(|r| of(r, &back)), RuleSet::ALL.map(|r| (r == rules) as usize));
+        let id = f.records.replay_ids().next().expect("its replay is kept");
+        assert!(back.replays.ids().any(|e| e == (id, true)), "and pinned, as every board's best");
+    }
     let mut q = Session::new(start(ModeId::Vela, 0, 3, &[]));
     bot_play(&mut q, 0, 20 * SECOND, 50 * MS);
     q.quit(20 * SECOND);
     assert_eq!(f.finish_run(&q, 2).rank, None);
-    assert!(f.records.board(BoardKey { mode: ModeId::Vela, variant: 0, standard: true }).is_empty());
+    assert!(f.records.board(BoardKey { mode: ModeId::Vela, variant: 0, rules: RuleSet::Standard }).is_empty());
     assert_eq!(f.lifetime.games[ModeId::Carrera as usize], 1);
     assert_eq!(f.lifetime.games[ModeId::Vela as usize], 1);
     assert_eq!(f.lifetime.lines, (s.stats().lines + q.stats().lines) as u64);

@@ -101,8 +101,8 @@ pub fn cmd(g: &mut Game, t: Micros, c: Command, log: &mut Log) -> bool {
     g.command(t, c, log)
 }
 
-/// The rules the tests play by: the defaults, on a field of 22 rows (the default height until 0.3.9), which their
-/// boards, rows and entry places are drawn for.
+/// The rules the tests play by: the defaults, on a field of 22 rows (the default height but in 0.3.9 and 0.3.10),
+/// which their boards, rows and entry places are drawn for.
 pub fn std_rules() -> Rules {
     Rules { visible_rows: 22, ..Rules::default() }
 }
@@ -244,9 +244,11 @@ pub fn random_rules(r: &mut Rng) -> Rules {
         // (the old entry rule too: engine 2's replays still play by it)
         enter_above: chance(r, 70),
         whole_lock_out: false,
+        arcade: false,
     };
     // (and the lock out of any cell above, engines 3 to 5's)
     rules.whole_lock_out = rules.enter_above && chance(r, 60);
+    rules.arcade = chance(r, 25);
     rules
 }
 
@@ -302,6 +304,9 @@ pub fn random_stream(seed: u64, ops: usize) -> Stream {
         g.advance(t, &mut ());
         if g.phase() == game_core::Phase::Falling && chance(&mut r, aim_share) {
             ops_now.extend(aim(&g, well, &mut r).into_iter().map(Op::Cmd));
+        } else if rules.arcade && chance(&mut r, 15) {
+            // (its drop key down or up, and what its soft drop does)
+            ops_now.push(Op::Cmd([Command::Drop(true), Command::Drop(false), Command::Lock][r.below(3) as usize]));
         } else {
             ops_now.push(random_op(&mut r));
         }

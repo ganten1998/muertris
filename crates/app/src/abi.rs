@@ -98,6 +98,11 @@ pub mod metric {
     /// it): 50 on a Grimoire that allows 50 (the Supernote port, Grimoire #542), 100 elsewhere; -1 (an id it does
     /// not have) on an older one, whose floor is 100. `render::pacer::host_floor` reads it.
     pub const REDRAW_MIN: i32 = 52;
+    /// 1 on a Grimoire that holds the clean of this app's fast refreshes back while the app's next pass is due within
+    /// its pause, whether the passes change anything or not (Grimoire #651): play then sends no pulse marks but those
+    /// that start its fast refreshes. -1 (an id it does not have) on one where a pass that changes nothing lets the
+    /// clean out.
+    pub const HOLDS_CLEAN: i32 = 53;
 }
 
 /// The kit's text roles (KIT.md, Text).
@@ -566,6 +571,8 @@ pub struct RecHost {
     /// What `metric(REDRAW_MIN)` answers (-1 by `new`, as an older Grimoire); `request_redraw` holds a request to
     /// the floor it gives (`pacer::host_floor`: the answer from 4 to 100 ms, else 100), as such a host does.
     pub redraw_min: i32,
+    /// What `metric(HOLDS_CLEAN)` answers: 1 on a host whose passes alone hold the clean, else 0 or -1.
+    pub holds_clean: i32,
     /// The theme `metric(THEME)` answers: 0 Gothic, 1 Classic.
     pub theme: i32,
 }
@@ -899,6 +906,7 @@ impl Host for RecHost {
             metric::GRAY_PAPER => 255,
             metric::KEYS_FAST => self.keys_fast,
             metric::REDRAW_MIN => self.redraw_min,
+            metric::HOLDS_CLEAN => self.holds_clean,
             metric::GRAY_MUTED => 100,
             metric::GRAY_DISABLED => 170,
             metric::GRAY_RULE => 140,

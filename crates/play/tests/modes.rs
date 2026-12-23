@@ -4,9 +4,10 @@
 mod common;
 
 use common::*;
-use game_core::{Gravity, Micros, MoveResets, Phase, MS, SECOND};
+use game_core::{Gravity, Micros, MoveResets, Phase, ENGINE_VERSION, MS, SECOND};
 use game_handling::Action;
 use game_play::modes::{ModeId, STANDARD_CURVE};
+use game_play::records::RuleSet;
 use game_play::save::SaveFile;
 use game_play::score;
 use game_play::session::{End, Grade, Session, Status};
@@ -52,7 +53,7 @@ fn vigilia_start_level_is_custom_and_faster() {
     assert_eq!(s.game().timing().gravity, Gravity::Every(STANDARD_CURVE[7]));
     assert_eq!(s.view().hud.lines_goal, None, "endless has no goal");
     s.quit(2 * SECOND);
-    assert!(!s.outcome().unwrap().standard);
+    assert_eq!(s.outcome().unwrap().rules, RuleSet::Custom);
 }
 
 #[test]
@@ -234,7 +235,11 @@ fn cripta_100_rows_keeps_ten_on_the_board() {
 fn catrina_fixes_its_timing_by_section() {
     let mut s =
         Session::new(start(ModeId::Catrina, 0, 12, &[(SettingId::LockDelay, 2000), (SettingId::MoveResets, 31)]));
-    assert!(s.start().settings.is_standard_for(ModeId::Catrina), "the player's delays do not apply here");
+    assert_eq!(
+        s.start().settings.rule_set(ModeId::Catrina, ENGINE_VERSION),
+        RuleSet::Standard,
+        "the player's delays do not apply here"
+    );
     s.advance(SECOND);
     let t0 = *s.game().timing();
     assert_eq!(t0, score::section_timing(0));

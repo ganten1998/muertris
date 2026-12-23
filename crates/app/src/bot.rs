@@ -6,9 +6,10 @@
 //! same code in both, and a run depends only on its seed and its inputs' times, so the script plays the same run
 //! in `host-sim` on `app.wasm`: `make scripts` writes them again after a rules change.
 
-use game_core::{Active, Board, Cell, Rot, COLS, VISIBLE_DEFAULT};
+use game_core::{Active, Board, Cell, Rot, Rules, Turn, COLS, ENGINE_VERSION, VISIBLE_DEFAULT};
 use game_play::finesse::{Move, Step};
 use game_play::modes::ModeId;
+use game_play::records::RuleSet;
 use game_play::session::Status;
 use game_play::settings::{PlayAction, SettingId};
 
@@ -44,10 +45,10 @@ pub enum DrillPlay {
     Drop,
 }
 
-/// A placement the player chose: the rotation and the column of the piece's box.
+/// A placement the player chose: how many right turns from the piece in play, and the column of its box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Place {
-    rot: Rot,
+    turns: usize,
     x: i8,
 }
 
@@ -292,10 +293,10 @@ impl Bot {
             return false;
         }
         let Some(a) = self.active() else { return false };
-        let board = self.session().map(|s| s.view().board.clone()).unwrap_or_default();
-        let target = best(&board, a);
-        let turns = (target.rot.index() + 4 - a.rot.index()) % 4;
-        match turns {
+        let (rules, board) = self.session().map(|s| (*s.game().rules(), s.view().board.clone())).unwrap_or_default();
+        let target = best(&rules, &board, a);
+        match target.turns {
+            n if rules.arcade => (0..n).for_each(|_| self.press(keys::UP)),
             1 => self.press(keys::UP),
             2 => self.press(30),
             3 => self.press(44),
@@ -315,6 +316,9 @@ impl Bot {
             }
         }
         self.press(keys::SPACE);
+        if rules.arcade {
+            self.press(keys::DOWN);
+        }
         if !self.playing() {
             // (the drop ended the run: live play is over, and the checks of it come before the ended board)
             self.live_checks_before_the_last_key();
@@ -364,6 +368,7 @@ impl Bot {
         for (i, &step) in steps.iter().enumerate() {
             if let Step::Move(Move::LeftWall | Move::RightWall) = step {
                 self.down(code(step));
+                // (past DAS)
                 self.run(300);
                 self.up(code(step));
             } else {
@@ -430,13 +435,23 @@ fn weigh(board: &Board, lines: u32) -> f64 {
     -0.51 * sum as f64 + 0.76 * lines as f64 - 0.36 * holes as f64 - 0.18 * bump as f64 - 0.3 * max.max(12) as f64
 }
 
+/// The ways the player may turn `a`: right turns, and the piece turned so. In the Arcade style the turns are the
+/// style's own, until one comes back to `a` (its S, Z and I have two states).
+fn ways(rules: &Rules, a: Active) -> Vec<(usize, Active)> {
+    if rules.arcade {
+        let turned = |b: &Active| Some(rules.turned_in_place(*b, Turn::Cw)).filter(|b| *b != a);
+        return core::iter::successors(Some(a), turned).enumerate().collect();
+    }
+    let turned = |r| Rot::from_index(r).map(|rot| ((rot.index() + 4 - a.rot.index()) % 4, Active { rot, ..a }));
+    (0..4u8).filter_map(turned).collect()
+}
+
 /// Where the player puts a piece: every rotation and column that fits from where it is, dropped straight down.
-fn best(board: &Board, a: Active) -> Place {
-    let mut best = (f64::MIN, Place { rot: a.rot, x: a.x });
-    for r in 0..4u8 {
-        let Some(rot) = Rot::from_index(r) else { continue };
+fn best(rules: &Rules, board: &Board, a: Active) -> Place {
+    let mut best = (f64::MIN, Place { turns: 0, x: a.x });
+    for (turns, turned) in ways(rules, a) {
         for x in -3..COLS as i8 + 1 {
-            let mut p = Active { piece: a.piece, rot, x, y: a.y };
+            let mut p = Active { x, ..turned };
             if !board.fits(&p) {
                 continue;
             }
@@ -453,7 +468,7 @@ fn best(board: &Board, a: Active) -> Place {
             let lines = b.collapse(full) as u32;
             let score = weigh(&b, lines);
             if score > best.0 {
-                best = (score, Place { rot, x });
+                best = (score, Place { turns, x });
             }
         }
     }
@@ -724,7 +739,7 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
     b.press(keys::UP);
     b.press(keys::LEFT);
     assert_eq!(play_variant(&b, ModeId::Carrera), 0);
-    assert!(b.app.save.settings.is_standard_for(ModeId::Carrera));
+    assert_eq!(b.app.save.settings.rule_set(ModeId::Carrera, ENGINE_VERSION), RuleSet::Standard);
     b.focus_last();
     b.begin();
     for _ in 0..5 {
@@ -793,6 +808,7 @@ pub fn scripts() -> Vec<(&'static str, Vec<String>)> {
 
     out.push(("escuela.txt", escuela()));
     out.push(("escuela-program.txt", escuela_program()));
+    out.push(("arcade.txt", arcade()));
     out.push(("gallery.txt", gallery()));
     out.push(("ui.txt", ui()));
     out.push(("finish.txt", finish()));
@@ -882,7 +898,7 @@ fn finish() -> Vec<String> {
     assert_eq!((b.screen(), b.app.mode), (Screen::ModeIntro, ModeId::Carrera));
     b.press(keys::UP);
     b.press(keys::RIGHT);
-    assert!(!b.app.save.settings.is_standard_for(ModeId::Carrera), "a rule changed");
+    assert_eq!(b.app.save.settings.rule_set(ModeId::Carrera, ENGINE_VERSION), RuleSet::Custom, "a rule changed");
     b.focus_last();
     b.press(keys::ENTER);
     assert_eq!(b.screen(), Screen::Play);
@@ -890,7 +906,7 @@ fn finish() -> Vec<String> {
     b.line("mark");
     while b.drop_here() {}
     ended(&mut b, "ended-over-es.png", "results-custom-es.png");
-    assert!(b.app.result.as_ref().is_some_and(|f| !f.outcome.standard));
+    assert!(b.app.result.as_ref().is_some_and(|f| f.outcome.rules == RuleSet::Custom));
     // The results read with keys alone: Down three times, then Up three times (on the small window, Down goes from
     // the result's page to Again's, then on; Up comes back to the result).
     for k in 1..=3 {
@@ -1160,6 +1176,92 @@ fn escuela() -> Vec<String> {
     b.focus(4);
     b.press(keys::ENTER);
     b.expect("closed");
+    b.script
+}
+
+/// The Arcade style (DESIGN.md 6.3): chosen on the Handling page; Rules, which says the two things it decides; a level
+/// climb played in it for four levels; its board on the records page; and the coach's first drills in it,
+/// with a relaunch between two.
+fn arcade() -> Vec<String> {
+    let mut b = Bot::new("The Arcade style: its settings, a climb played in it, its records, and the coach in it.");
+    open_page(&mut b, 0);
+    focus_setting(&mut b, SettingId::ControlStyle);
+    b.press(keys::RIGHT);
+    b.run(400);
+    b.expect("text~ Arcade: its own turns");
+    b.png("arcade-handling.png");
+    b.press(keys::BACKSPACE);
+    b.run(400);
+    b.focus(1);
+    b.press(keys::ENTER);
+    b.run(400);
+    // (the row after the two)
+    focus_setting(&mut b, SettingId::Randomizer);
+    b.run(400);
+    b.expect("text~ Kicks: a column right");
+    b.png("arcade-rules.png");
+    back_to_title(&mut b);
+    b.intro(ModeId::Vigilia as usize);
+    b.expect("text~ Arcade rules");
+    b.png("arcade-intro.png");
+    b.focus_last();
+    b.begin();
+    for _ in 0..4 {
+        assert!(b.piece());
+    }
+    b.wait_piece();
+    b.run(300);
+    b.png("arcade-play.png");
+    while b.level() < 5 {
+        assert!(b.piece(), "the climb ended at level {}", b.level());
+    }
+    b.live_checks();
+    b.expect("status~ level=5");
+    // (given up: hard drop alone, and each piece waits on the floor for its lock)
+    b.line("mark");
+    while b.drop_here() {}
+    b.await_results();
+    b.expect("text~ Arcade rules");
+    b.png("arcade-results.png");
+    // (Records from the last item up: on a small screen the words are a page of their own, a press more on the way down)
+    b.focus_last();
+    b.press(keys::DOWN);
+    b.press(keys::UP);
+    b.press(keys::ENTER);
+    b.run(400);
+    assert_eq!((b.screen(), b.app.board.rules), (Screen::Records, RuleSet::Arcade));
+    b.png("arcade-records.png");
+    back_to_title(&mut b);
+    b.intro(ModeId::Escuela as usize);
+    // (there and back: on a small screen the intro's words are pages of their own, over its Start)
+    b.press(keys::UP);
+    b.press(keys::UP);
+    b.run(400);
+    b.expect("text~ from drill 1/162");
+    b.png("arcade-escuela-intro.png");
+    b.focus_last();
+    b.press(keys::DOWN);
+    b.press(keys::DOWN);
+    b.begin();
+    b.png("arcade-escuela.png");
+    for how in [DrillPlay::Fewest, DrillPlay::Fewest, DrillPlay::Extra, DrillPlay::Fewest, DrillPlay::Pad] {
+        assert!(b.drill(how));
+    }
+    b.expect("status~ drills=5 fewest=4");
+    b.live_checks();
+    b.press(keys::F1);
+    b.run(400);
+    b.relaunch();
+    b.focus(0);
+    b.press(keys::ENTER);
+    b.run(400);
+    b.press(keys::F1);
+    b.run(1_000);
+    b.line("mark");
+    assert!(b.drill(DrillPlay::Fewest));
+    b.expect("status~ drills=6 fewest=5");
+    b.live_checks();
+    b.quit();
     b.script
 }
 
@@ -1596,7 +1698,7 @@ fn gallery() -> Vec<String> {
     assert_eq!(b.app.lang, game_play::i18n::Lang::En);
     // (looking changed nothing: every rule is still standard)
     for m in ModeId::ALL {
-        assert!(b.app.save.settings.is_standard_for(m), "{m:?}");
+        assert_eq!(b.app.save.settings.rule_set(m, ENGINE_VERSION), RuleSet::Standard, "{m:?}");
     }
     b.press(keys::BACKSPACE);
     b.run(400);

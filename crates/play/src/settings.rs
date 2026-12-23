@@ -3,12 +3,13 @@
 
 use alloc::vec::Vec;
 
-use game_core::{first_height, Kicks, Randomizer, Rules, SpinRule, ENGINE_VERSION, MS};
+use game_core::{first_height, turns_arcade, Kicks, Randomizer, Rules, SpinRule, ENGINE_VERSION, MS};
 use game_handling::{Action, HandlingConfig, SoftSpeed};
 
 use crate::codec::{put_u16, put_varint, Reader};
 use crate::i18n::{Lang, TextId};
 use crate::modes::{mode, variant_setting, ModeId};
+use crate::records::RuleSet;
 
 /// Everything bindable in play: the eight game actions, then the app's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -175,6 +176,8 @@ pub enum SettingId {
     Wallpaper = 45,
     ScreenBorder = 46,
     NextSize = 47,
+    /// Finesse in every mode, shown (0.3.11, DESIGN.md 7.14).
+    Finesse = 48,
     Pace = 50,
     CleanEvery = 51,
     Pulse = 52,
@@ -237,6 +240,7 @@ impl SettingId {
             45 => Wallpaper,
             46 => ScreenBorder,
             47 => NextSize,
+            48 => Finesse,
             50 => Pace,
             51 => CleanEvery,
             52 => Pulse,
@@ -261,7 +265,13 @@ impl SettingId {
         })
     }
 
-    /// The settings that hold a mode's variant: remembered on the intro page, ignored by `is_standard_for`.
+    /// The settings the Arcade style decides itself, its turns' (DESIGN.md 6.3): its runs read neither, and the
+    /// player's own values wait for the Standard style. Every other one is the player's in both.
+    pub const fn set_by_arcade(self) -> bool {
+        matches!(self, SettingId::HalfTurns | SettingId::Kicks)
+    }
+
+    /// The settings that hold a mode's variant: remembered on the intro page, ignored by `rule_set`.
     const fn is_variant(self) -> bool {
         matches!(
             self,
@@ -362,13 +372,26 @@ const fn choice(labels: &'static [TextId]) -> Kind {
     Kind::Choice(labels)
 }
 
-// (Arcade, 0.3.4: the hard drop key drops without locking; soft drop locks a piece on the stack)
+// (Arcade, 0.3.4: the hard drop key drops without locking; soft drop locks a piece on the stack. Since engine 9 it has
+// its own turns and kicks too: `SettingId::set_by_arcade`)
 const CONTROL_STYLES: Kind = choice(&[TextId::C_STANDARD, TextId::C_ARCADE]);
 const KICKS: Kind = choice(&[TextId::C_KICKS_STANDARD, TextId::C_KICKS_NONE]);
 const RANDOMIZERS: Kind = choice(&[TextId::C_BAG7, TextId::C_BAG14, TextId::C_CLASSIC]);
 const TWISTS: Kind = choice(&[TextId::C_T_PIECE, TextId::C_ALL_PIECES, TextId::OFF]);
-// (0 was 22 rows, the default until 0.3.9: a save at the default takes the new one, 20; 22 moved to the end)
-const HEIGHTS: Kind = choice(&[TextId::C_20_ROWS, TextId::C_24_ROWS, TextId::C_22_ROWS]);
+// (engine 7, 0.3.11: 22 rows first again, the default, and 24. Engine 6, 0.3.9 and 0.3.10, offered 20, 24 and 22 rows:
+// its replays and suspended runs keep their choice (`decode_values_of`, `rules_of`), and a save written then is
+// carried over once, 20 rows to 22 (save.rs, HEIGHT_MARK))
+const HEIGHTS: Kind = choice(&[TextId::C_22_ROWS, TextId::C_24_ROWS]);
+
+/// How many choices the height setting had in the runs of `engine`: three up to engine 6 (engine 6's 20, 24 and 22
+/// rows; an older engine's 22 and 24 read the third as 22 rows too), two from engine 7 (22 and 24).
+pub(crate) const fn height_choices(engine: u16) -> u32 {
+    if engine <= 6 {
+        3
+    } else {
+        2
+    }
+}
 const GHOSTS: Kind = choice(&[TextId::C_OUTLINE, TextId::C_DOTS, TextId::C_CORNERS]);
 // (0 was Solid, the old default: a save at the default takes the new one; Solid moved to the end)
 // (the fourth was Calavera until 0.3.0: a save holding it reads as Symbols, which took its number)
@@ -390,6 +413,8 @@ const WALLPAPERS: Kind = choice(&[
 ]);
 // (the judge's top three of the border takes, in the judge's order; the owner may make another the default)
 const BORDERS: Kind = choice(&[TextId::C_NO_BORDER, TextId::C_VERJA, TextId::C_CATEDRAL, TextId::C_TRACERIA]);
+const FINESSE_SHOWN: Kind =
+    choice(&[TextId::C_FINESSE_BOTH, TextId::C_FINESSE_PERCENT, TextId::C_FINESSE_FAULTS, TextId::OFF]);
 const CLEANS: Kind = choice(&[TextId::C_PAUSES_ONLY, TextId::C_EVERY_10, TextId::C_EVERY_20, TextId::C_EVERY_40]);
 const LANGS: Kind = choice(&[TextId::C_ENGLISH, TextId::C_SPANISH]);
 const CURVES: Kind = choice(&[TextId::C_STANDARD, TextId::C_GENTLE, TextId::C_STEEP]);
@@ -405,7 +430,7 @@ const DIG_ROWS: Kind = choice(&[TextId::V_10_ROWS, TextId::V_18_ROWS, TextId::V_
 const PACES: Kind = choice(&[TextId::V_GENTLE_PACE, TextId::V_STANDARD_PACE, TextId::V_FIERCE_PACE]);
 
 /// The number of settings.
-const DEF_COUNT: usize = 56;
+const DEF_COUNT: usize = 57;
 
 static DEFS: [SettingDef; DEF_COUNT] = {
     use Page as P;
@@ -480,6 +505,9 @@ static DEFS: [SettingDef; DEF_COUNT] = {
         def(I::Wallpaper, L, S::Look, WALLPAPERS, 1, X::S_WALLPAPER, X::H_WALLPAPER),
         // (the menus' screen border, Verja by default: DESIGN.md 8.8)
         def(I::ScreenBorder, L, S::Look, BORDERS, 1, X::S_SCREEN_BORDER, X::H_SCREEN_BORDER),
+        // (finesse in every mode, 0.3.11: the clean percent and the faults by default, the owner's ask of 2026-12-21;
+        // the watcher's choice, which no replay or suspended run carries: DESIGN.md 7.14)
+        def(I::Finesse, L, S::Look, FINESSE_SHOWN, 0, X::S_FINESSE, X::H_FINESSE),
         // (50 needs a host whose floor for asked-for passes allows it; the app holds the pace to that floor, so 50
         // on a host that holds requests to 100 plays as 100: DESIGN.md 8.5. Any whole pace from 50 to 400 is typed
         // in: the pacer works at every one)
@@ -717,6 +745,26 @@ pub enum Border {
     Traceria,
 }
 
+/// What the play screen and the results show of finesse in every mode (DESIGN.md 7.14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinesseShown {
+    /// The clean percent and the faults (the default).
+    PercentAndFaults,
+    Percent,
+    Faults,
+    Off,
+}
+
+impl FinesseShown {
+    pub const fn percent(self) -> bool {
+        matches!(self, FinesseShown::PercentAndFaults | FinesseShown::Percent)
+    }
+
+    pub const fn faults(self) -> bool {
+        matches!(self, FinesseShown::PercentAndFaults | FinesseShown::Faults)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grid {
     None,
@@ -747,6 +795,7 @@ pub struct Looks {
     pub hold_size: HoldSize,
     pub hold_place: HoldPlace,
     pub next_size: NextSize,
+    pub finesse: FinesseShown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -823,8 +872,8 @@ impl Settings {
         }
     }
 
-    /// The Arcade control style: the hard drop key drops without locking, and soft drop held locks a piece on the
-    /// stack at once.
+    /// The Arcade control style: its own turns, and what the two drop keys do (DESIGN.md 6.3); in engines 4 to 7, the
+    /// two keys alone.
     pub fn arcade(&self) -> bool {
         self.get(SettingId::ControlStyle) == 1
     }
@@ -835,8 +884,8 @@ impl Settings {
     }
 
     /// The rules these settings give a run of `engine` (its own entry and lock out rules aside: `Session::
-    /// with_engine`): the height setting's first choice was 22 rows until engine 6, so a replay of an older engine
-    /// keeps its field.
+    /// with_engine`): the height setting's first choice is `first_height(engine)`, 20 rows in engine 6 and 22 in
+    /// every other, and its third (engine 6's alone) 22 rows, so a replay of an older engine keeps its field.
     pub fn rules_of(&self, engine: u16) -> Rules {
         Rules {
             visible_rows: match self.get(SettingId::FieldHeight) {
@@ -863,7 +912,9 @@ impl Settings {
             // of an older engine is played by its own rules: `Session::with_engine`)
             enter_above: true,
             whole_lock_out: true,
+            arcade: turns_arcade(engine) && self.arcade(),
         }
+        .settled()
     }
 
     pub fn looks(&self) -> Looks {
@@ -915,6 +966,12 @@ impl Settings {
                 3 => NextSize::BoardCell,
                 _ => NextSize::Standard,
             },
+            finesse: match self.get(SettingId::Finesse) {
+                1 => FinesseShown::Percent,
+                2 => FinesseShown::Faults,
+                3 => FinesseShown::Off,
+                _ => FinesseShown::PercentAndFaults,
+            },
         }
     }
 
@@ -956,16 +1013,23 @@ impl Settings {
         }
     }
 
-    /// Every Rule setting at its default and every option of `mode` (but the variant) at its default.
-    pub fn is_standard_for(&self, mode_id: ModeId) -> bool {
+    /// Whose board a run of `mode` in `engine` counts on by these settings: Custom unless every Rule setting the mode
+    /// and the control style leave to the player, and every option of the mode (but the variant), is at its default.
+    /// (The Arcade style of engines 4 to 7 changed no rule: its runs count as the Standard style's.)
+    pub fn rule_set(&self, mode_id: ModeId, engine: u16) -> RuleSet {
         let info = mode(mode_id);
+        let arcade = turns_arcade(engine) && self.arcade();
         let rules_default = setting_defs()
             .iter()
-            .filter(|d| d.scope == Scope::Rule && !info.fixed.contains(&d.id))
+            .filter(|d| d.scope == Scope::Rule && !info.fixed.contains(&d.id) && !(arcade && d.id.set_by_arcade()))
             .all(|d| self.get(d.id) == d.default);
         let options_default =
             info.options.iter().filter(|id| !id.is_variant()).all(|&id| self.get(id) == setting_def(id).default);
-        rules_default && options_default
+        match (rules_default && options_default, arcade) {
+            (false, _) => RuleSet::Custom,
+            (true, true) => RuleSet::Arcade,
+            (true, false) => RuleSet::Standard,
+        }
     }
 
     /// The variant last chosen on the mode's intro page (its variant setting), or the mode's only variant.
@@ -994,9 +1058,11 @@ impl Settings {
         s
     }
 
-    /// Every setting of a page back to its default (the "Reset this page" row).
+    /// Every setting of a page back to its default (the "Reset this page" row), but for those the Arcade style
+    /// decides while it is chosen: the page shows no value of theirs, so the reset says nothing of them.
     pub fn reset_page(&mut self, page: Page) {
-        for d in setting_defs().iter().filter(|d| d.page == page) {
+        let arcade = self.arcade();
+        for d in setting_defs().iter().filter(|d| d.page == page && !(arcade && d.id.set_by_arcade())) {
             self.values[d.id as usize] = d.default;
         }
     }
@@ -1004,12 +1070,12 @@ impl Settings {
     /// The values as (id, value) pairs, in table order: the save file's and the replay header's form.
     /// With `changed_only`, only those away from their default, and the handling values always: a replay or a
     /// suspended run then plays with the handling it was played with whatever the defaults become (they changed
-    /// in 0.2.1; `replay_base` reads what was written before).
+    /// in 0.2.1; `replay_base` reads what was written before). Never Finesse there: what it shows is the
+    /// watcher's choice, and a replay's bytes are what they were before it (DESIGN.md 7.14).
     pub(crate) fn encode_values(&self, out: &mut Vec<u8>, changed_only: bool) {
-        let rows: Vec<&SettingDef> = setting_defs()
-            .iter()
-            .filter(|d| !changed_only || d.scope == Scope::Handling || self.get(d.id) != d.default)
-            .collect();
+        let carried =
+            |d: &SettingDef| d.scope == Scope::Handling || (self.get(d.id) != d.default && d.id != SettingId::Finesse);
+        let rows: Vec<&SettingDef> = setting_defs().iter().filter(|d| !changed_only || carried(d)).collect();
         put_varint(out, rows.len() as u64);
         for d in rows {
             out.push(d.id as u8);
@@ -1019,13 +1085,24 @@ impl Settings {
 
     /// Reads `encode_values` onto these settings: unknown ids are skipped, values are clamped, missing ids keep
     /// what they had. None when the bytes are damaged.
+    #[cfg(test)]
     pub(crate) fn decode_values(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        self.decode_values_of(r, ENGINE_VERSION)
+    }
+
+    /// `decode_values` for a replay or a suspended run of `engine`: its field height is clamped to the choices its
+    /// engine had (`height_choices`), so an engine 6 run at 22 rows (its third choice) keeps them.
+    pub(crate) fn decode_values_of(&mut self, r: &mut Reader<'_>, engine: u16) -> Option<()> {
         let n = r.varint()?;
         for _ in 0..n {
             let id = r.u8()?;
-            let v = r.varint()?;
-            if let Some(id) = SettingId::from_u8(id) {
-                self.set(id, v.min(u32::MAX as u64) as u32);
+            let v = r.varint()?.min(u32::MAX as u64) as u32;
+            match SettingId::from_u8(id) {
+                Some(SettingId::FieldHeight) => {
+                    self.values[SettingId::FieldHeight as usize] = v.min(height_choices(engine) - 1)
+                }
+                Some(id) => self.set(id, v),
+                None => {}
             }
         }
         Some(())
@@ -1088,12 +1165,12 @@ mod tests {
         assert_eq!(s.handling(), h);
         assert_eq!(Settings::replay_base().handling(), HandlingConfig::default());
         assert_eq!(s.rules(), Rules::default());
-        assert!(s.is_standard_for(ModeId::Carrera));
+        assert_eq!(s.rule_set(ModeId::Carrera, ENGINE_VERSION), RuleSet::Standard);
         s.set(SettingId::Das, 9);
         assert_eq!(s.get(SettingId::Das), 50);
         s.set(SettingId::Kicks, 7);
         assert_eq!(s.get(SettingId::Kicks), 1);
-        assert!(!s.is_standard_for(ModeId::Carrera));
+        assert_eq!(s.rule_set(ModeId::Carrera, ENGINE_VERSION), RuleSet::Custom);
     }
 
     /// Screen pace goes down to 50 (for a host whose floor allows it: the app holds the pace to the host's floor);
@@ -1287,21 +1364,63 @@ mod tests {
         s.set(SettingId::Wallpaper, 0);
         s.set(SettingId::ScreenBorder, 2);
         for m in ModeId::ALL {
-            assert!(s.is_standard_for(m), "{m:?}");
+            assert_eq!(s.rule_set(m, ENGINE_VERSION), RuleSet::Standard, "{m:?}");
         }
         // Previews and field height are rules: they move a run to the custom board.
         s.set(SettingId::Previews, 3);
-        assert!(!s.is_standard_for(ModeId::Carrera));
+        assert_eq!(s.rule_set(ModeId::Carrera, ENGINE_VERSION), RuleSet::Custom);
         s.set(SettingId::Previews, 5);
         // The expert trial sets its own delays, so the player's do not make its runs custom.
         s.set(SettingId::LockDelay, 300);
-        assert!(s.is_standard_for(ModeId::Catrina));
-        assert!(!s.is_standard_for(ModeId::Vigilia));
+        assert_eq!(s.rule_set(ModeId::Catrina, ENGINE_VERSION), RuleSet::Standard);
+        assert_eq!(s.rule_set(ModeId::Vigilia, ENGINE_VERSION), RuleSet::Custom);
         s.set(SettingId::LockDelay, 500);
         // A mode's own option counts only for that mode.
         s.set(SettingId::VigiliaStartLevel, 5);
-        assert!(!s.is_standard_for(ModeId::Vigilia));
-        assert!(s.is_standard_for(ModeId::Carrera));
+        assert_eq!(s.rule_set(ModeId::Vigilia, ENGINE_VERSION), RuleSet::Custom);
+        assert_eq!(s.rule_set(ModeId::Carrera, ENGINE_VERSION), RuleSet::Standard);
+    }
+
+    #[test]
+    fn the_arcade_styles_own_rows_make_no_run_custom() {
+        let mut s = Settings::defaults();
+        s.set(SettingId::ControlStyle, 1);
+        // (the rows the style decides, away from their defaults)
+        let own: Vec<&SettingDef> = setting_defs().iter().filter(|d| d.id.set_by_arcade()).collect();
+        assert_eq!(own.len(), 2);
+        for d in own {
+            s.set(d.id, 1 - d.default);
+            assert_ne!(s.get(d.id), d.default, "{:?}", d.id);
+        }
+        let mut plain = Settings::defaults();
+        plain.set(SettingId::ControlStyle, 1);
+        assert_eq!(s.rules(), plain.rules());
+        for m in ModeId::ALL {
+            assert_eq!(s.rule_set(m, ENGINE_VERSION), RuleSet::Arcade, "{m:?}");
+            // (the old Arcade had the Standard style's turns, and counted on its boards)
+            assert_eq!(plain.rule_set(m, 7), RuleSet::Standard, "{m:?}");
+        }
+        assert_eq!(s.rule_set(ModeId::Vigilia, 7), RuleSet::Custom);
+        // Every other rule is the player's, and makes an Arcade run custom where it makes a Standard one.
+        for d in setting_defs().iter().filter(|d| !d.id.set_by_arcade() && d.id != SettingId::ControlStyle) {
+            let mut t = s.clone();
+            t.set(
+                d.id,
+                if d.stepped(d.default, true, false) != d.default { d.stepped(d.default, true, false) } else { 0 },
+            );
+            assert_ne!(t.get(d.id), d.default, "{:?}", d.id);
+            let mut standard = Settings::defaults();
+            standard.set(d.id, t.get(d.id));
+            for m in ModeId::ALL {
+                let custom = |s: &Settings| s.rule_set(m, ENGINE_VERSION) == RuleSet::Custom;
+                assert_eq!(custom(&t), custom(&standard), "{m:?} {:?}", d.id);
+            }
+        }
+        s.set(SettingId::VigiliaStartLevel, 5);
+        assert_eq!(s.rule_set(ModeId::Vigilia, ENGINE_VERSION), RuleSet::Custom);
+        // The player's own two are there again in the Standard style.
+        s.set(SettingId::ControlStyle, 0);
+        assert_eq!(s.rule_set(ModeId::Carrera, ENGINE_VERSION), RuleSet::Custom);
     }
 
     #[test]
@@ -1404,6 +1523,41 @@ mod tests {
     }
 
     #[test]
+    fn finesse_is_the_watchers_look_and_no_run_carries_it() {
+        let mut s = Settings::defaults();
+        assert_eq!(s.looks().finesse, FinesseShown::PercentAndFaults, "on by default, both numbers");
+        for (v, f) in [(1, FinesseShown::Percent), (2, FinesseShown::Faults), (3, FinesseShown::Off)] {
+            s.set(SettingId::Finesse, v);
+            assert_eq!(s.looks().finesse, f);
+        }
+        assert!(FinesseShown::PercentAndFaults.percent() && FinesseShown::PercentAndFaults.faults());
+        assert!(FinesseShown::Percent.percent() && !FinesseShown::Percent.faults());
+        assert!(!FinesseShown::Faults.percent() && FinesseShown::Faults.faults());
+        assert!(!FinesseShown::Off.percent() && !FinesseShown::Off.faults());
+        let d = setting_def(SettingId::Finesse);
+        assert_eq!((d.page, d.scope, d.default), (Page::Looks, Scope::Look, 0));
+        // (the last row of the Looks page: no row before it moves)
+        let looks: Vec<SettingId> = setting_defs().iter().filter(|d| d.page == Page::Looks).map(|d| d.id).collect();
+        assert_eq!(looks.last(), Some(&SettingId::Finesse));
+        assert_eq!(s.rule_set(ModeId::Vigilia, ENGINE_VERSION), RuleSet::Standard, "a Look: no record's board");
+        // A replay's header and a suspended run leave it out: their bytes are the defaults'.
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        s.encode_values(&mut a, true);
+        Settings::defaults().encode_values(&mut b, true);
+        assert_eq!(a, b);
+        // The save keeps it; a save written before it (no id 48) reads the default.
+        let mut all = Vec::new();
+        s.encode_values(&mut all, false);
+        let mut back = Settings::defaults();
+        back.decode_values(&mut Reader::new(&all)).unwrap();
+        assert_eq!(back.get(SettingId::Finesse), 3);
+        let older = [1, SettingId::Skin as u8, 2];
+        let mut back = Settings::defaults();
+        back.decode_values(&mut Reader::new(&older)).unwrap();
+        assert_eq!(back.looks().finesse, FinesseShown::PercentAndFaults);
+    }
+
+    #[test]
     fn a_page_resets_alone() {
         let mut s = Settings::defaults();
         s.set(SettingId::Das, 90);
@@ -1411,6 +1565,21 @@ mod tests {
         s.reset_page(Page::Handling);
         assert_eq!(s.get(SettingId::Das), DAS_DEFAULT_MS);
         assert_eq!(s.get(SettingId::Skin), 1);
+        // (with the Arcade style, what it decides keeps the player's own value; the style itself goes back)
+        for d in setting_defs().iter().filter(|d| d.id.set_by_arcade()) {
+            let other = if d.default == 0 { 1 } else { d.default - 1 };
+            for page in [Page::Handling, Page::Rules] {
+                let mut s = Settings::defaults();
+                s.set(d.id, other);
+                s.set(SettingId::ControlStyle, 1);
+                s.set(SettingId::Previews, 3);
+                let mine = s.get(d.id);
+                assert_ne!(mine, d.default, "{:?}", d.id);
+                s.reset_page(page);
+                assert_eq!((s.get(d.id), s.arcade()), (mine, page == Page::Rules), "{:?}", d.id);
+                assert_eq!(s.get(SettingId::Previews) == 3, page == Page::Handling);
+            }
+        }
     }
 
     #[test]

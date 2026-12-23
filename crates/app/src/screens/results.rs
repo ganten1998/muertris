@@ -2,13 +2,14 @@
 //! place, and Again (also R and Enter), Watch replay, Records, Menu.
 
 use game_play::modes::{mode, Metric};
-use game_play::records::BoardKey;
+use game_play::records::{BoardKey, RuleSet};
 use game_play::replay::Replay;
 use game_play::session::{End, Outcome};
 use game_play::stats::Stats;
 
 use crate::abi::Host;
 use crate::render::digits::Num;
+use crate::screens::modes::rules_line;
 use crate::screens::records::grade_words;
 use crate::screens::{play, records, Screen};
 use crate::text::{text, Str};
@@ -95,6 +96,19 @@ fn stat_lines(app: &App, f: &Finished) -> String {
     v.push(format!("{} {}", text(l, Str::Pieces).to_lowercase(), s.pieces));
     v.push(format!("{} {}", text(l, Str::StatPps).to_lowercase(), Num::hundredths(s.pps_x100()).as_str()));
     v.push(format!("{} {}", text(l, Str::StatKpp).to_lowercase(), Num::hundredths(s.kpp_x100()).as_str()));
+    // (finesse as Looks > Finesse says, and of how many pieces: not every one is judged, DESIGN.md 7.14)
+    if let Some(fin) = s.finesse {
+        let shown = app.save.settings.looks().finesse;
+        let of = format!("{} {}", text(l, Str::Of), fin.judged);
+        if shown.percent() {
+            let p = fin.clean_percent().map_or_else(|| "-".to_string(), |p| format!("{p}% {of}"));
+            v.push(format!("{} {}", text(l, Str::StatFinesse).to_lowercase(), p));
+        }
+        if shown.faults() {
+            let n = if shown.percent() { fin.faults.to_string() } else { format!("{} {of}", fin.faults) };
+            v.push(format!("{} {}", text(l, Str::StatFaults).to_lowercase(), n));
+        }
+    }
     if s.score > 0 {
         v.push(format!("{} {}", text(l, Str::StatScore).to_lowercase(), s.score));
     }
@@ -139,8 +153,8 @@ pub fn items(app: &App) -> Vec<Item> {
         Some(k) => v.push(Item::note(format!("{}{}", text(l, Str::Rank), k + 1)).centred()),
         None => {}
     }
-    if !f.outcome.standard {
-        v.push(Item::small(text(l, Str::CustomRules)).centred());
+    if f.outcome.rules != RuleSet::Standard && mode(f.outcome.mode).metric != Metric::None {
+        v.push(Item::small(text(l, rules_line(f.outcome.rules))).centred());
     }
     v.push(Item::small(stat_lines(app, f)).centred());
     // (the four buttons last: Again, Watch replay, Records, Menu)
@@ -183,7 +197,7 @@ pub fn on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
         }
         Ev::Act(RECORDS) => {
             let o = &f.outcome;
-            app.board = BoardKey { mode: o.mode, variant: o.variant, standard: o.standard };
+            app.board = BoardKey { mode: o.mode, variant: o.variant, rules: o.rules };
             app.records_from = Screen::Results;
             app.go(Screen::Records);
             1

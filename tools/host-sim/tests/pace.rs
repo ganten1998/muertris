@@ -3,9 +3,12 @@
 //! `scripts/pace.txt` on a host whose floor for asked-for passes is 50, on one whose floor is 100, and on an older
 //! one that answers -1. On the first the passes come a frame of 50 ms on (60 with the loop's 30 ms wake) and the
 //! board goes in passes 60 ms apart; on the others a run at pace 50 is the run at pace 100, call for call and refresh
-//! for refresh. At the default pace a host whose floor is 50 changes nothing.
+//! for refresh. At the default pace a host whose floor is 50 changes nothing. And a run with quiet stretches on a
+//! Grimoire that holds the clean (metric HOLDS_CLEAN): no pulse marks but those that start the chain, nothing cleaned.
 
-use host_sim::{script, CallReport, Event, Options, Sim};
+use game_play::save::SaveFile;
+use game_play::settings::SettingId;
+use host_sim::{script, CallReport, Event, Grimoire, Mode, Options, Sim};
 
 const SIZE: (i32, i32) = (1860, 2480);
 const PACE: &str = include_str!("../scripts/pace.txt");
@@ -41,11 +44,22 @@ fn mark_line(script: &str) -> usize {
 
 /// Runs `script` on a host that answers `redraw_min` for the metric REDRAW_MIN; the events from its first mark on.
 fn run(bytes: &[u8], script: &str, redraw_min: i32) -> Vec<Event> {
-    let mut sim = Sim::load_with(bytes, Options { redraw_min, ..Options::new(SIZE) }).unwrap();
+    run_with(bytes, script, Options { redraw_min, ..Options::new(SIZE) })
+}
+
+fn run_with(bytes: &[u8], script: &str, opts: Options) -> Vec<Event> {
+    run_from(bytes, script, opts, Vec::new())
+}
+
+/// (`state`: the save the app opens, empty for none)
+fn run_from(bytes: &[u8], script: &str, opts: Options, state: Vec<u8>) -> Vec<Event> {
+    let host = format!("{} {:?}", opts.redraw_min, opts.grimoire);
+    let mut sim = Sim::load_with(bytes, opts).unwrap();
+    sim.state_mut().state = state;
     sim.launch();
     let out = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/sim-test"));
     if let Err(e) = script::run(&mut sim, script, out) {
-        panic!("host {redraw_min}: {e}");
+        panic!("host {host}: {e}");
     }
     let from = mark_line(script);
     sim.events
@@ -181,4 +195,152 @@ fn the_default_pace_runs_the_same_on_a_host_whose_floor_is_50() {
     for (k, (a, b)) in fifty.iter().zip(&older).enumerate() {
         assert_eq!(a, b, "event {k}");
     }
+}
+
+/// A Vigilia run played by hand with quiet stretches, where only a fall changes anything (`no_clock`).
+const QUIET: &str = "draw
+press 28
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1300
+expect status~ phase=playing
+mark
+key 105 down
+run 400
+key 105 up
+press 57
+run 3000
+press 45
+press 106
+press 57
+run 3000
+expect status~ phase=playing
+expect fast-only
+expect no-queue
+stop
+";
+
+/// From the title into Practice (Taller), as its page opens.
+const TO_PRACTICE: &str = "draw
+press 28
+run 400
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+press 108
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 2500
+expect status~ phase=playing
+";
+
+/// The save of a player who shows no clock and no pace, with Keep the board fast on or off.
+fn no_clock(keep_fast: bool) -> Vec<u8> {
+    let mut save = SaveFile::new();
+    save.settings.set(SettingId::ShowTime, 0);
+    save.settings.set(SettingId::ShowPps, 0);
+    save.settings.set(SettingId::Pulse, u32::from(keep_fast));
+    save.encode()
+}
+
+/// On a Grimoire that holds the clean while the run's passes come, play sends no mark from its first piece on, is
+/// refreshed Fast alone (the script expects it) and is the game an older host plays. On 2.5.0, which does not hold it,
+/// a mark goes in every pass that sends nothing.
+#[test]
+#[ignore = "needs the app built from this tree: make sim"]
+fn a_grimoire_that_holds_the_clean_is_sent_no_marks_in_play() {
+    let Some(bytes) = built() else { return };
+    let no_clock = no_clock(true);
+    let on = |grimoire| {
+        let events = run_from(&bytes, QUIET, Options { grimoire, ..Options::new(SIZE) }, no_clock.clone());
+        let marks = events
+            .iter()
+            .filter(|e| matches!(e, Event::Refresh(r, _) if r.mode == Mode::Fast && (r.rect.w, r.rect.h) == (4, 4)))
+            .count();
+        let passes = play_passes(&events);
+        let pulses = passes.iter().filter(|c| c.status.contains(" sent=pulse ")).count();
+        assert_eq!(marks, pulses, "a pulse is a refresh of its mark alone");
+        let end = passes.last().unwrap().status.clone();
+        let end = end.split(' ').filter(|f| f.starts_with("lines=") || f.starts_with("pieces=")).collect::<Vec<_>>();
+        (pulses, end.join(" "))
+    };
+    let (held, fast) = (on(Grimoire::HoldsClean), on(Grimoire::KeysFast));
+    assert_eq!(held.0, 0, "no mark in play");
+    assert!(fast.0 > 5, "{} marks on 2.5.0", fast.0);
+    assert_eq!(held.1, fast.1);
+    assert_eq!(held.1, on(Grimoire::Older).1);
+}
+
+/// A Grimoire that holds the clean lets it go after 10 s without a change. A run of six minutes, a key every half
+/// second but for twenty seconds in it and at its end, is not cleaned in play all the same, for a mark goes every
+/// nine seconds where nothing changes. There are no others.
+#[test]
+#[ignore = "needs the app built from this tree: make sim"]
+fn a_long_run_with_still_moments_is_not_cleaned_in_play() {
+    let Some(bytes) = built() else { return };
+    for slow in [(0, 0), (8, 25_000)] {
+        let opts =
+            Options { grimoire: Grimoire::HoldsClean, host_ms: slow.0, fuel_per_ms: slow.1, ..Options::new(SIZE) };
+        let mut sim = Sim::load_with(&bytes, opts).unwrap();
+        // (practice with no gravity, so nothing at all changes where no key comes)
+        let mut save = SaveFile::decode(&no_clock(true));
+        save.settings.set(SettingId::TallerGravity, 0);
+        sim.state_mut().state = save.encode();
+        sim.launch();
+        let out = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/sim-test"));
+        script::run(&mut sim, TO_PRACTICE, out).unwrap_or_else(|e| panic!("{slow:?}: {e}"));
+        let start = sim.now();
+        let from = sim.events.len();
+        while sim.now() - start < 360_000 {
+            let t = sim.now() - start;
+            // (the piece from side to side, and a rest of the player's)
+            if (100_000..120_000).contains(&t) {
+                sim.run(500);
+                continue;
+            }
+            let code = if t % 8_000 < 4_000 { 105 } else { 106 };
+            sim.key(code, 0, true);
+            sim.run(40);
+            sim.key(code, 0, false);
+            sim.run(440);
+        }
+        let still = sim.now();
+        sim.run(20_000);
+        assert!(sim.status().contains("phase=playing"), "{}", sim.status());
+        let refreshes: Vec<_> = sim.events[from..]
+            .iter()
+            .filter_map(|e| if let Event::Refresh(r, _) = e { Some(*r) } else { None })
+            .collect();
+        let cleans: Vec<u64> = refreshes.iter().filter(|r| r.mode != Mode::Fast).map(|r| r.sent - start).collect();
+        assert_eq!(cleans, [] as [u64; 0], "{slow:?}: refreshed other than fast at (ms)");
+        let marks = |from: u64, to: u64| {
+            refreshes.iter().filter(|r| (r.rect.w, r.rect.h) == (4, 4) && (from..to).contains(&r.sent)).count()
+        };
+        assert_eq!(marks(start, still), 2, "{slow:?}");
+    }
+}
+
+/// "Keep the board fast" off: the quiet stretches are cleaned on a Grimoire that holds the clean too, because the run
+/// asks once for a pass past the host's pause; with it on, none is.
+#[test]
+#[ignore = "needs the app built from this tree: make sim"]
+fn with_keep_the_board_fast_off_a_held_clean_still_goes_out_in_play() {
+    let Some(bytes) = built() else { return };
+    let quiet = QUIET.replace("expect fast-only\n", "").replace("expect no-queue\n", "");
+    let cleans = |grimoire, keep_fast| {
+        let events = run_from(&bytes, &quiet, Options { grimoire, ..Options::new(SIZE) }, no_clock(keep_fast));
+        events.iter().filter(|e| matches!(e, Event::Refresh(r, _) if r.mode == Mode::Clean)).count()
+    };
+    assert_eq!(cleans(Grimoire::HoldsClean, true), 0);
+    let (held, fast) = (cleans(Grimoire::HoldsClean, false), cleans(Grimoire::KeysFast, false));
+    assert!(held > 0 && fast > 0, "{held} cleans, {fast} on 2.5.0");
 }

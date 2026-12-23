@@ -72,8 +72,8 @@ strings! {
         se acortan. Gana un grado del 1 al 18, y el título de Catrina.";
     TIERRA_DESC: "Survival: rubble rises from below, faster and faster. Last as long as you can.",
         "Supervivencia: los escombros suben desde abajo, cada vez más rápido. Aguanta todo lo que puedas.";
-    TALLER_DESC: "Practice: every setting applies. Choose the gravity and the rubble, undo a piece. No records.",
-        "Práctica: se aplican todos los ajustes. Elige la gravedad y los escombros, deshaz una pieza. Sin récords.";
+    TALLER_DESC: "Practice by your own settings. Choose the gravity and the rubble, undo a piece. No records.",
+        "Práctica con tus propios ajustes. Elige la gravedad y los escombros, deshaz una pieza. Sin récords.";
     ESCUELA_DESC: "Finesse coach: learn the fewest keys for every spot.",
         "Entrenador de finesse: aprende las teclas justas para cada lugar.";
 
@@ -111,14 +111,14 @@ strings! {
     H_ARR: "Time between slides while a direction is held, in frames of a 60th of a second. Instant sends the piece to the wall.",
         "Tiempo entre deslizamientos al mantener una dirección, en fotogramas de 1/60 de segundo. Instantáneo lleva la pieza a la pared.";
     S_SDF: "Soft drop factor", "Factor de caída suave";
-    H_SDF: "How many times faster than gravity a soft drop falls. Instant goes to the floor without locking.",
-        "Cuántas veces más rápido que la gravedad baja la caída suave. Instantáneo llega al suelo sin fijar.";
+    H_SDF: "How many times faster than gravity a soft drop falls. Instant goes to the floor at once; only the Arcade style locks it there.",
+        "Cuántas veces más rápido que la gravedad baja la caída suave. Instantáneo llega al suelo enseguida; solo el estilo Arcade fija ahí la pieza.";
     S_DCD: "DCD", "DCD";
     H_DCD: "After a rotation, a hold or a new piece, sliding waits this long, in frames of a 60th of a second.",
         "Tras una rotación, un guardado o una pieza nueva, el deslizamiento espera este tiempo, en fotogramas de 1/60 de segundo.";
     S_CONTROL_STYLE: "Control style", "Estilo de control";
-    H_CONTROL_STYLE: "Arcade: hard drop takes the piece down without locking it, and soft drop locks a piece that rests on the stack.",
-        "Arcade: la caída fuerte baja la pieza sin fijarla, y la caída suave fija una pieza que descansa sobre la pila.";
+    H_CONTROL_STYLE: "Arcade: its own turns and kicks. Hard drop takes a piece down without locking it; soft drop locks it. Your speeds and delays stay yours.",
+        "Arcade: sus propias rotaciones y rebotes. La caída fuerte baja la pieza sin fijarla; la caída suave la fija. Tus velocidades y retardos siguen siendo tuyos.";
     S_LOCK_DELAY: "Lock delay", "Retardo de fijación";
     H_LOCK_DELAY: "How long a piece rests on the stack before it locks.",
         "Cuánto descansa una pieza sobre la pila antes de fijarse.";
@@ -192,6 +192,13 @@ strings! {
          las demás. Si no caben todas en su columna, las últimas se dibujan más pequeñas.";
     S_WALLPAPER: "Wallpaper", "Textura de fondo";
     H_WALLPAPER: "A quiet pattern around the menus.", "Un dibujo discreto alrededor de los menús.";
+    S_FINESSE: "Finesse", "Finesse";
+    H_FINESSE: "Pieces dropped straight into place are judged: clean with the fewest keys that put them there, a \
+                fault with more. Shows the share of clean pieces, the faults, or both. Not judged: twists, pieces \
+                slid under a ledge, and pieces too fast or too near the stack for those keys.",
+        "Las piezas que caen rectas a su lugar se juzgan: limpias con las teclas justas para ponerlas ahí, un fallo \
+         con más. Muestra la parte de piezas limpias, los fallos o ambos. No se juzgan los giros, las piezas metidas \
+         bajo un saliente ni las que van demasiado rápido o demasiado cerca de la pila para esas teclas.";
     S_SCREEN_BORDER: "Screen border", "Borde de pantalla";
     H_SCREEN_BORDER: "An ornate border around the menus: an iron gate, a cathedral's windows and columns, or stone \
                       tracery.",
@@ -258,7 +265,6 @@ strings! {
     C_ARCADE: "Arcade", "Arcade";
     C_T_PIECE: "T piece", "Pieza T";
     C_ALL_PIECES: "All pieces", "Todas las piezas";
-    C_20_ROWS: "20 rows", "20 filas";
     C_22_ROWS: "22 rows", "22 filas";
     C_24_ROWS: "24 rows", "24 filas";
     C_OUTLINE: "Outline", "Contorno";
@@ -285,6 +291,9 @@ strings! {
     C_TALAVERA: "Talavera tiles", "Azulejos de Talavera";
     C_PETALS: "Petals", "Pétalos";
     // (the screen borders keep the names of their takes in both languages, as the modes do)
+    C_FINESSE_BOTH: "Percent and faults", "Porcentaje y fallos";
+    C_FINESSE_PERCENT: "Percent", "Porcentaje";
+    C_FINESSE_FAULTS: "Faults", "Fallos";
     C_NO_BORDER: "None", "Ninguno";
     C_VERJA: "Verja", "Verja";
     C_CATEDRAL: "Catedral", "Catedral";

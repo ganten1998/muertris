@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use game_core::{Micros, Piece, MS, SECOND};
+use game_core::{Micros, Piece, Rules, MS, SECOND};
 use game_handling::Action;
 use game_play::finesse::{self, Drill, Move, Program, ProgramKind, Step, SPOTS};
 use game_play::modes::ModeId;
@@ -169,17 +169,32 @@ fn the_arcade_style_drops_then_locks_with_soft_drop() {
     held(&mut s, t, Action::Left);
     tap(&mut s, t + 400 * MS, Action::HardDrop);
     // (dropped, not locked: the drill is still in play)
-    assert!(s.coach().unwrap().done.is_empty());
+    s.advance(t + 440 * MS);
+    assert!(s.game().grounded() && s.coach().unwrap().done.is_empty());
     tap(&mut s, t + 450 * MS, Action::SoftDrop);
+    s.advance(t + 500 * MS);
     assert_eq!(last(&s), Drill { spot: 0, keys: 3, fewest: 3, right_spot: true });
-    // The drop and the lock delay's wait: a key fewer than shown, correct too.
-    let t = t + SECOND;
+    // Soft drop held alone: the piece falls at its speed, and locks as it lands. A key fewer, right too.
+    let mut t = t + SECOND;
     tap(&mut s, t, Action::Left);
     tap(&mut s, t + 50 * MS, Action::Left);
-    tap(&mut s, t + 100 * MS, Action::HardDrop);
-    s.advance(t + SECOND);
+    t += 100 * MS;
+    s.press(t, Action::SoftDrop);
+    while s.coach().unwrap().done.len() < 2 {
+        t += 10 * MS;
+        s.advance(t);
+    }
+    s.release(t, Action::SoftDrop);
+    assert_eq!(last(&s), Drill { spot: 1, keys: 3, fewest: 3, right_spot: true });
+    // The drop key and the wait on the floor, half a second: right too.
+    let t = t + SECOND;
+    tap(&mut s, t, Action::Left);
+    tap(&mut s, t + 50 * MS, Action::HardDrop);
+    s.advance(t + 500 * MS);
+    assert_eq!(s.coach().unwrap().done.len(), 2);
+    s.advance(t + 600 * MS);
     let d = last(&s);
-    assert_eq!(d, Drill { spot: 1, keys: 3, fewest: 4, right_spot: true });
+    assert_eq!(d, Drill { spot: 2, keys: 2, fewest: 2, right_spot: true });
     assert!(d.correct());
 }
 
@@ -237,21 +252,36 @@ fn a_program_comes_before_the_first_piece_and_the_last_drill_ends_the_run() {
 
 #[test]
 fn a_suspended_coach_resumes_mid_program_and_counts_on() {
-    let mut s = coach(&[]);
-    let t = SECOND + 100 * MS;
-    held(&mut s, t, Action::Left);
-    tap(&mut s, t + 400 * MS, Action::HardDrop);
-    tap(&mut s, t + 500 * MS, Action::Left);
-    s.release_all(t + 600 * MS);
-    let bytes = s.encode();
-    let mut r = Session::decode(&bytes).expect("resumes");
-    assert_eq!(r.coach(), s.coach());
-    assert_eq!(r.view().coach, s.view().coach);
-    assert_eq!(r.view().active, s.view().active);
-    // (the tap before the suspension counts with the one after it)
-    tap(&mut r, t + 700 * MS, Action::Left);
-    tap(&mut r, t + 800 * MS, Action::HardDrop);
-    assert_eq!(last(&r), Drill { spot: 1, keys: 3, fewest: 3, right_spot: true });
+    for style in [0, 1] {
+        let mut s = coach(&[(SettingId::ControlStyle, style)]);
+        // (the drop key's lock: at once, or by soft drop after it in the Arcade style)
+        let (drop, dropped): (fn(&mut Session, Micros), u8) = if style == 0 {
+            (|s, t| tap(s, t, Action::HardDrop), 1)
+        } else {
+            let both = |s: &mut Session, t| {
+                tap(s, t, Action::HardDrop);
+                tap(s, t + 40 * MS, Action::SoftDrop);
+            };
+            (both, 2)
+        };
+        let t = SECOND + 100 * MS;
+        s.press(t, Action::Left);
+        s.release(t + 400 * MS, Action::Left);
+        drop(&mut s, t + 450 * MS);
+        let t = t + 2 * SECOND;
+        tap(&mut s, t, Action::Left);
+        s.release_all(t + 100 * MS);
+        let bytes = s.encode();
+        let mut r = Session::decode(&bytes).expect("resumes");
+        assert_eq!(r.coach(), s.coach());
+        assert_eq!(r.view().coach, s.view().coach);
+        assert_eq!(r.view().active, s.view().active);
+        // (the tap before the suspension counts with the one after it)
+        tap(&mut r, t + 200 * MS, Action::Left);
+        drop(&mut r, t + 300 * MS);
+        let keys = 2 + dropped;
+        assert_eq!(last(&r), Drill { spot: 1, keys, fewest: keys, right_spot: true });
+    }
 }
 
 #[test]
@@ -268,17 +298,48 @@ fn the_save_keeps_the_book_and_the_next_program_follows_it() {
     s.quit(t + SECOND);
     f.finish_run(&s, 1);
     assert_eq!(f.lifetime.games[ModeId::Escuela as usize], 1);
-    let book = f.coach.book(true);
+    let rules = *s.game().rules();
+    let book = f.coach.book(&rules);
     assert_eq!((book.next, book.misses(1), book.weak()), (3, 1, vec![1]));
-    assert!(f.coach.book(false).next == 0, "half turns off keeps its own book");
+    for other in [Rules { half_turns: false, ..rules }, Rules { arcade: true, ..rules }] {
+        assert_eq!(f.coach.book(&other).next, 0, "half turns off and the Arcade style keep their own");
+    }
     // Kept in the file.
     let g = SaveFile::decode(&f.encode());
     assert_eq!(g.coach, f.coach);
     // The next run goes on from the fourth place.
-    let p = Program::next_for(g.coach.book(true), 9);
+    let p = Program::next_for(g.coach.book(&rules), 9);
     assert_eq!((p.kind, p.drills.first()), (ProgramKind::Default { from: 3 }, Some(&3)));
     let mut s = Session::new(start(ModeId::Escuela, 0, 7, &[]));
     assert!(s.set_program(p));
     s.advance(SECOND);
     assert_eq!(s.view().coach.unwrap().target.unwrap().0, finesse::spot(3).unwrap().1);
+}
+
+/// With soft drop at Instant the press that locks an Arcade drill is done with: the next drill's piece waits where it
+/// enters, as it would with the key up, until soft drop is pressed again, on a second key too.
+#[test]
+fn at_instant_a_soft_drop_held_past_a_lock_leaves_the_next_drill_alone() {
+    use Action::{HardDrop, Left, SoftDrop};
+    let mut s = coach(&[(SettingId::ControlStyle, 1), (SettingId::Sdf, 41)]);
+    let entry = s.view().active.map(|a| a.cells());
+    let t = SECOND + 10 * MS;
+    let done = |s: &Session| s.coach().unwrap().done.len();
+    s.press(t, SoftDrop);
+    s.advance(t + SECOND);
+    assert_eq!((done(&s), s.view().active.map(|a| a.cells())), (1, entry), "locked, and the next is where it enters");
+    // The drop key takes it down, and the key held since before locks nothing: the lock delay does.
+    tap(&mut s, t + SECOND, HardDrop);
+    assert!(s.game().grounded() && done(&s) == 1);
+    s.advance(t + 2 * SECOND);
+    assert_eq!((done(&s), last(&s).keys), (2, 1));
+    // A second key on soft drop is a press again: it takes the next one down and locks it, one key.
+    held(&mut s, t + 2 * SECOND, Left);
+    s.press(t + 3 * SECOND, SoftDrop);
+    assert_eq!((done(&s), last(&s).keys), (3, 2));
+    s.release(t + 3 * SECOND + 50 * MS, SoftDrop);
+    s.release(t + 3 * SECOND + 60 * MS, SoftDrop);
+    // Let go and pressed once more it works as ever.
+    tap(&mut s, t + 4 * SECOND, SoftDrop);
+    assert_eq!((done(&s), last(&s).keys), (4, 1));
 }

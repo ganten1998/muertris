@@ -1,9 +1,11 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "tools/*"]
+# (Python, no crate)
+exclude = ["tools/arcade-model"]
 
 [workspace.package]
-version = "0.3.10"
+version = "0.3.15"
 edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.97"
