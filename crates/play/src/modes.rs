@@ -171,7 +171,7 @@ static MODES: [ModeInfo; 9] = [
         options: &[SettingId::EscuelaGravity],
         // (no hold: each drill is the piece shown; the program deals the pieces; no ghost: the place's outline is
         // what the piece is read against)
-        fixed: &[SettingId::Hold, SettingId::InitialHold, SettingId::Randomizer, SettingId::Ghost],
+        fixed: &[SettingId::Hold, SettingId::InitialHold, SettingId::Randomizer, SettingId::Ghost, SettingId::Finesse],
     },
 ];
 

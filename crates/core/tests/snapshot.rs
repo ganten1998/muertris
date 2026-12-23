@@ -64,7 +64,8 @@ fn a_snapshot_restores_the_same_game_in_every_phase() {
     let mut phases = [0u32; 6];
     for g in &games {
         let b = bytes(g);
-        assert_eq!(b.len(), LEN, "one fixed layout");
+        // (an Arcade game's ends with a byte more: whether its drop key works)
+        assert_eq!(b.len(), LEN + g.rules().arcade as usize, "one fixed layout");
         let back = Game::decode(&b).expect("decodes");
         assert_eq!(&back, g);
         assert_eq!(bytes(&back), b);
@@ -106,8 +107,8 @@ fn a_restored_game_plays_on_exactly_as_the_original() {
 #[test]
 fn damaged_snapshots_are_refused() {
     let games = sample_games();
-    let falling =
-        games.iter().find(|g| g.phase() == Phase::Falling && g.hold().is_some() && g.rules().whole_lock_out).unwrap();
+    let new = |g: &Game| g.rules().whole_lock_out && !g.rules().arcade;
+    let falling = games.iter().find(|g| g.phase() == Phase::Falling && g.hold().is_some() && new(g)).unwrap();
     let good = bytes(falling);
     assert!(Game::decode(&good).is_some());
     let refused = |what: &str, change: &dyn Fn(&mut Vec<u8>)| {
@@ -117,7 +118,8 @@ fn damaged_snapshots_are_refused() {
     };
     refused("nothing", &|b| b.clear());
     refused("the version before", &|b| b[0] = 1);
-    refused("another version", &|b| b[0] = 5);
+    refused("an Arcade game's version", &|b| b[0] = 5);
+    refused("another version", &|b| b[0] = 6);
     refused("a trailing byte", &|b| b.push(0));
     for n in 0..LEN {
         assert!(Game::decode(&good[..n]).is_none(), "cut at {n}");
@@ -200,7 +202,7 @@ fn whatever_decode_accepts_is_canonical_and_plays_safely() {
         let g = &games[i % games.len()];
         let mut b = bytes(g);
         for _ in 0..1 + r.below(3) {
-            let at = r.below(LEN as u32) as usize;
+            let at = r.below(b.len() as u32) as usize;
             b[at] = if r.below(2) == 0 { r.next_u32() as u8 } else { b[at] ^ (1 << r.below(8)) };
         }
         let Some(mut h) = Game::decode(&b) else { continue };

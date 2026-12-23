@@ -4,6 +4,7 @@
 
 use game_core::{Piece, PREVIEW_MAX};
 use game_play::modes::ModeId;
+use game_play::records::RuleSet;
 use game_play::session::{Session, Start};
 use game_play::settings::{PlayAction, SettingId, Settings};
 
@@ -924,6 +925,11 @@ struct Pass {
 /// floor (`RecHost`); a pass takes no time here, and the panel holds nothing back. Plays `keys` (ms from now, code,
 /// down) for `ms`.
 fn host_loop(r: &mut Rig, ms: i64, keys: &[(i64, u16, bool)]) -> Vec<Pass> {
+    host_loop_with(r, ms, keys, |_| {})
+}
+
+/// `host_loop`, with a look (`see`) at the game after each pass.
+fn host_loop_with(r: &mut Rig, ms: i64, keys: &[(i64, u16, bool)], mut see: impl FnMut(&Rig)) -> Vec<Pass> {
     const POLL_MS: i64 = 30;
     let start = r.h.clock;
     let mut due = r.h.redraw.map(|a| start + a as i64);
@@ -949,6 +955,7 @@ fn host_loop(r: &mut Rig, ms: i64, keys: &[(i64, u16, bool)]) -> Vec<Pass> {
             due = if answers { asked } else { [due, asked].into_iter().flatten().min() };
             let status = r.h.status_line.clone();
             out.push(Pass { at: now, status, asked: r.h.redraw, commands: r.h.commands.clone(), keyed: owed });
+            see(r);
         }
         wake = now + POLL_MS;
     }
@@ -1071,6 +1078,308 @@ fn pace_50_plays_as_100_on_a_host_whose_floor_is_100() {
     }
 }
 
+/// Taps, turns, drops, and two holds past DAS (each way), from a run's first pass on: (ms, code, down), in order.
+fn a_few_pieces() -> Vec<(i64, u16, bool)> {
+    let tap = |at: i64, code: u16| [(at, code, true), (at + 40, code, false)];
+    let hold = |at: i64, code: u16, ms: i64| [(at, code, true), (at + ms, code, false)];
+    let mut keys: Vec<(i64, u16, bool)> = [
+        tap(1_510, keys::LEFT),
+        tap(1_690, keys::UP),
+        hold(1_830, keys::LEFT, 330),
+        tap(2_300, keys::SPACE),
+        hold(2_470, keys::RIGHT, 300),
+        tap(2_900, keys::SPACE),
+        tap(3_010, keys::RIGHT),
+        tap(3_120, keys::RIGHT),
+        hold(3_300, keys::DOWN, 500),
+        tap(3_950, keys::SPACE),
+    ]
+    .concat();
+    keys.sort_by_key(|k| k.0);
+    keys
+}
+
+/// What each pass of a new run of the first mode sent through `a_few_pieces` and after, a letter each: (a)ll,
+/// (b)oard, (p)iece, (n)otice, ne(x)t, (h)old, (s)tats, p(u)lse, and `.` for nothing.
+fn sent_letters(r: &mut Rig) -> String {
+    from_title_to_play(r);
+    let first = r.status_field("sent");
+    let passes = host_loop(r, 5_500, &a_few_pieces());
+    std::iter::once(first.as_str())
+        .chain(passes.iter().map(|p| sent_of(&p.status)))
+        .map(|s| match s {
+            "still" => '.',
+            "next" => 'x',
+            "pulse" => 'u',
+            s => s.chars().next().unwrap_or('?'),
+        })
+        .collect()
+}
+
+/// A host whose metric HOLDS_CLEAN answers no is played to as 0.3.13 played to it, pass for pass: these are the passes
+/// 0.3.13 sent there, by whether the host draws a key's pass fast and by Screen pace.
+#[test]
+fn a_host_that_does_not_hold_the_clean_gets_the_passes_it_always_got() {
+    for (keys_fast, pace, want) in [
+        (-1, 200, "auuuuuubxuuubububsubxbsubxbsbsbsbxbsususubsusu"),
+        (-1, 100, "auuuuuubxuuubbubbsubbbxsbbbxbbbbbbsxsssssbssss"),
+        (1, 200, "auuuuuubxuuupup.up.bsupxp.sbsp.p.p.xbsbsbp.xsususubsusu"),
+        (1, 100, "auuuuuubxuuupup.up.bsupxp.bssp.p.p.xbbbbbp.sxsssssbssss"),
+    ] {
+        for holds in [-1, 0] {
+            let mut r = Rig::new(1860, 2480);
+            r.h.keys_fast = keys_fast;
+            r.h.holds_clean = holds;
+            r.app.save.settings.set(SettingId::Pace, pace);
+            assert_eq!(sent_letters(&mut r), want, "keys fast {keys_fast}, pace {pace}, answer {holds}");
+        }
+    }
+}
+
+/// A Grimoire that holds the clean while the app's next pass is due (metric HOLDS_CLEAN answers 1, as one that draws a
+/// key's pass fast): two marks start the chain, and then nothing pulses while the passes come, however long nothing
+/// changes. The passes that send something are the others' own.
+#[test]
+fn on_a_host_that_holds_the_clean_marks_only_start_the_chain() {
+    for pace in [100, 200] {
+        let rig = |holds: i32| {
+            let mut r = Rig::new(1860, 2480);
+            r.h.keys_fast = 1;
+            r.h.holds_clean = holds;
+            r.app.save.settings.set(SettingId::Pace, pace);
+            r
+        };
+        let (was, now) = (sent_letters(&mut rig(-1)), sent_letters(&mut rig(1)));
+        // (the whole screen, a settle, and the countdown's first two asked-for passes)
+        assert!(now.starts_with("auu"), "{now}");
+        assert_eq!(now.matches('u').count(), 2, "{now}");
+        assert!(was.matches('u').count() > 10, "{was}");
+        // Ten seconds on with no key: still the two.
+        let mut r = rig(1);
+        r.app.save.settings.set(SettingId::ShowTime, 0);
+        sent_letters(&mut r);
+        let marks = r.app.run.as_ref().unwrap().pacer.marks;
+        let passes = host_loop(&mut r, 10_000, &[]);
+        assert!(passes.len() > 80 && passes.iter().all(|p| p.asked == Some(100)), "the run asks as it always did");
+        assert_eq!(r.app.run.as_ref().unwrap().pacer.marks, marks);
+        // A pause cleans the screen; the resumed run starts its chain again.
+        r.press(keys::F1);
+        r.pass();
+        r.advance(1_000);
+        r.press(keys::F1);
+        assert_eq!(r.status_field("sent"), "all");
+        let sent: Vec<String> = host_loop(&mut r, 3_000, &[]).iter().map(|p| sent_of(&p.status).to_string()).collect();
+        assert_eq!(sent[0], "pulse", "{sent:?}");
+        assert!(sent.iter().filter(|s| *s == "pulse").count() <= 2, "{sent:?}");
+    }
+}
+
+/// A direction held past DAS slides the piece, and no key brings the pass that shows it. At a Screen pace above a frame
+/// on a host that holds the clean, that pass sends the board at once, as a key's does; where the host's floor allows it,
+/// it comes as the direction charges. At pace 100, or on any other host, the slide waits its turn as it always did.
+/// (How late it may be: a frame and the loop's wake, or a floor of 50 and the wake.)
+#[test]
+fn a_slide_is_shown_at_once_at_a_pace_above_a_frame_on_a_host_that_holds_the_clean() {
+    let das = i64::from(game_play::settings::Settings::defaults().get(SettingId::Das));
+    for (holds, pace, floor, late) in [
+        (1, 200, -1, Some(120)),
+        (1, 200, 50, Some(80)),
+        (1, 150, -1, Some(120)),
+        (1, 100, -1, None),
+        (1, 100, 50, None),
+        (1, 50, 50, None),
+        (-1, 200, -1, None),
+        (0, 200, 50, None),
+    ] {
+        let case = format!("answer {holds}, pace {pace}, floor {floor}");
+        let mut r = Rig::new(1860, 2480);
+        r.h.keys_fast = 1;
+        r.h.holds_clean = holds;
+        r.h.redraw_min = floor;
+        r.app.save.settings.set(SettingId::Pace, pace);
+        from_title_to_play(&mut r);
+        let start = r.h.clock;
+        // (the two holds of `a_few_pieces`)
+        let charges = [1_830 + das, 2_470 + das].map(|at| start + at);
+        let passes = host_loop(&mut r, 5_500, &a_few_pieces());
+        let slides: Vec<i64> =
+            passes.iter().filter(|p| !p.keyed && sent_of(&p.status) == "piece").map(|p| p.at).collect();
+        let Some(late) = late else {
+            assert_eq!(slides, [] as [i64; 0], "{case}");
+            continue;
+        };
+        assert_eq!(slides.len(), 2, "{case}: {slides:?}, charged at {charges:?}");
+        for (at, charge) in slides.iter().zip(charges) {
+            let first = passes.iter().map(|p| p.at).find(|&t| t >= charge).unwrap();
+            assert_eq!(*at, first, "{case}: the first pass from {charge} on");
+            assert!(at - charge <= late, "{case}: {} ms after the charge", at - charge);
+        }
+    }
+}
+
+/// Left held from a still board, then a drop with it held on: when a pass has shown the first piece at the wall, and when
+/// the next one, at every part of a frame's wait. With an ARR over 0 a slide takes some passes, and a host that holds the
+/// clean shows its end no later than any other.
+#[test]
+fn a_slide_with_an_arr_is_not_shown_at_the_wall_later() {
+    const DROP: i64 = 1_200;
+    // (ms from the press, and from the drop, to the pass that sends the board with the piece at the wall)
+    let at_wall = |holds: i32, pace: u32, floor: i32, arr: u32, entry: u32, phase: i64| {
+        let mut r = Rig::new(1860, 2480);
+        r.h.keys_fast = 1;
+        r.h.holds_clean = holds;
+        r.h.redraw_min = floor;
+        for (id, v) in [(SettingId::Pace, pace), (SettingId::Arr, arr), (SettingId::EntryDelay, entry)] {
+            r.app.save.settings.set(id, v);
+        }
+        from_title_to_play(&mut r);
+        host_loop(&mut r, 1_700 + phase, &[]);
+        let start = r.h.clock;
+        let keys = [(0, keys::LEFT, true), (DROP, keys::SPACE, true), (DROP + 40, keys::SPACE, false)];
+        let mut at = [None; 2];
+        host_loop_with(&mut r, 3_000, &keys, |r| {
+            let run = r.app.run.as_ref().unwrap();
+            let piece = run.session().view().hud.pieces as usize;
+            if piece < 2 && at[piece].is_none() && run.slid == Some(0) {
+                at[piece] = Some(r.h.clock - start - piece as i64 * DROP);
+            }
+        });
+        at.map(|t| t.expect("shown at the wall"))
+    };
+    let mut sooner = 0;
+    for (pace, floor) in [(150, -1), (200, -1), (200, 50)] {
+        for (arr, entry) in [(0, 0), (10, 0), (17, 0), (33, 0), (50, 0), (17, 200), (33, 500)] {
+            for phase in (0..120).step_by(15) {
+                let (was, is) =
+                    (at_wall(-1, pace, floor, arr, entry, phase), at_wall(1, pace, floor, arr, entry, phase));
+                let case = format!("pace {pace}, floor {floor}, ARR {arr}, entry {entry}, phase {phase}");
+                assert!(is[0] <= was[0] && is[1] <= was[1], "{case}: {was:?} -> {is:?} ms");
+                sooner += usize::from(is[0] < was[0]);
+            }
+        }
+    }
+    assert!(sooner > 40, "{sooner}");
+}
+
+/// A direction pressed while a whole-screen refresh settles does not bring a pass into it, its slide due or not.
+#[test]
+fn a_slide_waits_for_the_whole_refresh_to_settle() {
+    let mut r = Rig::new(1860, 2480);
+    r.h.keys_fast = 1;
+    r.h.holds_clean = 1;
+    r.h.redraw_min = 50;
+    from_title_to_play(&mut r);
+    host_loop(&mut r, 2_000, &[]);
+    r.press(keys::F1);
+    r.pass();
+    r.advance(1_000);
+    r.press(keys::F1);
+    assert_eq!(r.status_field("sent"), "all");
+    let start = r.h.clock;
+    let passes = host_loop(&mut r, 1_000, &[(20, keys::LEFT, true), (900, keys::LEFT, false)]);
+    let own: Vec<&Pass> = passes.iter().filter(|p| !p.keyed).collect();
+    assert!(own[0].at - start >= 300, "{} ms after the whole refresh", own[0].at - start);
+    assert!(own.iter().any(|p| sent_of(&p.status) == "piece" && p.at - start < 700), "the slide goes after it");
+}
+
+/// "Keep the board fast" off lets the host clean where nothing changes. A host that holds the clean while passes come
+/// would never: the run asks once, after two frames without a change, for a pass past the host's pause of 150 ms, and
+/// goes on as before.
+#[test]
+fn with_keep_the_board_fast_off_a_host_that_holds_the_clean_is_let_clean() {
+    for (holds, pulse, waits) in [(1, 0, true), (1, 1, false), (-1, 0, false)] {
+        let mut r = Rig::new(1860, 2480);
+        r.h.keys_fast = 1;
+        r.h.holds_clean = holds;
+        r.app.save.settings.set(SettingId::Pulse, pulse);
+        r.app.save.settings.set(SettingId::ShowTime, 0);
+        from_title_to_play(&mut r);
+        let passes = host_loop(&mut r, 5_500, &a_few_pieces());
+        let long: Vec<usize> =
+            (0..passes.len()).filter(|&k| passes[k].asked == Some(pacer::LET_CLEAN_MS as i32)).collect();
+        assert_eq!(!long.is_empty(), waits, "holds {holds}, pulse {pulse}: {long:?}");
+        for k in long {
+            // (nothing changed in the pass before, and the next one comes past the pause)
+            assert_eq!(sent_of(&passes[k - 1].status), "still", "{k}");
+            let Some(next) = passes.get(k + 1) else { continue };
+            assert!(next.keyed || next.at - passes[k].at >= i64::from(pacer::LET_CLEAN_MS), "{k}");
+            assert_eq!(next.asked, Some(100), "once");
+        }
+    }
+}
+
+/// A key whose pass comes into that wait is refreshed fast and leaves the clean owed: the run asks again when nothing
+/// changes any more. Without one it asks once: a fall now and then is refreshed at full depth and owes nothing.
+#[test]
+fn a_key_in_the_wait_for_the_clean_brings_another_wait() {
+    // When the run asked for the wait, in ms after a drop, a key read at each of `at` besides.
+    let waits = |at: &[i64]| -> Vec<i64> {
+        let mut r = Rig::new(1860, 2480);
+        r.h.keys_fast = 1;
+        r.h.holds_clean = 1;
+        for id in [SettingId::Pulse, SettingId::ShowTime, SettingId::ShowPps] {
+            r.app.save.settings.set(id, 0);
+        }
+        from_title_to_play(&mut r);
+        host_loop(&mut r, 2_000, &[]);
+        let start = r.h.clock;
+        let mut keys = vec![(0, keys::SPACE, true), (40, keys::SPACE, false)];
+        keys.extend(at.iter().flat_map(|&t| [(t, keys::LEFT, true), (t + 40, keys::LEFT, false)]));
+        let passes = host_loop(&mut r, 4_000, &keys);
+        passes.iter().filter(|p| p.asked == Some(pacer::LET_CLEAN_MS as i32)).map(|p| p.at - start).collect()
+    };
+    let alone = waits(&[]);
+    let [once] = alone[..] else { panic!("{alone:?}") };
+    let with_key = waits(&[once + 60]);
+    assert_eq!(with_key[0], once);
+    assert!(with_key.len() == 2 && with_key[1] - once <= 60 + 360, "{once} {with_key:?}");
+}
+
+/// The wait that lets such a host clean makes nothing show late. What the game does by itself (a fall, a lock, a
+/// piece's entry after its delay) has its pass within a frame and the loop's wake, whatever the entry delay and the
+/// speed, as on a host that is asked for no such wait.
+#[test]
+fn with_keep_the_board_fast_off_nothing_waits_for_the_clean() {
+    let (mut dues, mut waits) = (0, 0);
+    for (holds, entry, level) in
+        [(-1, 500, 1), (1, 0, 1), (1, 200, 3), (1, 300, 5), (1, 400, 1), (1, 500, 1), (1, 500, 7)]
+    {
+        for phase in (0..120).step_by(30) {
+            let mut r = Rig::new(1860, 2480);
+            r.h.keys_fast = 1;
+            r.h.holds_clean = holds;
+            for (id, v) in [
+                (SettingId::Pulse, 0),
+                (SettingId::ShowTime, 0),
+                (SettingId::ShowPps, 0),
+                (SettingId::EntryDelay, entry),
+                (SettingId::VigiliaStartLevel, level),
+            ] {
+                r.app.save.settings.set(id, v);
+            }
+            from_title_to_play(&mut r);
+            host_loop(&mut r, 1_500 + phase, &[]);
+            let keys: Vec<(i64, u16, bool)> = (0..5)
+                .flat_map(|k| [(k * 1_700, keys::UP), (k * 1_700 + 130, keys::UP), (k * 1_700 + 260, keys::SPACE)])
+                .flat_map(|(at, code)| [(at, code, true), (at + 40, code, false)])
+                .collect();
+            // (when the game does its next thing, as of the pass before)
+            let mut due = None;
+            let passes = host_loop_with(&mut r, 8_500, &keys, |r| {
+                let session = r.app.run.as_ref().unwrap().session();
+                if let Some(at) = due.filter(|&at| at <= session.now()) {
+                    let late = (session.now() - at) / game_core::MS;
+                    assert!(late <= 120, "holds {holds}, entry {entry}, level {level}, phase {phase}: {late} ms late");
+                    dues += 1;
+                }
+                due = session.next_deadline();
+            });
+            waits += passes.iter().filter(|p| p.asked == Some(pacer::LET_CLEAN_MS as i32)).count();
+        }
+    }
+    assert!(dues > 300 && waits > 100, "{dues} {waits}");
+}
+
 #[test]
 fn rests_ask_for_nothing_and_the_pause_screen_is_still() {
     let mut r = Rig::new(1860, 2480);
@@ -1186,17 +1495,19 @@ fn the_worst_play_pass_is_within_budget_everywhere() {
     let mut worst = (0usize, 0u64);
     for (w, h) in BODIES {
         for (skin, grid, ghost, invert) in [(3, 1, 1, false), (3, 2, 2, true), (2, 1, 0, false), (0, 2, 1, true)] {
-            for rows in [20u8, 22, 24] {
+            // (the height setting's choices, 22 and 24 rows, and 20 rows, an engine 6 replay's: 0.3.9 and 0.3.10)
+            for (engine, choice, rows) in [(6u16, 0u32, 20u8), (7, 0, 22), (7, 1, 24)] {
                 let mut settings = Settings::defaults();
                 settings.set(SettingId::Skin, skin);
                 settings.set(SettingId::Grid, grid);
                 settings.set(SettingId::GhostStyle, ghost);
                 settings.set(SettingId::Invert, invert as u32);
                 settings.set(SettingId::Previews, 6);
-                // (the height setting's choices: 20, 24 and 22 rows)
-                settings.set(SettingId::FieldHeight, [0, 2, 1][usize::from(rows - 20) / 2]);
+                settings.set(SettingId::FieldHeight, choice);
                 let start = Start { mode: ModeId::Catrina, variant: 0, seed: 7, settings, countdown: true };
-                let mut run = Run::new(Driver::Live(Box::new(Session::new(start))), 0, 0);
+                let session = Session::with_engine(start, engine);
+                assert_eq!(session.view().visible_rows, rows);
+                let mut run = Run::new(Driver::Live(Box::new(session)), 0, 0);
                 let mut host = RecHost::new(w, h);
                 host.begin_call();
                 play::still(&mut run, &mut host, w, h);
@@ -1271,7 +1582,8 @@ fn the_clear_notice_is_pure_pixels_inside_its_zone() {
                     BoardLooks { skin: lk.skin, ghost: game_play::settings::GhostStyle::Outline, grid: lk.grid };
                 let paint = Paint::new(invert);
                 let bindings = game_play::settings::Bindings::defaults();
-                let scene = Scene { layout: &l, paint, looks, lang, bindings: &bindings };
+                let rules = game_core::Rules::default();
+                let scene = Scene { layout: &l, paint, looks, lang, bindings: &bindings, rules: &rules };
                 host.begin_call();
                 shots::draw_zone(&mut host, Zone::Notice, &shot, &scene);
                 for c in &host.commands {
@@ -1442,7 +1754,8 @@ fn a_run_ends_into_results_records_and_its_replay() {
     let f = r.app.result.as_ref().expect("results");
     assert_eq!(f.rank, Some(0), "the first run is the best");
     assert!(f.replay.is_some());
-    let key = game_play::records::BoardKey { mode: ModeId::Vigilia, variant: f.outcome.variant, standard: true };
+    let key =
+        game_play::records::BoardKey { mode: ModeId::Vigilia, variant: f.outcome.variant, rules: RuleSet::Standard };
     let board = r.app.save.records.board(key);
     assert_eq!(board.len(), 1);
     let id = board[0].replay.expect("the best keeps its replay");
@@ -1599,6 +1912,285 @@ fn a_key_draws_the_piece_at_once_on_a_host_that_refreshes_keys_fast() {
         r.advance(400);
         r.pass();
         assert_ne!(r.status_field("sent"), "piece");
+    }
+}
+
+/// Each key of an Arcade run has acted in the run and on the screen in its own pass, as the Standard style's (8.5).
+#[test]
+fn an_arcade_keys_own_pass_shows_what_it_did() {
+    let mut r = arcade_rig(0);
+    let at = |r: &Rig| r.app.run.as_ref().unwrap().session().view().active.expect("a piece in play");
+    let shown = |r: &Rig| r.app.run.as_ref().unwrap().shown.board.clone();
+    let entered = at(&r);
+    assert_eq!(entered.rot, game_core::Rot::Half, "flat side up");
+    for (code, x, turned) in
+        [(keys::LEFT, -1, false), (keys::RIGHT, 0, false), (keys::UP, 0, true), (keys::RIGHT, 1, true)]
+    {
+        r.advance(200);
+        r.pass();
+        let before = shown(&r);
+        assert_eq!(r.down(code), 1);
+        r.up(code);
+        let a = at(&r);
+        assert_eq!((a.x, a.rot != entered.rot), (entered.x + x, turned), "key {code}");
+        r.pass();
+        assert_eq!(r.status_field("sent"), "piece");
+        assert_ne!(shown(&r), before, "key {code}: the screen shows it");
+    }
+}
+
+/// The player's own rows with the Arcade style chosen, DAS and ARR typed in as a player types them: each changes what
+/// the next run does, as in the Standard style.
+#[test]
+fn with_arcade_chosen_each_row_changes_the_next_run() {
+    // When the piece moves a column more with left held, by the milliseconds since the press.
+    let columns = |r: &mut Rig| {
+        let x = |r: &Rig| r.app.run.as_ref().unwrap().session().view().active.expect("a piece in play").x;
+        let mut was = x(r);
+        r.down(keys::LEFT);
+        let mut moved = Vec::new();
+        for ms in 0..800 {
+            if x(r) != was {
+                moved.push((ms, was - x(r)));
+                was = x(r);
+            }
+            r.advance(1);
+            r.pass();
+        }
+        r.up(keys::LEFT);
+        moved
+    };
+    for style in [1, 0] {
+        for (das, arr) in [(100u32, 0u32), (300, 0), (50, 0), (100, 100), (200, 50)] {
+            let mut r = Rig::new(1860, 2480);
+            r.h.keys_fast = 1;
+            r.app.save.settings.set(SettingId::ControlStyle, style);
+            r.app.save.settings.set(SettingId::CarreraGravity, 0);
+            for i in [2, 0] {
+                r.focus_on(i);
+                r.menu(MenuKey::Act);
+            }
+            for (label, v) in [("DAS", das), ("ARR", arr)] {
+                let row = r.item(label);
+                r.focus_on(row);
+                for digit in v.to_string().bytes() {
+                    // (the row of digits: 1 is key 2, 0 is key 11)
+                    r.press(if digit == b'0' { 11 } else { (digit - b'0') as u16 + 1 });
+                }
+                r.press(keys::ENTER);
+            }
+            assert_eq!([SettingId::Das, SettingId::Arr].map(|id| r.app.save.settings.get(id)), [das, arr]);
+            play::start(&mut r.app, &mut r.h, ModeId::Carrera);
+            for ms in [0, 1_300, 400] {
+                r.advance(ms);
+                r.pass();
+            }
+            let moved = columns(&mut r);
+            let what = format!("style {style}, DAS {das}, ARR {arr}: {moved:?}");
+            assert_eq!(moved[0], (0, 1), "{what}: at the press");
+            // (counted in frames: up to two late)
+            let near = |at: u32, want: u32| (want..=want + 34).contains(&at);
+            assert!(near(moved[1].0, das), "{what}");
+            if arr == 0 {
+                assert!(moved.len() == 2 && moved[1].1 > 1, "{what}: to the wall");
+            } else {
+                assert!(moved[1..].iter().all(|m| m.1 == 1) && near(moved[2].0, das + arr), "{what}");
+            }
+        }
+    }
+    // The rest, as the run has them.
+    let start = |set: &[(SettingId, u32)]| {
+        let mut r = Rig::new(1860, 2480);
+        r.app.save.settings.set(SettingId::ControlStyle, 1);
+        set.iter().for_each(|&(id, v)| r.app.save.settings.set(id, v));
+        play::start(&mut r.app, &mut r.h, ModeId::Carrera);
+        r.pass();
+        let s = r.app.run.as_ref().unwrap().session();
+        (*s.game().rules(), *s.game().timing(), s.start().settings.handling())
+    };
+    let usual = start(&[]);
+    for (id, v) in [
+        (SettingId::Dcd, 150),
+        (SettingId::Sdf, 41),
+        (SettingId::LockDelay, 900),
+        (SettingId::MoveResets, 3),
+        (SettingId::EntryDelay, 250),
+        (SettingId::ClearDelay, 350),
+        (SettingId::Hold, 0),
+        (SettingId::InitialRotation, 1),
+        (SettingId::InitialHold, 1),
+        (SettingId::Randomizer, 1),
+        (SettingId::Twists, 1),
+        (SettingId::FieldHeight, 1),
+    ] {
+        assert_ne!(start(&[(id, v)]), usual, "{id:?}");
+    }
+    for (id, v) in [(SettingId::HalfTurns, 0), (SettingId::Kicks, 1)] {
+        assert_eq!(start(&[(id, v)]), usual, "{id:?}: the style's own");
+    }
+}
+
+/// "Reset this page" on Rules with the Arcade style chosen, by the app's keys: the two rows it does not show keep the
+/// player's own values, and the rest go to their defaults.
+#[test]
+fn a_page_reset_in_arcade_leaves_what_it_does_not_show() {
+    let own = [(SettingId::HalfTurns, 0), (SettingId::Kicks, 1)];
+    let rest = [(SettingId::LockDelay, 900), (SettingId::InitialRotation, 1), (SettingId::Previews, 3)];
+    let mut r = Rig::new(1860, 2480);
+    for (id, v) in own.into_iter().chain(rest).chain([(SettingId::ControlStyle, 1)]) {
+        r.app.save.settings.set(id, v);
+    }
+    let values = |r: &Rig, of: &[(SettingId, u32)]| -> Vec<_> {
+        of.iter().map(|&(id, _)| (id, r.app.save.settings.get(id))).collect()
+    };
+    for i in [2, 1] {
+        r.focus_on(i);
+        r.menu(MenuKey::Act);
+    }
+    for style in [1, 0] {
+        r.app.save.settings.set(SettingId::ControlStyle, style);
+        let reset = r.item("Reset this page");
+        r.focus_on(reset);
+        r.menu(MenuKey::Act);
+        assert_eq!(r.app.focus(), r.item("Reset this page"));
+        assert_eq!(values(&r, &own) == own, style == 1);
+        assert_eq!(values(&r, &rest), [500, 0, 5].iter().zip(rest).map(|(&v, r)| (r.0, v)).collect::<Vec<_>>());
+    }
+}
+
+/// Rotate left's letter.
+const Z: u16 = 44;
+
+/// A run in the Arcade style on a host that draws a key's pass at once: Carrera, by its gravity option, its first piece
+/// (a T, whose every turn shows) in play and the whole screen settled.
+fn arcade_rig(gravity: u32) -> Rig {
+    for wall in 0.. {
+        let mut r = Rig::new(1920, 2560);
+        r.h.wall += wall;
+        r.h.keys_fast = 1;
+        r.app.save.settings.set(SettingId::ControlStyle, 1);
+        r.app.save.settings.set(SettingId::CarreraGravity, gravity);
+        play::start(&mut r.app, &mut r.h, ModeId::Carrera);
+        for ms in [0, 1_300, 400] {
+            r.advance(ms);
+            r.pass();
+        }
+        if r.app.run.as_ref().unwrap().session().view().active.is_some_and(|a| a.piece == Piece::T) {
+            return r;
+        }
+    }
+    unreachable!()
+}
+
+/// The same keys at the same times give the same run whether the host draws after each or not until the piece has
+/// landed (DESIGN.md 2.3): a turn or the drop key and a direction rolled within 8, 25 and 60 ms of each other.
+#[test]
+fn drawing_changes_nothing_of_a_run() {
+    for (style, gravity) in [(0u32, 1u32), (1, 1), (1, 3)] {
+        for close in [8u32, 25, 60] {
+            for seed in 0..if style == 1 { 150u32 } else { 20 } {
+                let [a, b] = [true, false].map(|passes| rolled(style, gravity, close, seed, passes));
+                let n = a.len().min(b.len());
+                assert!(n > 2 && a[..n] == b[..n], "style {style}, gravity {gravity}, {close} ms, seed {seed}");
+            }
+        }
+    }
+}
+
+/// The board after each of up to 12 pieces played by those keys.
+fn rolled(style: u32, gravity: u32, close: u32, seed: u32, passes: bool) -> Vec<game_core::Board> {
+    let mut r = Rig::new(1920, 2560);
+    r.h.keys_fast = 1;
+    r.app.save.settings.set(SettingId::ControlStyle, style);
+    r.app.save.settings.set(SettingId::CarreraGravity, gravity);
+    r.h.wall += seed as i64;
+    r.app.mode = ModeId::Carrera;
+    play::start(&mut r.app, &mut r.h, ModeId::Carrera);
+    r.pass();
+    r.advance(1_300);
+    r.pass();
+    let mut k = seed.wrapping_mul(2_654_435_761) | 1;
+    let mut rnd = move |n: u32| {
+        k ^= k << 13;
+        k ^= k >> 17;
+        k ^= k << 5;
+        k % n
+    };
+    let mut boards = Vec::new();
+    for _ in 0..12 {
+        for _ in 0..2 {
+            let mut pair = [[Z, keys::UP][rnd(2) as usize], [keys::LEFT, keys::RIGHT][rnd(2) as usize]];
+            if style == 1 && rnd(2) == 1 {
+                pair[0] = keys::SPACE;
+            }
+            if rnd(2) == 1 {
+                pair.swap(0, 1);
+            }
+            let gap = 1 + rnd(close) as i64;
+            let t = r.h.clock;
+            for (code, at, wait) in [(pair[0], 0, gap), (pair[1], gap, 50)] {
+                r.key_at(code, true, t + at);
+                if passes {
+                    r.pass();
+                }
+                r.advance(wait);
+            }
+            r.key_at(pair[0], false, t + gap + 50);
+            r.advance(3);
+            r.key_at(pair[1], false, t + gap + 53);
+            r.advance(60 + rnd(17) as i64);
+        }
+        for (code, wait) in [(keys::SPACE, 20), (keys::DOWN, 1_000 + rnd(17) as i64)] {
+            let t = r.h.clock;
+            r.key_at(code, true, t);
+            r.advance(50);
+            r.key_at(code, false, t + 50);
+            r.advance(wait);
+        }
+        r.pass();
+        let s = r.app.run.as_ref().unwrap().session();
+        if s.outcome().is_some() {
+            break;
+        }
+        boards.push(s.view().board.clone());
+    }
+    boards
+}
+
+/// Next and Hold show a piece as it enters: in the Arcade style the T, J, L, S and Z flat side up.
+#[test]
+fn next_and_hold_show_a_piece_as_it_enters() {
+    use crate::render::board::{piece, Block, Paint};
+    let rects = |f: &mut dyn FnMut(&mut RecHost)| {
+        let mut h = RecHost::new(1000, 1000);
+        h.begin_call();
+        f(&mut h);
+        h.commands.clone()
+    };
+    let paint = Paint::new(false);
+    for style in [0, 1] {
+        let mut settings = Settings::defaults();
+        settings.set(SettingId::ControlStyle, style);
+        let start = Start { mode: ModeId::Vigilia, variant: 0, seed: 3, settings, countdown: true };
+        let mut run = Run::new(Driver::Live(Box::new(Session::new(start))), 0, 0);
+        let mut h = RecHost::new(1404, 1872);
+        h.begin_call();
+        play::still(&mut run, &mut h, 1404, 1872);
+        let l = run.layout.unwrap();
+        run.shown.hold.piece = Some(Piece::T);
+        run.shown.hold.available = true;
+        run.shown.next.pieces[0] = Some(Piece::J);
+        h.begin_call();
+        play::paint(&mut h, &run, "", game_play::i18n::Lang::En);
+        let up = if style == 1 { game_core::Rot::Half } else { game_core::Rot::Spawn };
+        let skin = run.settings().looks().skin;
+        for (pc, x, y, cell) in [
+            (Piece::T, l.hold.x, l.hold.y + l.caption_line, l.hold_cell),
+            (Piece::J, l.next.x, l.next.y + l.caption_line, l.small),
+        ] {
+            let want = rects(&mut |h| piece(h, (pc, up), x, y, cell, skin, Block::Piece(pc as u8), paint));
+            assert!(h.commands.windows(want.len()).any(|w| w == want), "style {style}: {pc:?}");
+        }
     }
 }
 
@@ -1831,6 +2423,7 @@ fn the_tap_meter_offers_a_das_longer_than_every_tap_in_play_and_shows_taps_made_
             countdown: false,
             end_time: 4_000_000,
             digest: 0,
+            versus: None,
         },
         events: vec![
             ev(1_000, Action::Left, true),
@@ -1844,6 +2437,7 @@ fn the_tap_meter_offers_a_das_longer_than_every_tap_in_play_and_shows_taps_made_
             ev(3_500, Action::HardDrop, true),
             ev(3_520, Action::HardDrop, false),
         ],
+        outside: vec![],
     };
     let mut bytes = Vec::new();
     run.encode(&mut bytes);
@@ -1885,6 +2479,88 @@ fn the_tap_meter_offers_a_das_longer_than_every_tap_in_play_and_shows_taps_made_
     assert!(texts.contains(&"Deslizamientos soltados enseguida y deshechos: 1, el más largo 107 ms"), "{texts:?}");
     assert!(texts.contains(&"Toques tan largos como el DAS 100 ms (6 fotogramas): 1 / 4"), "{texts:?}");
     assert!(texts.contains(&"Poner el DAS en 117 ms (7 fotogramas)"), "{texts:?}");
+}
+
+/// A saved run whose taps are `taps` (press, release: ms) of Left and Right in turn, a hard drop `after` ms after each.
+fn saved_taps(settings: &game_play::settings::Settings, taps: &[(u64, u64)], after: u64) -> Vec<u8> {
+    use game_handling::Action;
+    use game_play::replay::{InputEvent, Replay, ReplayHeader};
+    let ev = |t: u64, action: Action, down: bool| InputEvent { t: t * 1_000, action, down };
+    let events: Vec<InputEvent> = taps
+        .iter()
+        .zip([Action::Left, Action::Right].into_iter().cycle())
+        .flat_map(|(&(press, release), side)| {
+            [ev(press, side, true), ev(release, side, false), ev(release + after, Action::HardDrop, true)]
+        })
+        .collect();
+    let header = ReplayHeader {
+        engine: game_core::ENGINE_VERSION,
+        mode: ModeId::Vigilia,
+        variant: 0,
+        seed: 1,
+        settings: settings.clone(),
+        countdown: false,
+        end_time: 60_000_000,
+        digest: 0,
+        versus: None,
+    };
+    let mut bytes = Vec::new();
+    Replay { header, events, outside: vec![] }.encode(&mut bytes);
+    bytes
+}
+
+/// An old run whose keys were read ten times a second says nothing of the player's taps: the meter leaves it out of
+/// the DAS it offers, and one line says so, in both languages; alone, it says what brings an offer. (host-sim's `tests/meter.rs` holds the panel to its frame.)
+#[test]
+fn the_tap_meter_leaves_out_runs_whose_keys_came_in_steps_and_says_so() {
+    // Taps of 40 to 71 ms, 300 ms and a little apart; and as a keyboard read every 100 ms gives such taps.
+    let played: Vec<(u64, u64)> = (0..32).map(|k| (1_000 + k * 307, 1_040 + k * 307 + k)).collect();
+    let read: Vec<(u64, u64)> = (0..32).map(|k| (1_000 + k * 300, 1_100 + k * 300)).collect();
+    for size in [(1860, 2480), (1920, 2560)] {
+        for (lang, line, set, none, next) in [
+            (
+                0,
+                "Saved runs left out: 2. Their keys reached the game late and in groups",
+                "Set DAS to",
+                "No runs saved",
+                "is not known. Play another run, then come back.",
+            ),
+            (
+                1,
+                "Partidas guardadas que no cuentan: 2. Sus teclas llegaron al juego tarde",
+                "Poner el DAS",
+                "Aún no hay",
+                "duró cada toque. Juega otra partida y vuelve.",
+            ),
+        ] {
+            let mut r = Rig::new(size.0, size.1);
+            r.app.save.settings.set(SettingId::Language, lang);
+            r.app.save.settings.set(SettingId::Das, 100);
+            r.app.relang();
+            to_handling(&mut r);
+            let settings = r.app.save.settings.clone();
+            let says = |r: &Rig, words: &str| {
+                r.h.texts().iter().any(|t| t.split_whitespace().collect::<Vec<_>>().join(" ").contains(words))
+            };
+            // Two such runs alone: nothing is offered, and it does not say that no run is saved.
+            for _ in 0..2 {
+                r.app.save.replays.put(saved_taps(&settings, &read, 0), false);
+            }
+            meter_open_and_draw(&mut r);
+            assert!(says(&r, line) && !says(&r, set) && !says(&r, none), "{size:?}: {:?}", r.h.texts());
+            assert!(says(&r, next), "{size:?}: {:?}", r.h.texts());
+            // A run since whose keys came as they were pressed: its taps alone are read, and offer their DAS.
+            r.press(keys::ESC);
+            r.app.save.replays.put(saved_taps(&settings, &played, 30), false);
+            meter_open_and_draw(&mut r);
+            assert_eq!((r.app.meter.play.longest(), r.app.meter.offer()), (Some(71), Some(83)));
+            assert!(says(&r, line) && says(&r, set) && !says(&r, next), "{size:?}: {:?}", r.h.texts());
+            // Without such runs the line goes.
+            r.app.meter.play.stepped = 0;
+            r.pass();
+            assert!(!says(&r, line.split(':').next().unwrap()));
+        }
+    }
 }
 
 fn meter_open_and_draw(r: &mut Rig) {
@@ -2104,9 +2780,13 @@ fn the_focus_alone_is_filled_on_pause_intro_and_results() {
 /// room.
 #[test]
 fn every_menu_and_panel_is_one_centred_block() {
-    for (w, h, border) in BODIES.into_iter().flat_map(|(w, h)| (0..4u32).map(move |k| (w, h, k))) {
+    // (every border in English, and Spanish, whose lines are longer, with none)
+    let of = |(w, h)| (0..4u32).map(move |k| (w, h, k, 0)).chain([(w, h, 0, 1)]);
+    for (w, h, border, lang) in BODIES.into_iter().flat_map(of) {
         let mut r = Rig::new(w, h);
         r.app.save.settings.set(SettingId::ScreenBorder, border);
+        r.app.save.settings.set(SettingId::Language, lang);
+        r.app.relang();
         r.pass();
         let (ix, iy) = crate::render::border::layout(r.app.save.settings.border(), w, h).map_or((0, 0), |l| l.inset);
         let out = crate::render::ornaments::frame_outer(crate::render::ornaments::frame_unit(w, h));
@@ -2299,7 +2979,7 @@ fn five_records(r: &mut Rig) {
     let key = r.app.board;
     for k in 0..5u32 {
         let mut o = f.outcome.clone();
-        (o.mode, o.variant, o.standard, o.ranked) = (key.mode, key.variant, key.standard, true);
+        (o.mode, o.variant, o.rules, o.ranked) = (key.mode, key.variant, key.rules, true);
         o.score += u64::from(k) * 100;
         let made = r.app.save.records.insert(&o, &f.stats, 1_797_033_600 + k * 86_400, Some(k as u16));
         assert!(made.is_some(), "record {k} makes the board");
@@ -3044,7 +3724,7 @@ fn the_results_are_centred_in_every_state_and_read_by_keys() {
                 "none" => f.rank = None,
                 "custom-es" => {
                     f.rank = None;
-                    f.outcome.standard = false;
+                    f.outcome.rules = RuleSet::Custom;
                 }
                 "no-result" => r.app.result = None,
                 _ => {}
@@ -3174,6 +3854,66 @@ fn the_piece_waits_for_the_pass_after_the_one_at_full_depth() {
             r.advance(1_000);
             r.menu(MenuKey::Act);
             assert_eq!(r.screen(), "play");
+        }
+    }
+}
+
+/// Finesse on the results (DESIGN.md 7.14): the clean percent and the faults as Looks > Finesse says, in the
+/// player's language; none with Off.
+#[test]
+fn the_results_show_finesse_as_its_setting_says() {
+    let results = |r: &mut Rig| {
+        let items = screens::items(&r.app, &mut r.h);
+        items.iter().map(|i| i.label.clone()).find(|l| l.contains(ui::SEP)).expect("the statistics")
+    };
+    let mut r = Rig::new(1860, 2480);
+    end_a_run(&mut r);
+    let f = r.app.result.as_mut().expect("a result");
+    f.stats.finesse = Some(game_play::finesse::Finesse { judged: 40, faults: 3 });
+    let line = results(&mut r);
+    assert!(line.contains("finesse 92%") && line.contains("faults 3"), "{line}");
+    for (shown, has, hasnt) in [(1, "finesse 92%", "faults"), (2, "faults 3", "finesse"), (3, "", "finesse")] {
+        r.app.save.settings.set(SettingId::Finesse, shown);
+        let line = results(&mut r);
+        assert!(line.contains(has) && !line.contains(hasnt), "Finesse {shown}: {line}");
+    }
+    r.app.save.settings.set(SettingId::Finesse, 0);
+    r.app.save.settings.set(SettingId::Language, 1);
+    r.app.relang();
+    let line = results(&mut r);
+    assert!(line.contains("finesse 92%") && line.contains("fallos 3"), "{line}");
+    // (a run with no count, as one resumed from before: no words for it)
+    r.app.result.as_mut().unwrap().stats.finesse = None;
+    assert!(!results(&mut r).contains("finesse"));
+}
+
+/// Where a mode keeps no records, nothing says a record goes to a board or is still to come: practice, calm and the
+/// coach, before a run and after it, in the Arcade style too.
+#[test]
+fn a_mode_with_no_records_speaks_of_none() {
+    use crate::text::{text, Str};
+    use game_play::modes::{mode, Metric};
+    use game_play::records::RuleSet;
+    for lang in [0, 1] {
+        for m in ModeId::ALL {
+            let mut r = Rig::new(1860, 2480);
+            r.app.save.settings.set(SettingId::Language, lang);
+            r.app.save.settings.set(SettingId::ControlStyle, 1);
+            r.app.relang();
+            let l = r.app.lang;
+            let said = |r: &mut Rig| {
+                let labels: Vec<String> = screens::items(&r.app, &mut r.h).into_iter().map(|i| i.label).collect();
+                [Str::ArcadeRules, Str::NoRecord].map(|s| labels.iter().any(|x| x.contains(text(l, s))))
+            };
+            let keeps = mode(m).metric != Metric::None;
+            r.app.mode = m;
+            r.app.go(Screen::ModeIntro);
+            assert_eq!(said(&mut r), [keeps, keeps], "{m:?}: before");
+            play::start(&mut r.app, &mut r.h, m);
+            r.pass();
+            end_a_run(&mut r);
+            assert_eq!(r.app.result.as_ref().unwrap().outcome.rules, RuleSet::Arcade);
+            assert_eq!(said(&mut r), [keeps, false], "{m:?}: after");
         }
     }
 }

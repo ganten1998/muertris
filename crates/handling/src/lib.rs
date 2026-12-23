@@ -445,6 +445,12 @@ impl Handler {
         self.direction
     }
 
+    /// When the held direction charges, while it has not: its first auto shift comes then.
+    pub fn charges_at(&self) -> Option<Micros> {
+        self.direction.filter(|_| !self.charged)?;
+        Some(self.das_at)
+    }
+
     /// Whether that direction has been held past DAS.
     pub fn charged(&self) -> bool {
         self.direction.is_some() && self.charged

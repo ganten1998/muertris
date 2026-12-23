@@ -71,6 +71,8 @@ press 57
 run 100
 press 57
 run 100
+press 57
+run 100
 expect fast-only
 expect no-queue
 press 57
@@ -159,6 +161,8 @@ expect status~ screen=play
 run 1200
 expect status~ phase=playing
 mark
+press 57
+run 100
 press 57
 run 100
 press 57
@@ -289,6 +293,8 @@ press 57
 run 100
 press 57
 run 100
+press 57
+run 100
 expect fast-only
 expect no-queue
 press 57
@@ -375,6 +381,8 @@ expect status~ screen=play
 run 1200
 expect status~ phase=playing
 mark
+press 57
+run 100
 press 57
 run 100
 press 57

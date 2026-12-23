@@ -22,7 +22,7 @@ use game_play::clock::GameClock;
 use game_play::modes::ModeId;
 use game_play::replay::ReplayPlayer;
 use game_play::session::{End, Session, Start, Status};
-use game_play::settings::{PlayAction, SettingId, Settings};
+use game_play::settings::{FinesseShown, Looks, PlayAction, SettingId, Settings};
 
 use crate::abi::Host;
 use crate::keys::{self, MenuKey};
@@ -84,6 +84,11 @@ pub struct Run {
     /// The host's screen shows each frame as soon as it is sent (`pacer::instant`), as of the last pass: it needs no
     /// clean.
     pub instant: bool,
+    /// The host holds the clean while the run's passes come (`metric::HOLDS_CLEAN`), as of the last pass.
+    pub holds: bool,
+    /// The column of the piece (its leftmost) in the board last sent, if it held one: where a charged direction has it
+    /// elsewhere now, its slide is not all shown (`slides`).
+    pub slid: Option<i8>,
     /// Lines at the last cleaning rest.
     pub cleaned_lines: u32,
     /// When the run ended, and how.
@@ -108,11 +113,15 @@ pub struct Run {
     /// pass that draws everything while the run plays (a resume, a start without the countdown, a new layout)
     /// draws the well without them, and the clock stands until the pass that sends the board with them.
     pub unseen: bool,
+    /// What finesse shows (Looks > Finesse): the watcher's choice, which neither a replay nor a suspended run
+    /// carries (DESIGN.md 7.14), so it is the app's settings' and not the run's.
+    pub finesse: FinesseShown,
 }
 
 impl Run {
     pub fn new(driver: Driver, now_ms: u32, base: Micros) -> Run {
         let pace = pacer::effective_pace(driver.session().start().settings.screen().pace_ms as u32, pacer::FLOOR_MS);
+        let finesse = driver.session().start().settings.looks().finesse;
         Run {
             driver,
             clock: GameClock::new(now_ms),
@@ -125,6 +134,8 @@ impl Run {
             restart_down: None,
             rest_until: None,
             instant: false,
+            holds: false,
+            slid: None,
             cleaned_lines: 0,
             ended: None,
             held: false,
@@ -134,7 +145,19 @@ impl Run {
             keyed: false,
             pad: false,
             unseen: false,
+            finesse,
         }
+    }
+
+    /// The run's looks, finesse's as the one watching has chosen (`finesse`).
+    pub fn looks(&self) -> Looks {
+        Looks { finesse: self.finesse, ..self.settings().looks() }
+    }
+
+    /// The run as `settings` (the app's own) show it: what finesse shows.
+    pub fn watched_with(mut self, settings: &Settings) -> Run {
+        self.finesse = settings.looks().finesse;
+        self
     }
 
     pub fn session(&self) -> &Session {
@@ -153,6 +176,31 @@ impl Run {
     /// Game time now.
     pub fn time(&mut self, now_ms: u32) -> Micros {
         self.base + self.clock.read(now_ms)
+    }
+
+    /// Whether a slide is shown at once, as a key's move is: on a host that holds the clean itself, at a Screen pace
+    /// above a frame. (At a frame or less the board goes in the next pass anyway.)
+    pub fn slides(&self) -> bool {
+        self.holds && self.pace > pacer::FRAME_MS
+    }
+
+    /// In how many ms from `now` the direction held charges, if one is held that has not.
+    fn charge_in(&mut self, now: u32) -> Option<i32> {
+        let at = self.session().charges_at()?;
+        let t = self.time(now);
+        Some(at.saturating_sub(t).div_ceil(MS) as i32)
+    }
+
+    /// Whether the pass at `now` asks for the next past the host's pause, so a host that holds the clean lets it go
+    /// (`Pacer::lets_clean`): with "Keep the board fast" off, never in a key's pass, and never past what the game
+    /// has due (a fall, a piece's entry), which would show late.
+    fn lets_clean(&mut self, now: u32) -> bool {
+        if !self.holds || self.settings().screen().pulse || self.keyed {
+            return false;
+        }
+        let t = self.time(now);
+        let wait = Micros::from(pacer::LET_CLEAN_MS) * MS;
+        self.session().next_deadline().is_none_or(|at| at >= t + wait) && self.pacer.lets_clean(now)
     }
 
     /// Counting down or playing, not at a rest and not ended.
@@ -332,7 +380,7 @@ pub fn continue_run(app: &mut App, host: &mut dyn Host) {
             // (the clock goes on from where the run left off, paused until Resume)
             let clock = GameClock::continuing(now, s.now());
             app.mode = s.start().mode;
-            let mut run = Run::new(Driver::Live(Box::new(s)), now, 0);
+            let mut run = Run::new(Driver::Live(Box::new(s)), now, 0).watched_with(&app.save.settings);
             run.clock = clock;
             app.run = Some(run);
             app.result = None;
@@ -351,7 +399,7 @@ fn new_session(save: &game_play::save::SaveFile, start: Start) -> Session {
     let seed = start.seed;
     let mut s = Session::new(start);
     if s.coach().is_some() {
-        let book = save.coach.book(s.game().rules().half_turns);
+        let book = save.coach.book(s.game().rules());
         s.set_program(game_play::finesse::Program::next_for(book, seed));
     }
     s
@@ -368,7 +416,8 @@ pub fn start(app: &mut App, host: &mut dyn Host, mode: ModeId) {
         settings,
     };
     let now = host.clock_ms() as u32;
-    app.run = Some(Run::new(Driver::Live(Box::new(new_session(&app.save, start))), now, 0));
+    let run = Run::new(Driver::Live(Box::new(new_session(&app.save, start))), now, 0);
+    app.run = Some(run.watched_with(&app.save.settings));
     app.mode = mode;
     app.result = None;
     app.go(Screen::Play);
@@ -393,7 +442,8 @@ pub fn restart(app: &mut App, host: &mut dyn Host) {
     }
     let now = host.clock_ms() as u32;
     // (the run it ended is in the book already: count_quit)
-    app.run = Some(Run::new(Driver::Live(Box::new(new_session(&app.save, start))), now, 0));
+    let run = Run::new(Driver::Live(Box::new(new_session(&app.save, start))), now, 0);
+    app.run = Some(run.watched_with(&app.save.settings));
     app.result = None;
     app.go(Screen::Play);
 }
@@ -424,11 +474,14 @@ pub fn pause(app: &mut App, host: &mut dyn Host) {
     app.go(Screen::Pause);
 }
 
-/// Keeps the run in play in the save, to be resumed (pause, the app leaving).
+/// Keeps the run in play in the save, to be resumed (pause, the app leaving); what it taught the coach so far goes
+/// into the book now (a suspended run carries none of it: DESIGN.md 7.14).
 pub fn suspend(app: &mut App) {
-    if let Some(run) = &app.run {
-        if let Driver::Live(s) = &run.driver {
+    if let Some(run) = &mut app.run {
+        if let Driver::Live(s) = &mut run.driver {
             if s.outcome().is_none() {
+                let learned = s.take_learned();
+                app.save.learn(s.game().rules(), learned.as_ref());
                 app.save.suspended = Some(s.encode());
             }
         }
@@ -578,12 +631,13 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
     let Some(run) = (if replay { app.replay.as_mut() } else { app.run.as_mut() }) else { return };
     // A cleaning rest after the clear that passes a multiple of N lines (if no key since has started it), on e-ink.
     run.instant = instant;
+    run.holds = !instant && host.metric(crate::abi::metric::HOLDS_CLEAN) == 1;
     run.start_clean_rest(now);
     let prefs = run.settings().screen();
     // (Screen pace held to the host's floor: 50 on a host that holds requests to 100 plays as 100. An instant
     // screen plays at its floor, whatever the pace)
     run.pace = if instant { floor } else { pacer::effective_pace(prefs.pace_ms as u32, floor) };
-    let looks = run.settings().looks();
+    let looks = run.looks();
     let rows = run.session().view().visible_rows;
     let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), next_look(&looks), &metrics);
     if run.layout != Some(lay) {
@@ -605,16 +659,21 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
         run.unseen = true;
         run.clock.pause(now);
     }
-    let target = {
+    let (target, column) = {
         let mut view = run.session().view();
         if run.unseen && run.first {
             view.active = None;
             view.ghost = None;
         }
-        shots::target(&view, &looks, lay.stat_lines(), end_word(run), run.pad)
+        let column = view.active.and_then(|a| a.cells().iter().map(|c| c.0).min());
+        (shots::target(&view, &looks, lay.stat_lines(), end_word(run), run.pad), column)
     };
     let pace = run.pace;
     let keyed = core::mem::take(&mut run.keyed);
+    // (a charged direction has moved the piece since the board was last sent: its slide is the player's move, and goes as a
+    // key's does. At an ARR over 0 it takes some passes, and each shows how far it came: were only the charge's sent so, the
+    // next would wait a pace, and the piece reach the wall later than by its turns alone)
+    let slid = run.slides() && run.session().charged().is_some() && column.is_some() && column != run.slid;
     let plan = pacer::plan(
         &run.pacer,
         &pacer::Input {
@@ -624,12 +683,17 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
             live: run.live(),
             first: run.first,
             pulse: prefs.pulse,
-            keyed,
+            keyed: keyed || slid,
             instant,
+            holds: run.holds,
         },
     );
     run.pacer.apply(plan, now, pace);
+    run.pacer.follow(plan, now, keyed, run.live(), run.pass_gap < pacer::CHAIN_GAP_MS);
     let board_sent = matches!(plan, Plan::All | Plan::Every | Plan::Send(Zone::Board) | Plan::Piece);
+    if board_sent {
+        run.slid = column;
+    }
     // (the piece shown, or nothing to show, or play stopped (a rest, a held replay, the end: what ends those goes on
     // with the clock): the clock goes on from this pass. Not the full pass's own sending, which left them out)
     if run.unseen && !run.first && (board_sent || !target.differs(&run.shown)[Zone::Board as usize] || !playing) {
@@ -697,7 +761,12 @@ pub fn draw(app: &mut App, host: &mut dyn Host, w: i32, h: i32) {
 /// that draws everything (the pass whose `first` is set, or what is left of its settle), else the next frame while
 /// the run is live (100 ms, or the run's pace when it is shorter: `pacer::frame_ms`). On an instant screen nothing
 /// settles: the next frame is the run's pace, the host's floor.
-fn next_pass(run: &Run, now: u32, instant: bool) -> Option<i32> {
+///
+/// A direction held at a pace above a frame brings the pass that shows its slide (`Run::slides`) as soon as it
+/// charges, where the host's floor allows it. With "Keep the board fast" off the host's clean is let out where
+/// nothing changes: one that holds it while the run's passes come would keep it, so there the run asks once for a
+/// pass past the host's pause (`Run::lets_clean`).
+fn next_pass(run: &mut Run, now: u32, instant: bool) -> Option<i32> {
     if let Some(until) = run.rest_until {
         Some((until.wrapping_sub(now) as i32).max(pacer::frame_ms(run.pace) as i32))
     } else if let Some((at, _)) = run.ended {
@@ -707,6 +776,12 @@ fn next_pass(run: &Run, now: u32, instant: bool) -> Option<i32> {
             run.pace as i32
         } else if run.first {
             SETTLE_MS
+        } else if let Some(ms) = run.charge_in(now).filter(|_| run.slides() && !run.pacer.settling) {
+            // (a direction held that has yet to charge: the pass that shows its slide, if it can come sooner than a
+            // frame. The host holds the request to its floor)
+            (run.pacer.next_ms(now, run.pace) as i32).min(ms)
+        } else if run.lets_clean(now) {
+            pacer::LET_CLEAN_MS as i32
         } else {
             run.pacer.next_ms(now, run.pace) as i32
         })
@@ -729,7 +804,7 @@ pub fn next_look(looks: &game_play::settings::Looks) -> NextLook {
 /// new, every zone from the session as it is.
 pub fn still(run: &mut Run, host: &mut dyn Host, w: i32, h: i32) {
     let metrics = read_metrics(host);
-    let looks = run.settings().looks();
+    let looks = run.looks();
     let rows = run.session().view().visible_rows;
     let lay = layout((w, h), rows, looks.board_scale_pct, hold_look(&looks), next_look(&looks), &metrics);
     if run.layout != Some(lay) {
@@ -795,7 +870,7 @@ fn read_metrics(host: &mut dyn Host) -> Metrics {
 /// Draws the play screen as its zones show it now (and the pulse marks), with the pause mark's hit region.
 pub fn paint(host: &mut dyn Host, run: &Run, title: &str, lang: game_play::i18n::Lang) {
     let Some(l) = run.layout else { return };
-    let looks = run.settings().looks();
+    let looks = run.looks();
     let scene = Scene {
         layout: &l,
         paint: Paint::new(looks.invert),
@@ -806,6 +881,7 @@ pub fn paint(host: &mut dyn Host, run: &Run, title: &str, lang: game_play::i18n:
         },
         lang,
         bindings: &run.settings().bindings,
+        rules: run.session().game().rules(),
     };
     shots::draw_static(host, &scene, title);
     for z in Zone::ALL {

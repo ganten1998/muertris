@@ -189,6 +189,11 @@ impl ModeRun {
         RISES[(self.variant as usize).min(RISES.len() - 1)]
     }
 
+    /// The Duel (DESIGN.md 17.4): Tierra without its rising rubble.
+    pub(crate) fn without_rise(&mut self) {
+        self.rise_at = None;
+    }
+
     /// The board a run starts on: the dig race's first rubble (at most 10 rows), practice's rubble option.
     pub(crate) fn initial_board(&mut self) -> Board {
         let n = match self.mode {
@@ -285,6 +290,12 @@ impl ModeRun {
             ModeId::Catrina => score::section_timing(self.lines),
             _ => Timing { gravity: self.gravity(), ..self.base },
         }
+    }
+
+    /// The run has `lines` already.
+    #[cfg(test)]
+    pub(crate) fn starts_at(&mut self, lines: u32) {
+        self.lines = lines;
     }
 
     pub(crate) fn score(&self) -> u64 {

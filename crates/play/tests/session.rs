@@ -7,6 +7,7 @@ use common::*;
 use game_core::{Phase, Piece, Rot, Spin, ENGINE_VERSION, MS, SECOND};
 use game_handling::Action;
 use game_play::modes::ModeId;
+use game_play::records::RuleSet;
 use game_play::session::{End, Session, Status};
 use game_play::settings::SettingId;
 
@@ -117,8 +118,8 @@ fn a_direction_pressed_before_a_piece_enters_moves_it_one_column_as_it_enters() 
 }
 
 #[test]
-fn arcade_drops_without_locking_and_soft_drop_locks_a_piece_on_the_stack() {
-    let mut s = Session::new(start(ModeId::Carrera, 1, 7, &[(SettingId::ControlStyle, 1)]));
+fn engine_7s_arcade_drops_without_locking_and_soft_drop_locks_a_piece_on_the_stack() {
+    let mut s = Session::with_engine(start(ModeId::Carrera, 1, 7, &[(SettingId::ControlStyle, 1)]), OLD_ARCADE);
     s.advance(SECOND);
     let first = s.view().active.unwrap();
     s.press(SECOND + 10 * MS, Action::HardDrop);
@@ -235,7 +236,7 @@ fn a_bot_race_finishes_at_its_goal() {
     bot_play(&mut s, 0, 10 * MINUTE, 50 * MS);
     let o = s.outcome().expect("the race ended").clone();
     assert_eq!(o.end, End::Goal);
-    assert!(o.ranked && o.standard);
+    assert!(o.ranked && o.rules == RuleSet::Standard);
     assert!(o.lines >= 20 && o.lines < 24);
     assert_eq!(o.time, s.stats().time);
     assert!(o.time > 0);

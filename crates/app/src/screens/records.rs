@@ -1,9 +1,9 @@
-//! The records (DESIGN.md 7.8, 8.3): a board per mode, variant and standard or custom rules, five records each
+//! The records (DESIGN.md 7.8, 8.3): a board per mode, variant and rules (Standard, Arcade, custom), five records each
 //! with their dates; a record with a replay opens it. Also how a finished run enters the records and which
 //! replays the save keeps (7.9): the last run of each mode, and the best of each board.
 
 use game_play::modes::{mode, modes, Metric, ModeId};
-use game_play::records::{BoardKey, Record};
+use game_play::records::{BoardKey, Record, RuleSet};
 use game_play::replay::Replay;
 
 use crate::abi::Host;
@@ -76,8 +76,8 @@ pub fn items(app: &App) -> Vec<Item> {
     v.push(Item::chips("", variants, Some(key.variant as usize)));
     v.push(Item::chips(
         "",
-        vec![text(lang, Str::Standard).to_string(), text(lang, Str::Custom).to_string()],
-        Some(usize::from(!key.standard)),
+        [Str::Standard, Str::Arcade, Str::Custom].map(|s| text(lang, s).to_string()).to_vec(),
+        Some(key.rules as usize),
     ));
     let board = app.save.records.board(key);
     if board.is_empty() || info.metric == Metric::None {
@@ -85,9 +85,9 @@ pub fn items(app: &App) -> Vec<Item> {
     }
     for (k, r) in board.iter().enumerate() {
         let line = format!("{}.  {}   {}", k + 1, record_value(app, info.metric, r), date(r.date));
-        // (a record whose replay is kept opens it; one without is drawn disabled)
+        // (a record whose replay is kept, and plays, opens it; one without is drawn disabled)
         let row = Item::row(line);
-        v.push(if r.replay.is_some() { row } else { row.disabled() });
+        v.push(if r.watchable().is_some() { row } else { row.disabled() });
     }
     v
 }
@@ -105,7 +105,7 @@ pub fn on(app: &mut App, host: &mut dyn Host, ev: Ev, items: &[Item]) -> i32 {
             let n = ModeId::ALL.len() as i32;
             let to = pick(ev, key.mode as i32, n);
             let m = ModeId::from_index(to as u8).unwrap_or(key.mode);
-            app.board = BoardKey { mode: m, variant: mode(m).default_variant, standard: key.standard };
+            app.board = BoardKey { mode: m, variant: mode(m).default_variant, rules: key.rules };
             1
         }
         Ev::Step(1, _) | Ev::Part(1, _) => {
@@ -113,19 +113,15 @@ pub fn on(app: &mut App, host: &mut dyn Host, ev: Ev, items: &[Item]) -> i32 {
             app.board.variant = pick(ev, key.variant as i32, n) as u8;
             1
         }
-        Ev::Step(2, _) => {
-            app.board.standard = !key.standard;
-            1
-        }
-        Ev::Part(2, k) => {
-            app.board.standard = k == 0;
+        Ev::Step(2, _) | Ev::Part(2, _) => {
+            app.board.rules = RuleSet::ALL[pick(ev, key.rules as i32, RuleSet::ALL.len() as i32) as usize];
             1
         }
         Ev::Act(i) => {
             let board = app.save.records.board(key);
             let first = 3 + usize::from(board.is_empty() || info.metric == Metric::None);
             let Some(r) = i.checked_sub(first).and_then(|k| board.get(k)) else { return 0 };
-            let Some(id) = r.replay else { return 0 };
+            let Some(id) = r.watchable() else { return 0 };
             open_stored(app, host, id, Screen::Records)
         }
         _ => 0,
@@ -157,7 +153,7 @@ pub fn open(app: &mut App, host: &mut dyn Host, r: &Replay, from: Screen) -> i32
     match r.player() {
         Some(p) => {
             let now = host.clock_ms() as u32;
-            app.replay = Some(Run::new(Driver::Replay(Box::new(p)), now, 0));
+            app.replay = Some(Run::new(Driver::Replay(Box::new(p)), now, 0).watched_with(&app.save.settings));
             app.replay_from = from;
             app.go(Screen::Replay);
             1
@@ -172,12 +168,14 @@ pub fn open(app: &mut App, host: &mut dyn Host, r: &Replay, from: Screen) -> i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use game_play::session::{End, Outcome};
+    use game_play::stats::Stats;
 
-    /// Every board key there is (each mode's variants, standard and custom).
+    /// Every board key there is (each mode's variants, by each rule set).
     fn all_boards() -> impl Iterator<Item = BoardKey> {
         modes().iter().flat_map(|m| {
             (0..m.variants.len() as u8)
-                .flat_map(move |v| [true, false].map(|s| BoardKey { mode: m.id, variant: v, standard: s }))
+                .flat_map(move |v| RuleSet::ALL.map(|rules| BoardKey { mode: m.id, variant: v, rules }))
         })
     }
 
@@ -191,7 +189,56 @@ mod tests {
     #[test]
     fn every_board_is_listed_once() {
         let keys: Vec<BoardKey> = all_boards().collect();
-        let want: usize = modes().iter().map(|m| 2 * m.variants.len()).sum();
+        let want: usize = modes().iter().map(|m| 3 * m.variants.len()).sum();
         assert_eq!(keys.len(), want);
+    }
+
+    /// The page's third line chooses the board: its chips, and a step along them.
+    #[test]
+    fn the_third_line_chooses_whose_board() {
+        let (mut app, mut h) = (App::new(), crate::abi::RecHost::new(1404, 1872));
+        let shown = |app: &App| match &items(app)[2].kind {
+            crate::ui::Kind::Chips { chips, sel, .. } => chips[sel.expect("one is chosen")].clone(),
+            k => panic!("{k:?}"),
+        };
+        for (ev, want) in [
+            (Ev::Step(2, 1), "Arcade"),
+            (Ev::Step(2, 1), "Custom"),
+            (Ev::Step(2, 1), "Standard"),
+            (Ev::Part(2, 1), "Arcade"),
+            (Ev::Step(0, 1), "Arcade"),
+        ] {
+            let list = items(&app);
+            assert_eq!(on(&mut app, &mut h, ev, &list), 1);
+            assert_eq!(shown(&app), want);
+        }
+    }
+
+    /// A record of an engine whose runs no longer play stays on its board, and offers no replay to watch.
+    #[test]
+    fn a_record_of_an_engine_that_no_longer_plays_offers_no_replay() {
+        let (mut app, mut h) = (App::new(), crate::abi::RecHost::new(1404, 1872));
+        app.board = BoardKey { mode: ModeId::Vigilia, variant: 0, rules: RuleSet::Arcade };
+        for (score, engine) in [(300, 9), (200, 8)] {
+            let outcome = Outcome {
+                mode: ModeId::Vigilia,
+                variant: 0,
+                end: End::ToppedOut,
+                time: 60_000_000,
+                score,
+                lines: 10,
+                grade: None,
+                rules: RuleSet::Arcade,
+                ranked: true,
+            };
+            assert!(app.save.records.insert_of(engine, &outcome, &Stats::default(), 0, Some(1)).is_some());
+        }
+        let list = items(&app);
+        assert_eq!(list[3..].iter().map(|i| i.focusable()).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(on(&mut app, &mut h, Ev::Act(4), &list), 0);
+        assert!(app.replay.is_none() && h.toasts.is_empty());
+        // (the save here holds no replay 1: the first row tries to open it)
+        on(&mut app, &mut h, Ev::Act(3), &list);
+        assert_eq!(h.toasts.len(), 1);
     }
 }

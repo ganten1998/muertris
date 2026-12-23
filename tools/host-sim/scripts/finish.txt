@@ -635,6 +635,8 @@ press 57
 run 100
 press 57
 run 100
+press 57
+run 100
 expect fast-only
 expect no-queue
 press 57
@@ -676,6 +678,10 @@ press 108
 press 28
 run 1200
 mark
+press 57
+run 100
+press 57
+run 100
 press 57
 run 100
 press 57

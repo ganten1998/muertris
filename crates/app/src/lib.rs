@@ -14,7 +14,7 @@ pub mod ui;
 
 use game_play::i18n::Lang;
 use game_play::modes::ModeId;
-use game_play::records::BoardKey;
+use game_play::records::{BoardKey, RuleSet};
 use game_play::save::SaveFile;
 use game_play::settings::Page;
 
@@ -115,7 +115,7 @@ impl App {
             replay: None,
             replay_from: Screen::Records,
             records_from: Screen::Title,
-            board: BoardKey { mode: ModeId::Carrera, variant: 1, standard: true },
+            board: BoardKey { mode: ModeId::Carrera, variant: 1, rules: RuleSet::Standard },
             result: None,
             capture: None,
             seeds: 0,

@@ -4,11 +4,11 @@
 //! A shot holds exactly what its zone's pixels depend on (the time to the second, a statistic as its digits), so
 //! "differs" means "the pixels would change".
 
-use game_core::{Piece, Spin, PREVIEW_MAX};
-use game_play::finesse::{Drill, Keys};
+use game_core::{Piece, Rules, Spin, PREVIEW_MAX};
+use game_play::finesse::{Drill, Finesse, Keys};
 use game_play::i18n::Lang;
 use game_play::session::View;
-use game_play::settings::{Bindings, Looks};
+use game_play::settings::{Bindings, FinesseShown, Looks};
 
 use crate::abi::{flags, role, Host};
 use crate::render::board::{self, Block, BoardLooks, BoardShot, EndWord, Paint, ABOVE, GHOST};
@@ -77,6 +77,10 @@ pub enum Stat {
     Drill,
     /// The coach's drills done with the fewest keys.
     Fewest,
+    /// Finesse in every mode (DESIGN.md 7.14): the clean percent, and the faults after it, as Looks > Finesse says.
+    Finesse,
+    /// Finesse's faults alone.
+    Faults,
 }
 
 impl Stat {
@@ -96,6 +100,8 @@ impl Stat {
             Stat::Apm => Str::StatApm,
             Stat::Drill => Str::StatDrill,
             Stat::Fewest => Str::StatFewest,
+            Stat::Finesse => Str::StatFinesse,
+            Stat::Faults => Str::StatFaults,
         }
     }
 }
@@ -286,6 +292,9 @@ pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>
     if show.pps {
         stats.push(Stat::Pps, Num::hundredths(h.pps_x100), max);
     }
+    if let Some((s, v)) = h.finesse.and_then(|f| finesse_stat(f, looks.finesse)) {
+        stats.push(s, v, max);
+    }
     if show.kpp {
         stats.push(Stat::Kpp, Num::hundredths(h.kpp_x100), max);
     }
@@ -293,6 +302,36 @@ pub fn target(view: &View, looks: &Looks, max_stats: usize, end: Option<EndWord>
         stats.push(Stat::Apm, Num::tenths(h.apm_x10), max);
     }
     Shots { board, notice, next, hold, stats }
+}
+
+/// The design pixels of digits the statistics column holds at every body size (nine glyphs: `layout`'s test).
+const STAT_ROOM: i32 = 9 * 6 - 1;
+
+/// Finesse as Looks > Finesse shows it (DESIGN.md 7.14): the clean percent ("-" before the first judged piece) and
+/// the faults, "97% 3", or one of them; none with Off. Both too wide for the column: the percent alone.
+pub fn finesse_stat(f: Finesse, shown: FinesseShown) -> Option<(Stat, Num)> {
+    let mut percent = Num::default();
+    match f.clean_percent() {
+        Some(p) => {
+            percent.push_u64(p as u64, 1);
+            percent.push(b'%');
+        }
+        None => percent.push(b'-'),
+    }
+    let faults = Num::of_u64(f.faults as u64);
+    match shown {
+        FinesseShown::PercentAndFaults => {
+            let mut both = percent;
+            both.push(b' ');
+            both.push_str(faults.as_bytes());
+            // (a count too long for the buffer is too wide as well)
+            let fits = digits::width(both.as_bytes()) <= STAT_ROOM;
+            Some((Stat::Finesse, if fits { both } else { percent }))
+        }
+        FinesseShown::Percent => Some((Stat::Finesse, percent)),
+        FinesseShown::Faults => Some((Stat::Faults, faults)),
+        FinesseShown::Off => None,
+    }
 }
 
 /// What every zone is drawn with besides its shot.
@@ -304,6 +343,8 @@ pub struct Scene<'a> {
     pub lang: Lang,
     /// The run's keys, for the coach's lines.
     pub bindings: &'a Bindings,
+    /// The run's rules: Next and Hold show a piece as it enters.
+    pub rules: &'a Rules,
 }
 
 impl Scene<'_> {
@@ -405,7 +446,7 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
             for (i, pc) in n.pieces.iter().enumerate().take(l.next_shown as usize) {
                 let Some(pc) = *pc else { continue };
                 let cell = if i == 0 { l.small } else { l.tiny };
-                board::piece(host, pc, r.x, y, cell, s.looks.skin, Block::Piece(pc as u8), p);
+                board::piece(host, (pc, s.rules.entry_rot(pc)), r.x, y, cell, s.looks.skin, Block::Piece(pc as u8), p);
                 y += 2 * cell + if i == 0 { l.small / 2 } else { l.tiny / 2 };
             }
         }
@@ -418,13 +459,15 @@ pub fn draw_zone(host: &mut dyn Host, z: Zone, shots: &Shots, s: &Scene) {
             host.kit_text(r.x, r.y, r.w, l.caption_line, text(s.lang, Str::Hold), role::CAPTION, s.tone(flags::LEFT));
             if let Some(pc) = h.piece {
                 let kind = if h.available { Block::Piece(pc as u8) } else { Block::Spent };
-                board::piece(host, pc, r.x, r.y + l.caption_line, l.hold_cell, s.looks.skin, kind, p);
+                let entering = (pc, s.rules.entry_rot(pc));
+                board::piece(host, entering, r.x, r.y + l.caption_line, l.hold_cell, s.looks.skin, kind, p);
             }
         }
         Zone::Stats => {
             let r = l.stats;
+            let step = l.stat_step(shots.stats.n as usize);
             for (i, (k, v)) in shots.stats.items[..shots.stats.n as usize].iter().enumerate() {
-                let y = r.y + i as i32 * l.stat_h;
+                let y = r.y + i as i32 * step;
                 host.kit_text(r.x, y, r.w, l.caption_line, text(s.lang, k.label()), role::CAPTION, s.tone(flags::LEFT));
                 digits::draw(host, v.as_bytes(), r.x, y + l.caption_line, l.dpx, p.ink);
             }
@@ -558,5 +601,56 @@ mod tests {
         assert_eq!(clear_words(Lang::Es, 4, 0), "Cuádruple");
         assert_eq!(clear_words(Lang::En, 0, 0), "");
         assert_eq!(with_number("Streak x", 3), "Streak x3");
+    }
+
+    #[test]
+    fn finesse_shows_as_its_setting_says() {
+        use std::string::String;
+        let f = |judged, faults| Finesse { judged, faults };
+        let shown = |f, s| {
+            finesse_stat(f, s).map(|(k, v): (Stat, Num)| (k, String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        };
+        let s = |k: Stat, v: &str| Some((k, String::from(v)));
+        assert_eq!(shown(f(0, 0), FinesseShown::PercentAndFaults), s(Stat::Finesse, "- 0"), "a dash before the first");
+        assert_eq!(shown(f(200, 3), FinesseShown::PercentAndFaults), s(Stat::Finesse, "98% 3"));
+        assert_eq!(shown(f(200, 3), FinesseShown::Percent), s(Stat::Finesse, "98%"));
+        assert_eq!(shown(f(200, 3), FinesseShown::Faults), s(Stat::Faults, "3"));
+        assert_eq!(shown(f(200, 3), FinesseShown::Off), None);
+        assert_eq!(shown(f(7, 0), FinesseShown::Percent), s(Stat::Finesse, "100%"));
+        // The widest the column always holds (nine glyphs), and past it the percent alone.
+        assert_eq!(shown(f(200_000, 99_999), FinesseShown::PercentAndFaults), s(Stat::Finesse, "50% 99999"));
+        assert_eq!(shown(f(200_000, 100_000), FinesseShown::PercentAndFaults), s(Stat::Finesse, "50%"));
+        assert_eq!(shown(f(u32::MAX, u32::MAX), FinesseShown::PercentAndFaults), s(Stat::Finesse, "0%"));
+    }
+
+    #[test]
+    fn finesse_is_the_statistic_after_pieces_a_second_but_in_the_coach() {
+        use game_play::modes::ModeId;
+        use game_play::session::{Session, Start};
+        use game_play::settings::{SettingId, Settings};
+        let session = |mode, shown: u32| {
+            let mut settings = Settings::defaults();
+            settings.set(SettingId::Finesse, shown);
+            Session::new(Start { mode, variant: 0, seed: 1, settings, countdown: true })
+        };
+        let s = session(ModeId::Vela, 0);
+        let t = target(&s.view(), &s.start().settings.looks(), STATS_MAX, None, false);
+        let kinds: Vec<Stat> = t.stats.items[..t.stats.n as usize].iter().map(|(k, _)| *k).collect();
+        // (Vela's six with the default looks, then finesse: what the column keeps room for, layout::STATS_SHOWN)
+        assert_eq!(
+            kinds,
+            [Stat::TimeLeft, Stat::Time, Stat::Lines, Stat::Level, Stat::Score, Stat::Pps, Stat::Finesse]
+        );
+        assert_eq!(kinds.len(), crate::render::layout::STATS_SHOWN as usize);
+        assert_eq!(t.stats.get(Stat::Finesse).map(|v| v.as_bytes()), Some(&b"- 0"[..]));
+        for (shown, want) in [(1, Some(Stat::Finesse)), (2, Some(Stat::Faults)), (3, None)] {
+            let s = session(ModeId::Carrera, shown);
+            let t = target(&s.view(), &s.start().settings.looks(), STATS_MAX, None, false);
+            let last = t.stats.items[..t.stats.n as usize].last().map(|(k, _)| *k);
+            assert_eq!(last.filter(|k| matches!(k, Stat::Finesse | Stat::Faults)), want, "Finesse {shown}");
+        }
+        let s = session(ModeId::Escuela, 0);
+        let t = target(&s.view(), &s.start().settings.looks(), STATS_MAX, None, false);
+        assert!(t.stats.get(Stat::Finesse).is_none() && t.stats.get(Stat::Faults).is_none());
     }
 }

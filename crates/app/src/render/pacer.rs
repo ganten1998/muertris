@@ -11,7 +11,10 @@
 //!   (Next, at five pieces a second or more) cannot keep another (Stats) waiting for good;
 //! - draws every other zone as it shows it;
 //! - when it sends nothing, toggles one 4 x 4 pulse mark, so every pass changes something and stays chained
-//!   (nothing is cleaned in play), the marks taken in turn so each also waits a pace;
+//!   (nothing is cleaned in play), the marks taken in turn so each also waits a pace. On a host that holds the
+//!   clean for as long as the passes come (`metric::HOLDS_CLEAN`), a mark only starts the chain (`Pacer::follow`),
+//!   each being a refresh the next key would wait behind, and goes again where the host would hold it no longer
+//!   (`Pacer::hold_ends`);
 //! - draws everything at the first pass of a screen, and changes nothing at a rest;
 //! - on a pass a key brought (a host that refreshes keys fast while the app animates: `metric::KEYS_FAST`), sends
 //!   the board at once, whatever the pace: the piece and its ghost together, so the ghost never trails the piece.
@@ -83,6 +86,10 @@ pub struct Input {
     pub keyed: bool,
     /// The host's screen shows each frame as soon as it is sent (`instant`).
     pub instant: bool,
+    /// The host holds the clean while the app's next pass is due within its pause, whether the passes change
+    /// anything or not (`metric::HOLDS_CLEAN`): once the chain runs (`Pacer::chained`) no mark pulses, until its
+    /// hold is about to end (`Pacer::hold_ends`).
+    pub holds: bool,
 }
 
 /// The pass a live run asks for at a pace of 100 ms or more (a frame), and the one after a pass that drew
@@ -90,6 +97,19 @@ pub struct Input {
 /// queue behind it.
 pub const FRAME_MS: u32 = 100;
 pub const SETTLE_MS: u32 = 300;
+/// How soon after the last fast refresh a pass must come to be sure of its own (`Pacer::follow`): the host's pause of
+/// 150 ms, less what its clock and the app's may be apart in two passes.
+pub const CHAIN_MS: u32 = 140;
+/// Passes further apart than this are no longer one chain, whatever the host held in between: past the longest a pass
+/// waits in play, for a fast refresh still showing (some 200 ms) and the loop's wake.
+pub const CHAIN_GAP_MS: u32 = 400;
+/// Such a host holds the clean for 10 s while nothing changes, then it goes, in the middle of play too (docs/KIT.md
+/// there, "How a pass follows input"). A little before, a mark puts it off.
+pub const HOLD_STILL_MS: u32 = 9_000;
+/// The one longer wait a run asks for with "Keep the board fast" off, on a host that holds the clean while passes
+/// come: past the host's pause of 150 ms, which lets the clean go, by one of the loop's wakes of 30 ms. A key's
+/// pass still comes at once.
+pub const LET_CLEAN_MS: u32 = 180;
 
 /// The host's floor for asked-for passes (`request_redraw` holds a shorter request to it) on a Grimoire that does
 /// not say, and the most the game takes a host's answer for.
@@ -149,6 +169,16 @@ pub struct Pacer {
     pub settling: bool,
     /// When the last pass that changed something was (the app's clock).
     pub drawn_at: Option<u32>,
+    /// The host's `quick_at`, as the app can know it: when an asked-for pass last changed something, or a key's pass
+    /// did as a fast one.
+    pub quick_at: Option<u32>,
+    /// The chain runs: a fast refresh has gone out and its clean is owed, so every pass that changes something is
+    /// refreshed fast until the passes stop (`follow`). Read only on a host that holds the clean (`Input::holds`).
+    pub chained: bool,
+    /// The last pass changed nothing.
+    pub still: bool,
+    /// When the run asked for the wait that lets the host clean (`lets_clean`), until the next pass.
+    pub let_at: Option<u32>,
 }
 
 /// How many pulse marks take turns at a pace: enough that each waits a pace before it changes again, with passes a
@@ -214,7 +244,7 @@ pub fn plan(p: &Pacer, i: &Input) -> Plan {
     if let Some(z) = pick {
         return Plan::Send(z);
     }
-    if i.pulse {
+    if i.pulse && (!i.holds || !p.chained || p.hold_ends(i.now)) {
         Plan::Pulse(p.next_mark % pulse_marks(i.pace))
     } else {
         Plan::Still
@@ -242,6 +272,49 @@ impl Pacer {
         }
     }
 
+    /// Follows what the host makes of its fast refreshes (DESIGN.md 2.5) after a pass that did `plan` at `now`:
+    /// `keyed`, a key brought it; `live`, the run is live; `near`, the pass came soon enough after the last
+    /// (`CHAIN_GAP_MS`). An asked-for pass is refreshed fast within the pause of the last such refresh, or while a
+    /// clean is owed; else it is refreshed at full depth, and the next is within its pause. A key's is fast in the
+    /// same cases, and at full depth it starts nothing. So after a whole-screen refresh, or a rest, two passes in a
+    /// row must change something before the host has a clean to hold. (A pass that comes late starts the chain
+    /// anew, but the host may hold the same clean yet.)
+    pub fn follow(&mut self, plan: Plan, now: u32, keyed: bool, live: bool, near: bool) {
+        // (the wait for the clean is over, or a key's pass came before its end)
+        let cleaned = self.let_at.filter(|&at| at != now).map(|at| now.wrapping_sub(at) >= LET_CLEAN_MS);
+        if cleaned.is_some() {
+            self.let_at = None;
+        }
+        let near = near && cleaned != Some(true);
+        self.still = plan == Plan::Still;
+        if !live || !near || plan == Plan::All {
+            self.chained = false;
+            self.quick_at = None;
+        } else if plan != Plan::Still {
+            self.chained |= self.quick_at.is_some_and(|at| now.wrapping_sub(at) < CHAIN_MS);
+            if self.chained || !keyed {
+                self.quick_at = Some(now);
+            }
+        }
+    }
+
+    /// Whether the host is about to hold the clean no longer (`HOLD_STILL_MS`), so that a mark is to put it off.
+    pub fn hold_ends(&self, now: u32) -> bool {
+        self.quick_at.is_some_and(|at| now.wrapping_sub(at) >= HOLD_STILL_MS)
+    }
+
+    /// With "Keep the board fast" off on a host that holds the clean while passes come: whether the pass at `now`
+    /// is to ask for the next past the host's pause (`LET_CLEAN_MS`), so the clean goes out: once, when the pass
+    /// before it changed nothing. (This one has yet to plan, and a clean right after a change would hold up the
+    /// next.) The chain ends with the wait (`follow`), or goes on when a key brings a pass into it.
+    pub fn lets_clean(&mut self, now: u32) -> bool {
+        let lets = self.still && self.chained && self.let_at.is_none();
+        if lets {
+            self.let_at = Some(now);
+        }
+        lets
+    }
+
     /// Whether pulse mark `i` is drawn.
     pub fn mark(&self, i: usize) -> bool {
         self.marks & (1 << i) != 0
@@ -263,7 +336,17 @@ mod tests {
     use super::*;
 
     fn input(differs: [bool; ZONES], now: u32) -> Input {
-        Input { differs, now, pace: 200, live: true, first: false, pulse: true, keyed: false, instant: false }
+        Input {
+            differs,
+            now,
+            pace: 200,
+            live: true,
+            first: false,
+            pulse: true,
+            keyed: false,
+            instant: false,
+            holds: false,
+        }
     }
 
     #[test]
@@ -466,6 +549,79 @@ mod tests {
         assert!(p.mark(0) && !p.mark(1) && !p.mark(2));
         // (no pulse when it is off)
         assert_eq!(plan(&p, &Input { pulse: false, ..input(NONE, 900) }), Plan::Still);
+    }
+
+    /// The chain as `follow` tells it: the host has a clean to hold once two passes within its pause have changed
+    /// something, the first of them one the app asked for.
+    #[test]
+    fn a_host_that_holds_the_clean_gets_marks_until_the_chain_runs() {
+        let i = |now: u32| Input { holds: true, ..input(NONE, now) };
+        let step = |p: &mut Pacer, now: u32, keyed: bool, differs: [bool; ZONES]| {
+            let pl = plan(p, &Input { differs, keyed, ..i(now) });
+            p.apply(pl, now, 200);
+            p.follow(pl, now, keyed, true, true);
+            pl
+        };
+        let mut p = Pacer::default();
+        p.apply(Plan::All, 0, 200);
+        p.follow(Plan::All, 0, true, true, true);
+        assert_eq!(step(&mut p, 300, false, NONE), Plan::Pulse(0));
+        assert_eq!(step(&mut p, 420, false, NONE), Plan::Pulse(1));
+        for now in [540, 660, 2_000, 2_120] {
+            assert_eq!(step(&mut p, now, false, NONE), Plan::Still, "{now}");
+        }
+        // Zones and keys go as on any host.
+        assert_eq!(step(&mut p, 2_240, false, ALL), Plan::Send(Zone::Board));
+        assert_eq!(step(&mut p, 2_250, true, ALL), Plan::Piece);
+        // A rest ends the chain: a mark starts it, and two passes too far apart do not.
+        p.follow(Plan::Still, 2_400, false, false, true);
+        assert_eq!(step(&mut p, 2_900, false, NONE), Plan::Pulse(2));
+        assert_eq!(step(&mut p, 3_050, false, NONE), Plan::Pulse(0));
+        assert_eq!(step(&mut p, 3_150, false, NONE), Plan::Pulse(1));
+        assert_eq!(step(&mut p, 3_250, false, NONE), Plan::Still);
+        // A key's pass at full depth (nothing fast before it) starts nothing: the asked-for one after it does.
+        p.follow(Plan::Still, 3_300, false, false, true);
+        assert_eq!(step(&mut p, 3_900, true, ALL), Plan::Piece);
+        assert_eq!(step(&mut p, 4_000, false, NONE), Plan::Pulse(2));
+        assert_eq!(step(&mut p, 4_100, false, NONE), Plan::Pulse(0));
+        assert_eq!(step(&mut p, 4_200, false, NONE), Plan::Still);
+        // (a host that does not hold the clean gets a mark in every pass that sends nothing, as ever)
+        assert_eq!(plan(&p, &input(NONE, 4_300)), Plan::Pulse(1));
+    }
+
+    /// The host's hold ends after 10 s without a change: one mark in time puts that off, however long the run is. A
+    /// pass that came late starts the chain anew, with its two marks.
+    #[test]
+    fn a_mark_goes_before_the_hold_ends() {
+        let run = |late: Option<u32>| {
+            let mut p = Pacer::default();
+            p.apply(Plan::All, 0, 200);
+            p.follow(Plan::All, 0, true, true, true);
+            let (mut now, mut marks) = (300, Vec::new());
+            while now < 1_800_000 {
+                let near = late != Some(now);
+                let pl = plan(&p, &Input { holds: true, ..input(NONE, now) });
+                p.apply(pl, now, 200);
+                p.follow(pl, now, false, true, near);
+                if matches!(pl, Plan::Pulse(_)) {
+                    marks.push(now);
+                }
+                now += 100;
+            }
+            (p, marks)
+        };
+        // (two to start; then one every nine seconds, to the end of half an hour)
+        let (mut p, marks) = run(None);
+        assert_eq!(marks[..4], [300, 400, 9_400, 18_400]);
+        assert!(marks[1..].windows(2).all(|w| w[1] - w[0] == HOLD_STILL_MS), "{marks:?}");
+        assert_eq!(marks.len(), 1 + 1_799_600_usize.div_ceil(9_000));
+        let (_, marks) = run(Some(200_000));
+        assert_eq!(marks.iter().filter(|m| (199_000..202_000).contains(*m)).count(), 2, "{marks:?}");
+        // A rest cleans, and the chain is a new one.
+        p.follow(Plan::Still, 1_800_000, false, false, true);
+        assert!(!p.chained);
+        // (a host that holds nothing is not asked)
+        assert!(!Pacer::default().hold_ends(1_000_000));
     }
 
     #[test]

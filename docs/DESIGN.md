@@ -28,6 +28,7 @@ Contents:
 14. Lane contracts
 15. Words
 16. Designer feedback
+17. Versus
 
 ---
 
@@ -40,7 +41,7 @@ These were made before this document and are not reopened here.
 - **All Rust.** A Cargo workspace: pure rules (`crates/core`), pure handling (`crates/handling`), sessions and
   data (`crates/play`), the wasm app (`crates/app`), and tools (`tools/`). Rules and handling are integer-only,
   run on a clock the caller passes, and build and test natively.
-- **Legal** (LEGAL.md). An original game in its genre. 10 columns, **20 visible rows** by default (22 before 0.3.9). Our own mode
+- **Legal** (LEGAL.md). An original game in its genre. 10 columns, **22 visible rows** by default (20 in 0.3.9 and 0.3.10). Our own mode
   names (Spanish, Día de Muertos) with a plain English description each. Words: section 15.
 - **Looks.** Crisp 1-bit black and white during play (a fast e-ink refresh shows grays as black or white). A
   restrained Día de Muertos touch: a small marigold (cempasúchil) mark and plain double rules in play; in the
@@ -205,6 +206,11 @@ From `apphost_tick`, `KitInput`, `app_flush_in` and `display.rs`:
   changed nothing is chained only within 150 ms of the last pass that changed something, so with passes 100 to
   120 ms apart, about 250 ms without a change lets the clean out. During play that would flash the board every time
   a slow piece hangs still for a moment. The pulse (8.5) exists to prevent it.
+- **A Grimoire that holds the clean** (#651) answers 1 for kit metric 53 `HOLDS_CLEAN`: for an app whose manifest sets
+  `quick_refresh`, the clean waits while the app's next requested pass is due within the pause, whether the passes
+  change anything or not, until nothing has changed for 10 s. An app that wants it sooner asks for a pass later than
+  the pause. Every Grimoire before it answers -1. Play sends such a host no pulse but where the hold starts or is
+  about to end (8.5).
 - **Asked-for passes are not paced by the panel.** Input passes wait while the last fast refresh still shows
   (`display_fast_busy`); requested passes do not. Two fast refreshes of overlapping rectangles closer than the
   waveform (DU about 188 ms on the Scribe at room temperature, longer when cold) queue in the e-ink driver
@@ -273,6 +279,8 @@ tools/
                              meters fuel per call, models the host's refresh rules, renders PNGs,
                              runs the word check (L2)
   pack/      pack            bin, deps: game-app (rlib, for brand.rs): builds dist/<id>/ (L4)
+  arcade-model/              Python, no crate: the Arcade style's turns in a model of their own, which wrote the
+                             turns and the fewest moves the tests hold the code to (6.3)
   build-package.sh           builds app.wasm in release, then runs pack (the skeleton's; L4 keeps it working)
 docs/  BRIEF.md LEGAL.md DESIGN.md (this) DEVICE-TEST.md (L4, the owner's checks)
 ```
@@ -332,6 +340,8 @@ awk '/^<!-- file: rust-toolchain.toml -->$/{f=1;next} f&&/^```/{if(p){exit}p=1;n
 [workspace]
 resolver = "2"
 members = ["crates/*", "tools/*"]
+# (Python, no crate)
+exclude = ["tools/arcade-model"]
 
 [workspace.package]
 version = "0.1.0"
@@ -396,23 +406,31 @@ pub const SECOND: Micros = 1_000_000;
 /// Bumped whenever a change would make an old replay play differently. 2: the rules of 0.2 and 0.3.1;
 /// 3 (0.3.2): pieces enter above the field. 4 (0.3.4): an early direction moves the next piece as it enters;
 /// the Arcade control style. 5 (0.3.7): DAS, ARR and DCD count whole frames. 6 (0.3.9): a lock ends the game
-/// only when the whole piece lies above the field, and the height setting's first choice is 20 rows.
-pub const ENGINE_VERSION: u16 = 6;
+/// only when the whole piece lies above the field, and the height setting's first choice is 20 rows. 7 (0.3.11):
+/// that first choice is 22 rows again, 20 no longer offered; a run may be given rubble from outside (17.2).
+/// 8 (0.3.12, never published): an Arcade control style in whole frames; none of its runs plays any more. 9 (0.3.13):
+/// the Arcade control style has turns and kicks of its own, and all else is the player's (6.3).
+pub const ENGINE_VERSION: u16 = 9;
 /// The oldest engine whose replays and suspended runs still play: engine 2's by `Rules::enter_above` off.
 pub const ENGINE_OLDEST: u16 = 2;
+/// Whether runs of an engine still play: 2 to 7, and 9.
+pub const fn plays(engine: u16) -> bool;
 /// Whether runs of an engine enter their pieces above the field (engine 3 on).
 pub const fn enters_above(engine: u16) -> bool;
 /// Whether runs of an engine keep a direction pressed before a piece entered for it (engine 4 on, 6.2).
 pub const fn keeps_early_shift(engine: u16) -> bool;
 /// Whether runs of an engine may be played in the Arcade control style (engine 4 on, 6.2).
 pub const fn knows_arcade(engine: u16) -> bool;
+/// Whether the Arcade style has turns and kicks of its own in runs of an engine (engine 9 on, 6.3); before, it was what
+/// the two drop keys mean alone (6.2).
+pub const fn turns_arcade(engine: u16) -> bool;
 /// Whether runs of an engine count DAS, ARR and DCD in whole frames (engine 5 on, 6.2): the session makes its
 /// handler with `Timing::Frames`, else `Timing::Exact`.
 pub const fn counts_frames(engine: u16) -> bool;
 /// Whether runs of an engine end at a lock only when the whole piece lies above the field (engine 6 on, 5.2 Top
 /// outs); before, when any cell of it did.
 pub const fn locks_out_whole(engine: u16) -> bool;
-/// The field's height at the height setting's first choice in runs of an engine: 20 from engine 6 on, 22 before.
+/// The field's height at the height setting's first choice in runs of an engine: 20 in engine 6, 22 in every other.
 pub const fn first_height(engine: u16) -> u8;
 /// The rows over the visible field a piece in play may reach (0.3.2): 2.
 pub const ABOVE_ROWS: u8 = 2;
@@ -433,8 +451,10 @@ impl Piece {
     pub const fn box_size(self) -> i8;
     /// The four cells at `rot`, as (x, y) inside the box, y up, (0, 0) the box's bottom-left cell.
     pub const fn cells(self, rot: Rot) -> [(i8, i8); 4];
-    /// Where the box's bottom-left cell enters on the board, for a field `visible_rows` high.
+    /// Where the box's bottom-left cell enters on the board, for a field `visible_rows` high: by engine 2's rule, and
+    /// above the field (5.2, Entry).
     pub const fn spawn(self, visible_rows: u8) -> (i8, i8);
+    pub const fn spawn_above(self, visible_rows: u8) -> (i8, i8);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -620,7 +640,7 @@ pub enum SpinRule {
 /// What stays fixed for a whole game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rules {
-    pub visible_rows: u8,        // VISIBLE_MIN..=VISIBLE_MAX, default 20 (22 before 0.3.9)
+    pub visible_rows: u8,        // VISIBLE_MIN..=VISIBLE_MAX, default 22 (20 in 0.3.9 and 0.3.10)
     pub kicks: Kicks,
     pub half_turns: bool,        // 180 rotation allowed
     pub hold: bool,
@@ -631,18 +651,26 @@ pub struct Rules {
     pub enter_above: bool,       // 0.3.2: pieces enter above the field (5.2, Entry); off = engine 2's rule
     pub whole_lock_out: bool,    // 0.3.9: with enter_above, a lock out only wholly above (5.2, Top outs);
                                  // off = engines 3 to 5's lock out of any cell above
+    pub arcade: bool,            // 0.3.13: the Arcade style (6.3), which sets the kicks and the half turns itself
 }
-impl Default for Rules { fn default() -> Rules; } // 20, Standard, true, true, false, false, Bag7, TPiece, true, true
+impl Default for Rules { fn default() -> Rules; }
+                                 // 22, Standard, true, true, false, false, Bag7, TPiece, true, true, false
 
 /// The engine's own tests and moves, which `Game` itself uses, for a caller that works out moves without a game
 /// (the coach's solver, 7.13).
 impl Rules {
+    /// These rules as a game keeps them: a field in its range, and nothing the other rules decide.
+    pub fn settled(self) -> Rules;
     /// Clear of the walls, the floor and the stack, and under the ceiling (the rows over the field, entering above).
     pub fn fits(&self, board: &Board, a: &Active) -> bool;
     /// Where `piece`'s box enters (5.2, Entry), before its one-row drop.
     pub const fn entry_place(&self, piece: Piece) -> (i8, i8);
+    /// The rotation it enters at, which previews and hold show it at: `Rot::Spawn` but in the Arcade style.
+    pub const fn entry_rot(&self, piece: Piece) -> Rot;
     /// That drop: one row down when the row under it is free (entering above), else where it is.
     pub fn entry_drop(&self, board: &Board, a: Active) -> Active;
+    /// The piece turned where it is, before any kick is tried (the Arcade style's states: 6.3).
+    pub const fn turned_in_place(&self, a: Active, turn: Turn) -> Active;
     /// A turn: the first kick that fits and its index; None when none fits or the rules refuse it.
     pub fn turned(&self, board: &Board, a: Active, turn: Turn) -> Option<(Active, u8)>;
 }
@@ -669,6 +697,11 @@ pub enum Command {
     /// Soft drop starts (Some) or stops (None).
     SoftDrop(Option<SoftDrop>),
     HardDrop,
+    /// The Arcade style's hard drop key begins to work or stops (6.3): while it works the piece goes to rest whenever
+    /// it can fall, without locking.
+    Drop(bool),
+    /// Its soft drop: locks the piece in play at once if it rests.
+    Lock,
     Rotate(Turn),
     Hold,
 }
@@ -758,6 +791,9 @@ impl Game {
     pub fn command(&mut self, t: Micros, cmd: Command, sink: &mut dyn Sink) -> bool;
     /// What the player holds now, for the next piece to enter.
     pub fn set_held_input(&mut self, held: HeldInput);
+    /// No key held any more; the piece in play, if this is the moment it entered, enters again with none (practice's
+    /// undo, 7.2).
+    pub fn let_go(&mut self);
     /// Advances to `t`, then the mode's new timing: gravity at once, the rest from their next use.
     pub fn set_timing(&mut self, t: Micros, timing: Timing, sink: &mut dyn Sink);
     /// Advances to `t`, then garbage rows from the bottom, `holes[0]` lowest. The piece in play rides up
@@ -792,6 +828,8 @@ impl Game {
     pub fn grounded(&self) -> bool;
     pub fn lock_due(&self) -> Option<Micros>;
     pub fn soft_drop(&self) -> Option<SoftDrop>;
+    /// How fast a piece falls: the gravity, as soft drop held changes it.
+    pub fn speed(&self) -> Gravity;
     pub fn pieces(&self) -> u32;
     pub fn lines(&self) -> u32;
     /// The running combo after the last lock (None after a lock that cleared nothing).
@@ -810,6 +848,9 @@ impl Game {
 ```
 
 ### 5.2 Semantics
+
+An Arcade game (`Rules::arcade`, engine 9) is this section's too, but for its turns and kicks and the rotation its
+pieces enter at: 6.3.
 
 **Coordinates.** x 0..10 left to right, y 0..40 bottom to top. The board is 40 rows; rows 0..visible_rows are
 shown. A piece's box is N x N (N = `box_size`), cells listed y up from the box's bottom-left; `Active.x/y` is
@@ -831,7 +872,7 @@ the const table:
 
 **Entry.** Since 0.3.2 (engine 3, `Rules::enter_above`) a piece enters **above the field**, as modern titles do:
 its entry place is `spawn_above(v)`, `spawn(v)` two rows up, where every piece's lowest cells are in row v, the
-first hidden row (with 20 visible rows: rows 20 and 21, the I in row 20). If the row under it is free it drops
+first hidden row (with 22 visible rows: rows 22 and 23, the I in row 22). If the row under it is free it drops
 one row at once, so on an open board it shows in the top visible row and the one over it, as it did before; on
 a stack one row from the top it stays where it entered, its lower cells in that last row or over it, and plays on
 (the owner's case: an O over a stack with one row of room no longer ends the game). An initial rotation or hold
@@ -957,7 +998,9 @@ order: Ready's end, collapse, entry, gravity, lock. A `command(t, ..)` runs afte
 **Snapshot.** `encode` writes a version byte and every field, `decode` refuses a wrong version or any value out
 of range; `decode(encode(g)) == g`. `digest` hashes the snapshot. The version byte is also the entry rule:
 3 for a game whose pieces enter above the field, 2 for the old rule, the very bytes engine 2 wrote (so an engine
-2 replay ends on the digest it was recorded with); decode refuses a piece in play above the rows it may reach.
+2 replay ends on the digest it was recorded with); 4 for one that ends at a lock wholly above the field (engine 6),
+and 5 for the Arcade style (engine 9), whose layout ends with whether its hard drop key works.
+Decode refuses a piece in play above the rows it may reach.
 
 ### 5.3 Tests the lane writes
 
@@ -968,9 +1011,9 @@ over 10,000 pieces and never starts with S, Z or O; gravity row times exact to t
 and instant; lock delay, resets, the limit and the step reset; hold rules; initial rotation and hold; entry and
 clear delays (0 and not); twist, mini twist (by corners and by kick 4) on boards written as ASCII art in the
 tests; combo, streak, clean board; garbage with a piece in play; each top out; `restart_board`; the snapshot
-round trip; and **determinism**: 1,000 seeded random command streams, each run once with a single `advance` per
-command and once with `advance` called at random extra moments in between, must give equal digests and equal
-event lists. `cargo test -p game-core` under 30 s.
+round trip; the Arcade style's (6.3); and **determinism**: 1,000 seeded random command streams, each run once with a
+single `advance` per command and once with `advance` called at random extra moments in between, must give equal digests
+and equal event lists. `cargo test -p game-core` under 30 s.
 
 ---
 
@@ -1109,6 +1152,8 @@ impl Handler {
 
 ### 6.2 Semantics
 
+The same in both control styles.
+
 - **One-shot actions.** HardDrop, RotateCw, RotateCcw, Rotate180 and Hold output on every input's press, at the
   press's time: a second key bound to the same turn, pressed while the first is still down, turns again (a roll
   of X then Up is two right turns). The action stays held (for initial rotation and hold) until its last input
@@ -1146,18 +1191,88 @@ impl Handler {
   one column at once, as it would have had it been there for the press; past DAS, auto shift takes it on as
   above. A press let go before the piece entered moves nothing: a press for a piece not yet seen, often a late
   one meant for the piece before, does not place the next. Engine 2 and 3 runs play without it.
-- **Control style** (setting 5, a Handling setting, so a run in either style keeps its records). Standard: the
-  hard drop key drops and locks; soft drop never locks. Arcade (engine 4): the hard drop key is
-  `Command::Drop`, which takes the piece to the floor without locking (its rows count as soft drop rows; its
-  lock delay runs, and it can still slide and turn); while soft drop is held, a piece resting on the stack locks
-  at once (`Command::Lock`): pressed on a resting piece, or as a falling piece lands. Initial rotation and hold
-  stay their own Rules settings.
+- **Control style** (setting 5, a Handling setting). Standard: the hard drop key drops and locks; soft drop never
+  locks. Arcade: its own turns, and these two keys the other way round (6.3), with records of its own (7.8). In engines
+  4 to 7 it was the two keys alone, and their replays and suspended runs still play so: a press of the hard drop key
+  took the piece to the floor once (`Command::Drop`, on and off), however long the key was held, and soft drop held
+  locked every piece that rested.
 
 Tests: each rule above as an exact timeline of outputs (DAS 133, ARR 0 and 33, DCD 0 and 50, both directions,
 hand-over, DCD around spawns, charged spawns, soft drop, double presses from two inputs, release_all); frames: the
 counts a setting names, the grid and its inverse, charges, repeats and DCD on the grid, a charged spawn, an ARR
 under half a millisecond, and a tap under DAS at every part of a frame; the determinism property under both
 timings (random presses and notices with random extra `advance` calls give equal output lists).
+
+### 6.3 The Arcade style (engine 9, 0.3.13)
+
+With the control style Arcade a run is a Standard run, by the same handler, clock and settings, but for three things:
+its turns, a soft drop that locks, and a hard drop key that does not. DAS, ARR, DCD, the soft drop factor, the delays,
+the previews and every other setting are the player's and work as they do in Standard, Catrina's curve is the same, and
+a key acts at the moment it is pressed. Only 180 rotation and Kicks say nothing here (7.10).
+
+**The pieces.** Each state is one of 5.2's rotations in the same box, so the board, the drawing and the saves know
+nothing new:
+
+| piece | enters as | its states, in the order a right turn takes them |
+|---|---|---|
+| T, J, L | `Half` (flat side up) | `Half`, `Left`, `Spawn` with its box one row lower, `Right` |
+| S | `Half` | `Half`, `Left`: either turn goes to the other |
+| Z | `Half` | `Half`, `Right`: either turn goes to the other |
+| I | `Spawn` | `Spawn`, `Right`: either turn goes to the other |
+| O | `Spawn` | the same: a turn does nothing but count as a turn |
+
+So every state of T, J, L, S and Z stands on the same row: turning never lifts a piece off the floor or puts it there.
+A piece enters where 5.2 puts its box, and takes 5.2's row down as it does.
+
+**A turn.** Rotate right turns right; Rotate left and Rotate 180 both turn left, the 180 key being a second left key.
+The turned piece is tried, in this order:
+
+1. in place;
+2. for I and O, nowhere else;
+3. for T, J and L, the four cells of the turned piece in place are read as a page is, the top row first and each from
+   left to right: if the first one that is taken (by a block, a wall or the floor) is in the middle column of the box,
+   the turn is refused;
+4. one column right, then one column left. Never up or down: else the turn is refused.
+
+A turn held as the piece enters (the Initial rotation setting) is tried in place only, as in Standard. A twist is 5.2's
+corner rule; there is no fifth kick here.
+
+**Soft drop locks.** The piece falls at the player's soft drop speed, and the moment soft drop is held and the piece
+rests, it locks. Held on from one piece into the next it goes on working, piece after piece.
+
+*The guard*: where a piece would be on the stack at once, one press would lock piece after piece before anyone had seen
+them. There soft drop held since before a lock still takes the next piece down but does not lock it, until it is let go
+or pressed again (on a second key too); its lock delay runs as ever. That is with Instant gravity or an Instant soft
+drop, in all of Catrina, and wherever a piece comes down to the stack within an ordinary press: 100 ms
+(`Session::at_once`), counted as finesse counts a piece's room (7.14), from two rows under the field's top to the
+stack's highest cell, at the speed soft drop gives. (The taps measured on the Manta are 53 to 91 ms.) So one press of
+100 ms or less locks one piece, at any speed and over any stack. At 20 x, on the field of 22 rows, the guard holds from
+level 9 on whatever the stack; at level 8 from a stack of 6 rows, at level 7 of 10, at level 5 of 15, at level 1 of 18.
+Under that, soft drop held on goes piece after piece.
+
+*The coach*: there, with an Instant soft drop, the press that locked a drill's piece does not take the next one down
+either, until it is let go or pressed again. It is still down as the next piece enters, and an I on the floor cannot
+stand up: ten of the lists the coach shows could not be played as shown (7.15 plays them all).
+
+**The hard drop key does not lock.** The piece goes to rest and lives on: it can still slide and turn, and it locks by
+soft drop or by its lock delay. While the key is held the piece stays down: moved off a ledge, it goes to rest again.
+Held since before the last lock, or since before a hold in play, the key does nothing until it is pressed again; one
+pressed in the wait for a piece works as the piece enters. The rows it takes count as soft drop rows, and give back lock
+time as any fall does (Lock delay, 5.2) and no more.
+
+**Where it is.** `Rules::arcade` (core) decides the state a piece enters in, the states and the places a turn is tried
+in, `Command::Drop` keeps a piece down, and the session (7.2) gives the keys their meaning: `Rotate180` a left turn, the
+hard drop key `Command::Drop`, and `Command::Lock` when soft drop is held, the piece rests and the guard does not hold.
+
+**Tests.** The turns are written a second time in `tools/arcade-model/arcade_model.py`, which knows nothing of this
+code; where the two differ, the model is right. It recorded 4,000 turns (every piece, state and way on random boards)
+and the fewest moves to every place on the empty field, `crates/play/tests/vectors/arcade/`, which `arcade.rs` and
+`finesse_audit.rs` hold the code to. That the rest is Standard's (`session.rs`): under random settings, their extremes
+too, and random keys without a turn or a hard drop, 10,000 runs of O and I pieces give the same events at the same
+times in both styles, and so do 4,000 of O pieces with turns. The drop keys (`arcade_runs.rs`): random keys looked at
+every millisecond, each rule by hand, the same run from its replay and from a suspension at any moment, practice's undo,
+and a damaged save; and one press of 100 ms locks one piece at every level, at five soft drop factors and over stacks up
+to 18 rows (`session.rs`). `make sim` plays `arcade.txt`.
 
 ---
 
@@ -1182,13 +1297,15 @@ pub mod clock;    // GameClock
 pub mod finesse;  // the coach (7.13): solve, Solution, Keys, Book, CoachBooks, Program, CoachRun, Drill
 pub mod i18n;     // Lang, TextId, text()
 pub mod modes;    // ModeId, ModeInfo, VariantInfo, Metric, catalogue, gravity curves
-pub mod records;  // Records, Record, BoardKey
+pub mod records;  // Records, Record, BoardKey, RuleSet
 pub mod replay;   // Replay, ReplayHeader, InputEvent, ReplayPlayer
 pub mod save;     // SaveFile, ReplayStore, Lifetime
 pub mod score;    // points, attack, grades
 pub mod session;  // Session, Start, Status, End, Outcome, View, Hud, ClearNotice, Grade
 pub mod settings; // Settings, SettingId, SettingDef, Kind, Page, Scope, Bindings, PlayAction, Looks, ...
 pub mod stats;    // Stats
+pub mod versus;   // the duel's rules, formats, matches and their proof (17)
+pub mod wire;     // versus messages (17.5)
 ```
 
 ```rust
@@ -1293,8 +1410,8 @@ pub struct Outcome {
     pub score: u64,
     pub lines: u32,
     pub grade: Option<Grade>,
-    /// All rule settings and mode options at their defaults: the run counts on the standard board.
-    pub standard: bool,
+    /// Whose board the run counts on (7.8).
+    pub rules: RuleSet,
     /// Whether this run may enter the records at all (not a quit, a mode with records).
     pub ranked: bool,
 }
@@ -1427,7 +1544,10 @@ impl Stats {
 ```rust
 // records.rs
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BoardKey { pub mode: ModeId, pub variant: u8, pub standard: bool }
+pub enum RuleSet { Standard, Arcade, Custom }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BoardKey { pub mode: ModeId, pub variant: u8, pub rules: RuleSet }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -1546,6 +1666,8 @@ pub enum SettingId {
 
 impl SettingId {
     pub const fn from_u8(v: u8) -> Option<SettingId>;
+    /// The two settings the Arcade style decides itself (6.3, 7.10).
+    pub const fn set_by_arcade(self) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1626,8 +1748,8 @@ impl Settings {
     pub fn looks(&self) -> Looks;
     pub fn screen(&self) -> ScreenPrefs;
     pub fn general(&self) -> General;
-    /// Every Rule setting at its default and every option of `mode` (but the variant) at its default.
-    pub fn is_standard_for(&self, mode: ModeId) -> bool;
+    /// Whose board a run of `mode` in `engine` counts on by these settings (7.4, Standard, Arcade and custom).
+    pub fn rule_set(&self, mode: ModeId, engine: u16) -> RuleSet;
 }
 ```
 
@@ -1691,8 +1813,18 @@ release(t, a): the same with handler.release
 ```
 
 A command's events can bring notices and those more outputs at the same moment; the loop drains them before it
-moves on (each notice gives at most one output, so it ends). The mode reacts to `Locked` (levels, goals, grade
-points, rubble refill) by calling `set_timing`, `add_garbage`, `stop` or `restart_board` at the lock's time.
+moves on (each notice gives at most one output, so it ends; the Arcade style of engines 4 to 7, whose held soft drop
+locks a piece as it lands, stops at 300 locks of one moment, `SAME_MOMENT_LOCKS`, under a third of a call: where every
+piece enters on the stack and a full field only restarts it would go on for ever; engine 9 has the guard, 6.3). The mode
+reacts to `Locked` (levels, goals, grade points, rubble refill) by calling `set_timing`, `add_garbage`, `stop` or
+`restart_board` at the lock's time.
+
+**In the Arcade style** (engine 9, 6.3) the loop is the same, with the hard drop key as `Command::Drop`, held down, and
+the 180 key as a left turn. When nothing more is waiting at a moment, and soft drop is held, the piece rests and the
+guard does not hold, the loop gives `Command::Lock`: so a move made at that very moment is made first.
+
+**Practice's undo** goes back to a piece's entry with no key held (`Game::let_go`): the piece enters again unturned and
+nothing but gravity takes it down, whatever was held then. A key still down at the undo counts from its next press.
 
 ### 7.3 Clock and pause
 
@@ -1715,7 +1847,7 @@ Names are Spanish in both languages. Variants are part of a records board's key;
 | 4 | **Cripta** | Dig race: clear the rows of rubble as fast as you can. | 10 (default), 18, 100 rows | all rubble cleared | time, low |
 | 5 | **Catrina** | Expert trial: 200 lines; gravity climbs to instant by line 100, then the delays shrink. Earn a grade from 1 to 18, and the Catrina title. | one | 200 lines, or a top out | grade high, then lines high, then time low |
 | 6 | **Tierra** | Survival: rubble rises from below, faster and faster. Last as long as you can. | Calm, Standard (default), Fierce | a top out | time survived, high |
-| 7 | **Taller** | Practice: every setting applies. Choose the gravity and the rubble, undo a piece. No records. | one | the player leaves | none |
+| 7 | **Taller** | Practice by your own settings. Choose the gravity and the rubble, undo a piece. No records. | one | the player leaves | none |
 | 8 | **Escuela** | Finesse coach: learn the fewest keys for every spot. | one (Drills) | the program's last drill, or the player leaves | none |
 
 Per mode (all integer; a game's `Timing` takes lock delay, move resets, entry delay and clear delay from the
@@ -1772,9 +1904,14 @@ settings unless the mode fixes them):
   player's own (half turns, initial rotation, kicks, the control style). No records, no replay; lifetime counts
   its games.
 
-**Standard and custom.** A run is on the standard board when `Settings::is_standard_for(mode)` held at its start:
-every Rule setting at its default and every option of the mode (other than the variant) at its default.
-Handling and looks never matter. The records page shows the standard board, with the custom board one tap away.
+In the Arcade style (6.3) every mode keeps its goals, options, gravity and delays.
+
+**Standard, Arcade and custom** (`Settings::rule_set(mode, engine)`, `RuleSet`). A run in the Standard style is on the
+standard board when, at its start, every Rule setting was at its default and every option of the mode (other than the
+variant) too. One in the Arcade style is on the Arcade board by the same rule, but that 180 rotation and Kicks, which it
+decides itself (7.10), may stand anywhere. Any other run is custom. Otherwise handling and looks never matter. (In
+engines 4 to 7 the Arcade style changed no rule, and its runs are on the standard board.) The records page shows the
+standard board, or from a run's results the run's own, with the other two one tap away.
 
 ### 7.5 Gravity curves
 
@@ -1805,13 +1942,14 @@ single 2, double 4, triple 6; mini twist single 0, double 1; +1 with `streak_bon
 ### 7.7 Statistics shown
 
 Time (m:ss during play, m:ss.mmm on the results), lines (and the goal), level, score, pieces per second, key
-presses per piece, attack per minute, and per mode: time left, rubble left, grade and its progress, falls. Which
-show is a Looks setting (7.10).
+presses per piece, attack per minute, and per mode: time left, rubble left, grade and its progress, falls; and in
+every mode but the coach's, finesse: the clean percent and the faults (0.3.11, 7.14). Which show is a Looks setting
+(7.10).
 
 ### 7.8 Records
 
-One board per (mode, variant, standard or custom), five records each, ordered by the mode's metric (ties: the
-earlier date stays above). A finished, ranked run is offered to `Records::insert` with the date from
+One board per (mode, variant, rule set: standard, Arcade or custom, 7.4), five records each, ordered by the mode's
+metric (ties: the earlier date stays above). A finished, ranked run is offered to `Records::insert` with the date from
 `grimoire.now()`. Quits and practice enter nothing. Lifetime counts (games per mode, pieces, lines, play time)
 grow with every run.
 
@@ -1841,6 +1979,22 @@ the height setting's first choice, its default, 20 rows (22 moved to the setting
 keep the lock out of any cell above and 22 rows at that first choice (`Settings::rules_of`, `first_height`: a
 replay keeps the setting's choice, not its rows), so they end on their digests; their snapshots keep version 3
 and engine 6's are version 4. A version before 0.3.9 refuses engine 6's replays and suspended runs.
+0.3.11's engine 7 makes the height setting's first choice, its default, 22 rows again (the owner's ruling of
+2026-12-21, section 16) and offers 22 and 24 rows only. Engine 6's runs keep 20 rows at that first choice and 22 at
+its third (`first_height`, `Settings::rules_of`): their replays and suspended runs are read with engine 6's three
+choices (`Settings::decode_values_of`), so they end on their digests and are written back to the bit (`replay::
+tests::an_engine_6_run_keeps_its_field_height_to_the_bit`). Engine 7's snapshots are version 4, as engine 6's.
+Engine 7's replays and suspended runs may carry rubble from outside, written after the key events (17.2); an older
+engine's are the same bytes as before. A version before 0.3.11 refuses engine 7's replays and suspended runs.
+0.3.13's engine 9 gives the Arcade style turns and kicks of its own (6.3); a Standard run of it is engine 7's to the bit
+but for the number (`arcade_runs.rs`, `a_standard_run_of_engine_9_is_engine_7s`). Engine 8 (0.3.12, never published)
+played the style by delays of its own, and none of its runs plays any more, the Standard style's neither (`plays`): a
+replay or suspended run of it is passed over as one from a newer version is, and nothing else in the save is lost. A
+record made with it stays on its board, its row drawn as one without a replay (`Record::watchable`). The Arcade style of
+engines 4 to 7, the two drop keys alone (6.2), plays back and goes on as it was recorded, with no finesse judged or
+shown, as its fewest keys are held nowhere any more: a run of it suspended in any mode but the coach's comes back to the
+same end, written again as a run suspended before 0.3.11 is; a coach run of it is refused (`tests/engine7.rs`, on what
+engine 7's own code recorded in both styles in every mode). An Arcade game's snapshot is version 5.
 
 **Taps in play** (`taps`, 0.3.8). The tap meter (8.3) reads the kept replays' taps of Left and Right: a hold of
 one direction (its press and release, the other direction not held meanwhile: auto shift follows the newer, 6.2)
@@ -1849,7 +2003,27 @@ let go before it charged is a **tap**; one that charged (DAS after the press as 
 within 600 ms by a press the other way with no hard drop between is a **slip**, a tap that ran past DAS and whose
 slide was taken back; any other hold that charged is a **slide**. The meter offers the shortest DAS longer than every
 tap and slip. Taps made on their own run shorter than taps in play (the owner's, 2026-12-17: often under 30 ms on
-the meter, 45 to 107 ms in play, slips 55 to 107 ms), so the offer reads play only.
+the meter, 45 to 107 ms in play, slips 55 to 107 ms), so the offer reads play only. Runs of both
+control styles are read, but none of engine 8's. The meter reads them all in the one call that opens it, some 300,000
+instructions a KiB of the host's 30,000,000, so it reads the newest that fit in 44 KiB together (`READ_MAX`; a save may keep
+256 KiB).
+
+**Runs whose keys came in steps** (0.3.14). A keyboard read ten times a second gives every key the time of a reading: in
+such a run a tap lasts nothing or a whole step, some 100 ms, and its true length is not there. Read as any other, it
+would offer a DAS longer than its step for as long as it is kept, long after the keyboard is read as it should be. So
+`taps::in_steps` looks at a run's keys 40 at a time, each stretch half over the one before, at the gaps between them (those
+of 25 ms to a second). A stretch came in steps when no two keys are nearer than 40 ms but those of one reading (5 ms or
+less apart: one gap in fifteen at least, and twice as many as gaps of 6 to 24 ms, which no reading makes), and nine gaps of
+ten are within a fifth of a whole number of steps.
+A run with one such stretch is not read, only counted (`Taps::stepped`), and the meter says so in one line: a run paused
+while the keyboard was read late and gone on with after (Continue) holds both kinds of keys, and its first ones would still
+offer the step. The keys of one reading keep a slow player's run in: taps all about as long as each other are near one step
+of that length too, but no key comes with another there, or many come nearly so (a drop pressed as the direction is let go).
+It takes 20 gaps to tell, some ten pieces: a
+shorter run is taken as the last one told before it, or the first after it. Measured on the owner's kept runs, a stretch
+from every key on: 1,592 of 1,617 told where the keys came in steps, none of 32,677 where they did not; and with the first
+tenth or more of a run put in steps of 102 ms, all 23 runs. Not told: a slow player's keys in steps when no tap is shorter
+than some 80 ms, until enough of them share a reading; a tap read as one step is then near its own length.
 
 ### 7.10 Settings (ids are stable forever)
 
@@ -1861,7 +2035,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 2 | ARR | Handling | Handling | 0..200 ms, typed; 0 "Instant" | 0 |
 | 3 | Soft drop factor | Handling | Handling | 1..41 x, 41 "Instant" | 20 |
 | 4 | DCD | Handling | Handling | 0..200 ms, typed | 0 |
-| 5 | Control style | Handling | Handling | Standard, Arcade (6.2) | Standard |
+| 5 | Control style | Handling | Handling | Standard, Arcade (6.3) | Standard |
 | 10 | Lock delay | Rules | Rule | 100..2000 ms, typed | 500 |
 | 11 | Move resets | Rules | Rule | 0..31, 31 "No limit" | 15 |
 | 12 | Entry delay | Rules | Rule | 0..500 ms, typed | 0 |
@@ -1874,7 +2048,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 19 | Kicks | Rules | Rule | Standard kicks, No kicks | Standard |
 | 20 | Randomizer | Rules | Rule | 7-bag, 14-bag, Classic (random with history) | 7-bag |
 | 21 | Twists | Rules | Rule | T piece, All pieces, Off | T piece |
-| 22 | Field height | Rules | Rule | 20 rows, 24 rows, 22 rows | 20 rows |
+| 22 | Field height | Rules | Rule | 22 rows, 24 rows (engine 6, 0.3.9 and 0.3.10: 20, 24, 22 rows) | 22 rows |
 | 30 | Ghost piece | Looks | Look | toggle | on |
 | 31 | Ghost style | Looks | Look | Outline, Dots, Corners | Outline |
 | 32 | Block skin | Looks | Look | Tones, Hollow, Dotted, Symbols, Solid | Tones |
@@ -1893,6 +2067,7 @@ Values are `u32`. A Choice's value is its index. Ranges clamp on load and on `se
 | 47 | Next size | Looks | Look | Standard (the first 3/5 of a board cell, the others 1/2), Large (4/5, 3/5), Larger (a whole cell, 4/5), As the board (every one a whole cell); smaller where the column cannot hold them (8.4) | Standard |
 | 45 | Wallpaper | Looks | Look | None, Marigolds, Papel picado, Candles, Talavera tiles, Petals (the menus', 8.8) | Marigolds |
 | 46 | Screen border | Looks | Look | None, Verja, Catedral, Tracería (the menus', 8.8) | Verja |
+| 48 | Finesse | Looks | Look | Percent and faults, Percent, Faults, Off (7.14) | Percent and faults |
 | 50 | Screen pace | Screen | Screen | 50..400 ms, typed (held to the host's floor: 50 plays as 100 on a host whose floor is 100, 8.5) | 200 |
 | 51 | Screen clean | Screen | Screen | At pauses only, Every 10 lines, Every 20 lines, Every 40 lines | At pauses only |
 | 52 | Keep the board fast | Screen | Screen | toggle (the pulse, 8.5) | on |
@@ -1920,8 +2095,19 @@ move a run to the custom board. A save written before the screen border reads ev
 takes Verja, the default, for the border (`a_save_from_0_3_0_reads_unchanged_and_the_border_round_trips`). Block
 skin 3 was the Calavera skin until 0.3.0; a save that holds it reads as Symbols, the skin that took its number. The
 variant settings (70, 73, 75, 77, 78) remember the variant last chosen on the mode's intro page; `Start.variant` is
-what a run uses, and `is_standard_for` ignores them. Previews and field height are Rule settings, so changing them
-moves a run to the custom board; ghost and every Look are not.
+what a run uses, and `rule_set` ignores them. Previews and field height are Rule settings, so changing them
+moves a run to the custom board; ghost and every Look are not. Finesse (48, 0.3.11) is a Look, the last row of the
+Looks page, and the one setting neither a replay's header nor a suspended run carries (`encode_values` leaves it
+out, 7.14): it is the watcher's choice, not the run's, so a replay's bytes are what they were before it. A save
+written before it has no id 48 and reads the default.
+
+**What the Arcade style decides** (0.3.13, `SettingId::set_by_arcade`): 180 rotation and Kicks (18 and 19), and nothing
+else. Its runs read neither, so neither makes one custom. With the style chosen the Rules page shows the two as words in
+their place, not to be changed: "180 rotation: a left turn (Arcade)", "Kicks: a column right, or else left (Arcade)". Every
+other row is the player's own, shown and changed as in Standard. The player's values of the two stay as
+they are and are back with the Standard style. "Reset this page" leaves them too while the style is chosen, as the page
+says nothing of them (`a_page_reset_in_arcade_leaves_what_it_does_not_show`). That each row changes what the next run
+does: `with_arcade_chosen_each_row_changes_the_next_run`.
 
 **Typed settings** (0.3.0). Every setting in milliseconds (DAS, ARR, DCD, lock delay, entry delay, line clear
 delay, Screen pace: `SettingDef::typed()` answers their range) is typed in on the number pad (8.3), any whole
@@ -1958,6 +2144,13 @@ Old data keeps its meaning:
   instant, and writes the mark as 4. A save still at 70 and 0 under mark 3 takes them once; 70 under mark 4 was
   set by the player.
 
+**The field height of an older save** (0.3.11). Engine 6's height setting (0.3.9 and 0.3.10) offered 20, 24 and
+22 rows, 20 first; engine 7's offers 22 and 24, 22 first. A settings section written by 0.3.11 or later ends with a
+second mark, `HEIGHT_MARK` (0xfd, value 1) after the handling mark: its height is engine 7's choice. A section
+without it holds engine 6's choice (or, before 0.3.9, one of 22 and 24) and is carried over once, on load: 20 rows
+become 22, 22 and 24 stay (`a_height_written_by_0_3_9_or_0_3_10_is_carried_over_once`); the next save writes the
+mark.
+
 **Default bindings** (`Bindings::defaults`; evdev codes; key 1, key 2, pad 1, pad 2):
 
 | action | key 1 | key 2 | pad 1 | pad 2 |
@@ -1982,22 +2175,32 @@ Old data keeps its meaning:
 magic    4 bytes  "GSAV"
 version  1 byte   1
 sections, each:   tag u8, length u32 LE, payload, check u32 LE (FNV-1a 32 of the payload)
-  1 SETTINGS  (id u8, value varint) pairs; unknown ids skipped, missing ids take their default
+  1 SETTINGS  (id u8, value varint) pairs; unknown ids skipped, missing ids take their default; then
+              (HANDLING_MARK 0xfe, n) since 0.2.1 and (HEIGHT_MARK 0xfd, 1) since 0.3.11 (7.10)
   2 BINDINGS  (action u8, slot u8, code u16 LE) triples; a missing triple takes its default; code 0 = empty
-  3 RECORDS   (mode u8, variant u8, standard u8, count u8, then per record: length u8 and its fields in
-              Record's order, varints; a longer entry from a newer version is read for the fields known)
+  3 RECORDS   (mode u8, variant u8, standard u8 (else custom), count u8, then per record: length u8 and its
+              fields in Record's order, varints; a longer entry from a newer version is read for the fields known)
   4 REPLAYS   (id u16, pinned u8, length u32, the replay's bytes)
-  5 SUSPEND   (engine u16, Session::encode bytes)
+  5 SUSPEND   (engine u16, Session::encode bytes; from engine 7 on they end with the finesse count, 7.14)
   6 LIFETIME  varints: the games of modes 0 to 7, pieces, lines, play_ms, then (0.3.10) the games of mode 8, so
               an older version reads its own fields as before and skips the rest
   7 COACH     (0.3.10) format u8 (1), count u8 (2), then each book (half turns off, then on): the default
               program's next drill varint, the count of places marked varint, per place its index u8, mistakes
               varint, streak u8. Written only once a book holds something; a file without it reads as two
               empty books (`a_file_without_the_coach_reads_with_empty_books_and_writes_none_until_there_is_one`)
+  8 RECORDS_ARCADE  (0.3.12) the Arcade boards, laid out as 3 (its standard byte is 1); only once there is one
+  9 COACH_ARCADE    (0.3.12) the Arcade style's one book, laid out as 7 (its count is 1); only once it holds
+              something
 ```
 
 A section whose check fails, or that does not parse, takes its defaults; a tag this version does not know is
-kept as it was and written back. The file is at most 256 KiB; replays give way first (`SaveFile::encode`).
+kept as it was and written back: so 0.3.11 keeps 8 and 9 for the next version, though it plays Arcade its old way. The
+file is at most 256 KiB; replays give way first (`SaveFile::encode`).
+
+Section 5 names the engine of the run in it (its first two bytes), not that of the version that writes the file, so an
+older version still finds a run of its own that a newer one had in hand. **Going back a version** loses one thing: a run
+finished in 0.3.11 drops the replays of the Arcade records of its mode, which 0.3.11 cannot see are held (the records
+stay, in section 8).
 
 ### 7.12 Tests the lane writes
 
@@ -2007,7 +2210,10 @@ and the title); points and attack tables; records order and ties, standard and c
 round trip, a damaged section, an unknown section kept, the size cap; settings clamping; every `SettingId` has
 one def and the ids are unique; every `TextId` has English and Spanish with no em dash; the gravity table against
 the formula. The coach (7.13): the solver (`finesse.rs`), key counting, the programs and a book's round trip in
-the save (`tests/coach.rs`).
+the save (`tests/coach.rs`). Finesse in every mode (7.14): the short cut and the decision against the full search
+over random boards, the decision's moves against the engine's, the place of a lock, what is judged and what is not,
+the count across a hold, a suspend, a replay and a versus seat (`finesse.rs`, `tests/finesse.rs`,
+`tests/versus.rs`). The Arcade style's are in 6.3.
 
 ### 7.13 The finesse coach (Escuela, 0.3.10)
 
@@ -2020,49 +2226,335 @@ what the player gets wrong most. `finesse.rs` holds it all; the session deals it
   L (34); within a piece by shape (spawn, right, half, left, a shape already seen skipped), then from the left
   (`spot`, `spot_of`, `first_of`).
 - **The solver** (`solve(&Rules)`): a search over one key at a time from where the piece enters (after its entry
-  drop), each key the engine's own move through `Rules::fits`, `entry_drop` and `turned` (5.1), so the kicks are
-  the engine's, never a copy: tap left or right, hold left or right to the wall (DAS), turn right, left, half (when
-  the rules allow it). A place is reached where the piece rests dropped straight down from a state. The first paths
-  to reach a place are its fewest; among them, fewer turns, then turns before shifts, then taps before holds (the
-  `Move` order). A turn first may be **held while the piece enters** (initial rotation on): the path says so when
-  the turned entry is where the turn after the entry puts it. With half turns on the longest path is 3 moves
-  (4 without: a flipped T, J or L is two turns). It stops for a piece once each of its places is reached. Cost: about
-  3.6M fuel (12% of a call), once at a run's start and at a resume (`Session::with_engine`); `HOST_SIM_WALL`
-  measured it at 0.8 to 1.2 ms on the Mac's simulator, some 10 ms at the Kindle's 350,000 fuel a ms (9).
-- **Keys** (`Keys::of`): a path's moves, then the drop as the control style makes it: Standard, Hard drop (one key);
-  Arcade, Hard drop then Soft drop to lock (two: in Arcade a drop does not lock, 6.2). Kicks never change a fewest
-  count on the empty field (tested with standard kicks and none), so books are kept per half-turn setting only:
-  the style adds the same drop keys to every place, and initial rotation only lets a turn be held earlier.
-- **Counting** (the session, at each lock): the keys pressed since the last lock, as handling counts presses
-  (6.1): a key pressed counts once however long it is held (a hold to the wall is one key); every tap and turn one;
-  the drop one (two in Arcade); hold is off; a soft drop counts in either style (in Standard a soft drop and the
-  lock delay's wait stand for the hard drop, one key; a soft drop then a hard drop is two); two keys pressed at the
-  same moment count as two. A turn still held from the last piece into this one's entry (initial rotation) counts for
-  this one, once. A drill is **right** when the piece rests on its place with no more keys than the fewest. Fewer
-  counts as right (Arcade: the lock delay locks a piece that was never soft dropped).
+  drop), each key the engine's own move through `Rules::fits`, `entry_drop` and `turned` (5.1), so the kicks, and the
+  Arcade style's entry and turns, are the engine's, never a copy: tap left or right, hold left or right to the wall
+  (DAS), turn right, left, half (when the rules allow it; in the Arcade style the 180 key is a second left turn). A
+  place is reached where the piece rests dropped straight down from a state. The first paths to reach a place are its
+  fewest; among them, fewer turns, then turns before shifts, then taps before holds (the `Move` order). A turn first
+  may be **held while the piece enters** (initial rotation on): the path says so when the turned entry is where the
+  turn after the entry puts it. With half turns on the longest path is 3 moves (4 without: a flipped T, J or L is two
+  turns). It stops for a piece once each of its places is reached. Cost (measured 2026-12-21, wasmi's fuel): 3.9M fuel
+  (13% of a call) in the Standard style and 3.7M in the Arcade style, once at a run's start and at a resume
+  (`Session::with_engine`), the coach's and every other run's (7.14): some 11 ms at the Kindle's 350,000 fuel a ms
+  (9).
+- **Keys** (`Solution::keys`): a path's moves, then the style's fast way down: Standard, Hard drop (one key); Arcade,
+  the drop key then Soft drop (two: the drop key takes the piece to the floor and does not lock it, and Soft drop locks
+  a piece at rest at once, 6.3). **One number a place** (`Solution::fewest_moves`): its fewest moves in the air,
+  whichever way the lock drops. In the Arcade style moves may follow the drop key, but on the empty field they save
+  none: a turn there kicks a column at the walls alone (7.15). Kicks never change the fewest moves on the empty field
+  (tested with standard kicks and none), and the books keep no counts, so the Standard style's books are kept per
+  half-turn setting only (initial rotation only lets a turn be held earlier); the Arcade style, whose turns and places
+  are its own, has one book.
+- **Counting** (the session, as each press comes): a lock's presses as two counts, as handling counts presses (6.1),
+  a key once however long it is held (a hold to the wall is one), two keys at the same moment two: its **moves**,
+  presses of left, right and the turns (and of hold, off here, which does nothing: a key wasted); and its **drop**,
+  presses of the hard drop key and of Soft drop, each counted on its own (`LockPresses`). A press in the countdown
+  or an entry delay counts for the drill to come. A key still held from the last lock into this piece's entry counts
+  for it too, once, when it acts on it: a turn held into the entry (initial rotation) that turns it; a direction
+  that moves it (its early column, a charged hold's trip to the wall); Soft drop that drops it, in the Arcade style only
+  when it locks it. (The press that locks an Arcade piece is most often still down as the next one enters, and at 20 x
+  has taken it a row down after 50 ms: no drop of that piece's, which has its own press to come.)
+- **The judge** (`finesse::clean(presses: LockPresses, fewest: u8, arcade: bool) -> bool`, public and pure: the coach
+  judges each drill with it, and finesse in every mode each lock, 7.14: one judge). Clean is no more moves than the
+  place's fewest and a drop of the style's own (`LockPresses::drop_is_clean`): Standard, the hard drop and Soft drop
+  together at most once (a soft drop and the lock delay's wait stand for the hard drop; a soft drop then a hard drop
+  is two, a fault); Arcade, the drop key at most once and Soft drop at most once (Soft drop held alone; the drop key
+  then Soft drop; the drop key and the wait for the lock). Anything else is a fault: a wasted move with either drop,
+  Soft drop twice, the drop key twice. Fewer moves are clean (a turn on the floor or while falling, the lock delay's
+  wait, Slow gravity, a hold let go between repeats, 7.15). A drill is **right** when the piece rests on its place and
+  its presses are clean; `Drill::judged` keeps it as keys and a fewest (the fewest with the drop the player used), so
+  `Drill::correct` says the same, the drill and the book unchanged in the save. (The Arcade style of engines 4 to 7 is
+  neither solved nor judged: 7.9.)
 - **Chords.** Two keys at once are faster, never fewer, and safe only in open air: near a wall or the stack a turn
   may kick or a shift stop by which comes first, and a Bluetooth keyboard may send both in one report. The intro's
-  help says so (`Str::CoachHelp`).
+  help says so (`Str::CoachHelp`; with Arcade chosen, `Str::CoachHelpArcade`: what its two drop keys do).
 - **The program** (`Program::next_for(book, seed)`): the default program, every place in order, from the book's
   bookmark (`Book::next`) until it has been played through once; then the **weak** places (missed, and not yet
   right three times in a row since), the most missed first, grouped by piece in round robin, each as many times as
   its streak lacks, padded to 21 drills with places drawn at random; with nothing weak, a review of 4 places a
-  piece. A run's drills go into the book of its half-turn setting when it ends or is quit (`Book::record_run`);
-  a quit moves the bookmark past the drills it played.
+  piece. A run's drills go into the book of its rules when it ends or is quit (`Book::record_run`);
+  a quit moves the bookmark past the drills it played. Play in the other modes goes into it too (7.14).
 - **The run**: the program deals its pieces through `Game::put_next` (the previews show only the program's), the
   board is emptied after each lock (`Game::clear_board`), a top out (never expected) restarts the board. The run
   ends at the program's last drill, as a goal. Hold and initial hold off, the randomizer fixed (7.4), and no ghost
   in any style, whatever setting 30 says (`Session::view`; the owner's words of 2026-12-21, section 16). Gravity
-  None or Slow (setting 83). No records; no replay (the program is not in the replay's header).
+  None or Slow (setting 83). No records; no replay (the program is not in the replay's header). The counts are the
+  coach run's own, outside the game a replay's digest hashes. A suspended run keeps the drill in play's counts (a
+  layout marked by the top bit of its first byte); one suspended by an earlier build comes back with that drill's
+  presses before the suspend forgotten, but for a held turn's.
 - **The save** keeps `CoachBooks` (section 7, 7.11). Empty books keep nothing on the heap (a player who never opens
-  the coach pays for it nowhere: the pace test compares two runs' fuel call for call, `tools/host-sim/tests/
-  pace.rs`).
+  the coach, and has had no piece judged in play (7.14), pays for it nowhere: the pace test compares two runs' fuel
+  call for call, `tools/host-sim/tests/pace.rs`).
 - **The app** (8.3, 8.4): the place's outline in the well, the keys in the Notice zone under a KEYS caption, as the
-  player bound them (Settings > Controls' names; the controller's when the last game key came from one), with
-  arrows for the arrow keys and the D-pad, a bar for a hold to the wall (`|Left`, `Right|`), brackets for a turn held
-  as the piece enters (`[Up]`); then the last drill's result ("Fewest keys", "4 keys, fewest 2:", "Wrong spot:")
-  and, when it was not right, its place's keys. Results: the drills with the fewest keys over those done, time,
-  keys a piece, and the three places missed most with their keys.
+  player bound them (Settings > Controls' names; the controller's when the last game key came from one), with arrows
+  for the arrow keys and the D-pad, a bar for a hold to the wall (`|Left`, `Right|`), brackets for a turn held as the
+  piece enters (`[Up]`); the Arcade style's drop reads "[↑] Space ↓"; then the last drill's result ("Fewest keys",
+  "4 keys, fewest 2:", "Wrong spot:") and, when it was not right, its place's keys, as many as the line says: in the
+  Arcade style without the drop key where the fewest is soft drop's alone (`Keys::as_many`). Results: the drills with
+  the fewest keys over those done, time, keys a piece, and the three places missed most with their keys.
+
+### 7.14 Finesse in every mode (0.3.11)
+
+The owner's ask (16, 2026-12-21): a finesse counter in every mode, on by default, as a percentage and a number, or an
+option. Every lock of every mode but the coach's is judged by the coach's own judge against the fewest moves that
+bring the piece to rest where it did, counted and solved as the coach counts and solves them (7.13, `finesse.rs`);
+the play screen and the results show how many were clean. Escuela keeps its own count and display (7.13): there
+nothing more is judged. Every run of engine 7 on counts (a run started, resumed or played back by 0.3.11 or later),
+but for the Arcade style of engine 7, which is judged no more (7.9); a versus seat's too: each seat judges its own
+locks, and nothing of it goes on the wire (17.5) or into a round's proof (17.6: the replays, keys only, which play back
+to the same count).
+
+- **The place of a lock.** The session keeps the board each piece entered on (a copy at its `Spawned`, 400 bytes)
+  while nothing but the piece moves on it, and at its `Locked` finds the piece's cells as the board now less that
+  copy. The game has already run the rest of the lock's call by then, so where the lock's full rows have gone
+  (no line clear delay) they are put back first, from `LockReport::cleared` (`locked_cells`).
+- **Judged**: a place a straight drop reaches on the board as it is: the piece's shape dropped straight down its own
+  columns from above the stack rests there (`rests_from_above`). **Not judged**, neither clean nor a fault: a tuck (a
+  place under an overhang, which a straight drop does not reach), a twist or a mini twist (the lock's spin, 5.2), a
+  lock whose decision passes its work's cap (`DECIDE_MAX`, below), a piece moved by rubble arriving under it (rows
+  that came while it was in play, which carry it up with the stack, 5.2; a restarted board likewise), and a piece
+  that enters with no time for its fewest moves (**Room**, below), as at instant gravity (Catrina from 100 lines, the
+  Instant gravity of Carrera and Taller: it is on the stack as it enters). Rows that come at the very moment a piece
+  enters (the dig race's top-up after the clear that let it in) make the game enter it again over them
+  (`Game::add_garbage`), and it stays judged, on that board.
+- **Room** (engine 9, 0.3.13). The search has no clock, as the coach's has none, so where a piece falls fast onto a
+  high stack it finds moves nobody can make before the piece is down beside its place, and a count that calls those
+  the fewest is not certain. So a piece is judged only if it enters with at least **3 frames of room**, in either
+  control style: the rows from two under the field's top (where the lowest cells of a piece turned upright are as it
+  enters) down to the stack's highest cell, as it enters, times the time a row takes to fall (`Judge::in_time`, asked
+  as a piece enters, as rows come in at that very moment, and after practice's undo). A piece with less is left out
+  clean or not, so the percent leans neither way; one with no gravity is judged over any stack, one at instant gravity
+  over none. Runs of engines 2 to 7 keep the verdicts they had, which leave out instant gravity alone. The highest
+  stack a piece is judged over at ARR 0 and DCD 0, the defaults, on the field of 22 rows (on the one of 24, two rows
+  more; "-": not judged):
+
+  | level | 1 to 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 to 20 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | rows | 19 | 18 | 18 | 17 | 15 | 12 | 8 | 0 | - |
+
+  | Catrina, lines | 0 to 39 | 40 to 59 | 60 to 79 | 80 to 99 | from 100 |
+  |---|---|---|---|---|---|
+  | rows | 19 | 19 | 16 | 7 | - |
+
+  **With ARR or DCD** a direction held to the wall, one move of the search's, takes time of its own: the piece moves a
+  column once DCD is over and then one each ARR, and the farther wall is four columns away at most as it enters. So a
+  piece needs DCD's frames more, and three times ARR's: 3 + DCD + 3 ARR frames of room in all, the player's own settings
+  (6.2 counts the frames). DAS adds nothing: a direction can be charged before the piece enters. With ARR 33 ms (2
+  frames, so 9 of room) a piece is judged over up to 17 rows at level 10, 14 at 12, 11 at 13, 6 at 14, and none from 15
+  on.
+  **Measured** by a search with the clock in it: every place a straight drop reaches and the judge decides (five moves
+  or fewer), and whether some play, its keys at least a frame apart, brings the piece there in the judge's fewest.
+  Standard (2026-12-21), with the default handling, three in ten of the boards with other rules (initial rotation, no
+  half turns, no kicks): the most room at which a place could not be played was 2.4 frames (at level 17), so the limit
+  stands 0.6 over it. Then, the number fixed, on boards of new seeds (stacks of a good player, of a careless one, over
+  rubble, and at random with holes, on both fields, seven in ten within four rows of the highest judged), every speed
+  from level 8 to the last one judged and Catrina's from 20 lines on, at least 350,000 places each: 7,000,000 places,
+  and none that could not be played; again with a DAS of 150, 200 and 500 ms, 100,000 places each at levels 11, 13, 14,
+  15 and 16: none. Arcade (2026-12-22), at levels 8 to 19 and in Catrina's sections, on both fields, one board in
+  seven with initial rotation: 1.8 frames at the most with a DAS of 3 frames and of 8 (1,170,000 places each), 1.7 with
+  one of 30 (118,000).
+  With ARR and DCD (2026-12-22, `finesse/reach.rs`: every play of a piece, frame by frame, through the handler and the
+  engine's own moves; 9,259 of its plays, played again in real runs, all landed where it says, and of the 6,236 judged
+  none was a fault): on boards of either style with a DAS of 50 to 200 ms and ARR and DCD at random up to their longest,
+  a third of them at 0,
+  each at a random level with room for 100 to 130% of what it needs, 1,848,597 places and none out of reach; with 90 to
+  100% of it, 96 of 1,851,880. `a_judged_pieces_fewest_moves_can_be_played` does the first again on 500 boards in the
+  gate, and `cargo test --release -p game-play --lib -- --ignored fewest_moves` at length.
+  **What it leaves out**, in a climb by a simulated player (the least where the stack is kept low, the most where a
+  column is kept open for quads): of the first 150 lines, levels 1 to 15, up to 8% of the pieces; of 200 lines, levels
+  1 to 20, 20 to 30%.
+- **Keys**, counted exactly as the coach counts them (`KeyCount`, the coach's own, the one place a run counts a
+  piece's presses): the presses since the last lock, as handling counts presses (a hold to the wall one key, every tap
+  and turn one, the drop's one, two in Arcade, a soft drop in either style), and a turn held from the last piece into
+  this one's entry (initial rotation) once more, as moves and the drop apart (`LockPresses`). The drops and hold are no moves: the search's alphabet is the coach's seven. Hold is no
+  key of a piece's, whenever it is pressed (an initial hold's press, made before the last lock, is not that piece's
+  either), and it ends a count as a lock does: the keys pressed on a piece that is then kept do not carry to the piece
+  that comes out. A hold made as the piece enters does the same to the keys pressed in the wait before it, wasted ones
+  too: they were the kept piece's. **Clean**, by the coach's judge (`clean`, 7.13): no more moves than the fewest for
+  the lock's own way of dropping, and a drop of the style's own; a **fault**: more, or another drop. Fewer is clean,
+  as in the coach (a direction held from the last piece moves this one with no press; the lock delay locks a piece
+  never dropped).
+- **The fewest moves, exact.** The coach's moves, made one piece's on a board: from where the piece enters (after its
+  entry drop), one key at a time, each key the engine's own move; each state's place is where it rests dropped
+  straight down. With initial rotation a turn held while the piece enters is one more first key (on the empty field
+  it is the turn it replaces, 7.13; on a stack it may not be). Where the piece has no room as it comes, that turn is
+  the only first key: it enters turned or not at all (the runs of engine 7 and older are still judged from the place it
+  never stood in, as they were). **The short cut.** A search on a board takes the same
+  steps as the empty field's unless a place the empty field's search found free is taken on the board: the places it
+  tried and found taken are walls, floor and ceiling, taken on every board. Each piece's free places lie at or above
+  its **band**, the lowest row any of them touches (`Solution::low`, found by the coach's solve as it goes). Where
+  the stack is lower than the band (`Board::height() <= low`) the board's search is the empty field's, step for step,
+  so the piece's fewest moves with no drop key to the place of its shape and columns are the coach's solved table's
+  (`Solution::fewest_moves`): a lookup. Otherwise the board decides.
+  **After the Arcade style's drop key** a piece can still move and turn, and the search does not follow it there: what
+  it could do depends on how long a row takes against the player's own DAS and ARR (a slide over a gap holds it or
+  not), so no fewest counted that way would be certain. A turn down on the stack may kick a piece a column and save a
+  key, and such a play is clean, as fewer always is. So the count leans the player's way there (at one or two places in
+  a hundred on a high stack a key more would pass too), and no play of the fewest keys is ever called a fault.
+- **The decision** (`fewer_than`): not the fewest, but whether fewer moves than the lock's own reach its place, as a
+  clean lock needs no more. Every place of the piece at once, as bits: a row of the field (the board's 10 columns and
+  3 a side) a 16-bit mask, by rotation, and by rotation a mask of the rows that hold any. One level a move from the
+  entry: each key's move from every place of the last level (`Field::every_move`: the four shifts in a few operations
+  on the mask, the turns kick by kick in the engine's order, each place to the first that fits; a hold moves while
+  the next place fits, a fall while the next row fits, as the engine does, so places the piece does not fit, as where
+  it enters, move as they do). Only to the level of the lock's moves less one, stopping at the first level whose
+  places reach the lock's (a place at or over it in its column, where nothing stands over the cells); if none does,
+  the lock is clean. No move is tried that cannot reach the place with the moves left (a turn to a rotation the place
+  has; a kick lifts a piece two rows at most). The Arcade style's turns go through the same step, with their states and
+  their three tries (6.3), and the turns it refuses for what stands in the middle column of the box taken out of the
+  mask first (`Field::refused`: the four cells looked at as a page is read, a row of places at once). Where the piece
+  fits is worked out a row at a time, as the levels need it, from the board's rows as masks (`Board::rows`), the rows
+  above the stack and under the ceiling at once. Nothing is allocated. `a_decisions_moves_are_the_engines` holds every
+  move to the engine's (`Move::apply`) at every place of every piece, where it fits or not, on random boards under
+  every set of rules a move depends on (half turns, kicks, the field's height, the entry rule; the Arcade style at
+  both heights). `every_verdict_is_the_full_searchs` holds the short cut and the decision to the full search of the
+  one piece on the board (the tests' own, `full_search`), over random boards under every set of rules the table
+  depends on (half turns, kicks, initial rotation, the field's height and the entry rule, 32; and the Arcade style at
+  both heights, with initial rotation and without): below the band the table's fewest moves are the board's; every
+  lock's verdict, by the table or decided, is the one the full search's fewest give, of 0 to 5 moves and 8, but a few
+  in a thousand at most that pass the cap (not judged). Past the band the fewest differ now and then, which is why the
+  board decides there.
+- **Its work has a cap**, counted as it is done in steps of about a hundred fuel each (`Work`: a row of places moved
+  by every key, 3; each kick tried, 1; a row of where the piece fits worked out, 4; a row of the stack, 3; a row of
+  new places sorted, 2, counted before it is; a level, 16). Past `DECIDE_MAX` (1,100 steps) the lock is not judged,
+  neither clean nor a fault: a decision stops there, over it by one row's moves at most.
+- **The table** is the coach's `solve` of the run's rules, once at the run's start (a start, Again, a restart, a resume
+  and a replay's playback): 3.9M fuel (13% of a call) in the Standard style and 3.7M in the Arcade style, in the call
+  that starts the run, as the coach's. (0.3.11's took 13.4M in the Arcade style, searching with the drop key too.)
+- **The cost of a lock** (measured again for 0.3.13, 2026-12-22, wasmi's fuel as the simulator counts it, against the
+  30M of a call; the slow devices of 9, 40,000 and 25,000 fuel a ms): the whole of a lock's judging (the place, the
+  lookup or the decision), over 400 random boards 19 to 24 rows high, at each place a straight drop reaches, with the
+  presses of its fewest moves and of one more:
+
+  | style | locks | mean | worst | by the table: mean, worst | on the board: share, mean, worst | not judged |
+  |---|---|---|---|---|---|---|
+  | Standard | 710,946 | 14,900 | 79,700 | 10,100, 19,000 | 35%, 23,700, 79,700 | none |
+  | Arcade, either way of dropping | 643,476 | 13,500 | 51,600 | 10,100, 12,500 | 28%, 22,200, 51,600 | none |
+
+  So none takes more than 80,000 (3.2 ms on the slower device, under 0.3% of a call). With nine and ten moves at every
+  place (60 boards) Standard takes at most 78,800 and Arcade 53,300, all judged. `locked_cells` looks only at the rows
+  a piece at rest can reach (four over the board it entered on), by their masks, and the board's height is taken once a
+  lock. A session's calls cost the same in either style (twenty climbs of sixty pieces each, a pass every 16 ms): 1,400
+  a pass on average, 3,900 to 4,200 a key, 47,000 to 50,000 a lock, the next piece's entry in it, and 118,000 at most.
+- **Two numbers** (`Stats::finesse`, `Finesse`): the **clean percent**, pieces judged clean of pieces judged, a whole
+  number rounded down, so 100 only with no fault, and a dash before the first judged piece; and the **faults**,
+  pieces judged at fault (pieces, not extra keys).
+  A climb's last levels are not judged (**Room**), so there both stand still and say what the pieces before them were;
+  the results say of how many pieces they speak.
+- **The setting**, Looks > Finesse (id 48, 7.10): Percent and faults (the default), Percent, Faults, Off. It changes
+  what is shown, never what is judged: every run counts. A Look: no rule, no record's board, no replay. A replay's
+  header and a suspended run leave it out, so a replay's playback shows its counts as the one watching has chosen.
+  Escuela lists it among the settings the mode sets, as it does the ghost.
+- **Shown** (8.4): one statistic in the column, after those shown by default (after pieces per second), FINESSE over
+  "97% 3" (Percent and faults), "97%" (Percent), FAULTS ("FALLOS") over "3" (Faults), "-" for the percent before
+  the first judged piece. It is part of the Stats zone: its numbers change in the call that runs the lock and go out
+  when the pacer next sends the Stats zone (8.5), never in a zone or a pass of its own. The results show "finesse 97%
+  of 180" and "faults 3" among their statistics, or "faults 3 of 180" alone, as the setting says: 180 the pieces judged
+  (a dash, and "faults 0 of 0", where none was). A replay's playback is a session of the replay's keys,
+  so it judges every lock again and shows the same numbers.
+- **A suspended run** of engine 7 (0.3.11, never published) carries the count after its versus flag: the
+  pieces judged and at fault, the count of the piece in play, and whether its board is still the one it entered on
+  (7.11). A run of engine 7 suspended before 0.3.11 counted (its layout ends at the flag) resumes without a count,
+  and so do one of an older engine and one of engine 7's Arcade style, which is written back without the count it came
+  with: no finesse is shown for it. Practice's undo goes back to a piece's entry with
+  the counts as they were then, and counts its keys afresh.
+- **The coach learns from play** (0.3.11). Each lock judged with the stack lower than the band whose verdict is the
+  one the empty field gives the same presses (the table's: `Judged::lesson`) goes into the coach's book of the run's
+  rules as a drill of it would, clean as right and a fault as a miss (`Book::record`): a fault in play puts the
+  place on the weak list, and clean pieces there take it off. The run keeps them in a fixed size (`Lessons`: each
+  place's faults, and its clean pieces since the last, which leave a book as recording them one by one would; a lock
+  allocates nothing, so the heap of a run is the same whatever came before it: the pace test compares two runs' fuel
+  call for call) until it ends or is quit (`SaveFile::finish_run`, as the coach's drills) or is suspended (the app
+  takes them then, `Session::take_learned`: a suspended run carries none, and the suspended layout is as above).
+  Locks decided on a crowded board are not the coach's lesson and are left out. A replay's playback teaches nothing
+  (it is no run of the player's); practice's undo takes nothing back (the tries were made). A book's layout is as it
+  was (section 7: misses and streaks a place).
+- **Not in this**: no rule, engine or wire change; a versus seat counts its own (above), and its proof is as it was;
+  records and replays on disk are as they were.
+
+### 7.15 The proof of the fewest keys
+
+The owner asked (2026-12-21) that the fewest keys the coach shows be certain, in each control style.
+`tests/finesse_audit.rs` and its tools (`tests/audit/`) prove them against the engine, in `cargo test` and so in
+`make check` (under 20 s in a debug build); one test more runs with `cargo test --release -p game-play --test
+finesse_audit -- --ignored` (98 s). The coach judges moves and the drop apart (7.13), and so does the proof. The Arcade
+style is engine 9's (6.3); the one of engines 4 to 7 shows no fewest and claims none.
+
+- **The claim.** A place's shown moves are the fewest that put its piece there with keys alone and a drop of the
+  style's own: each key does its whole work (a tap one column, a hold to the wall, the drop), and nothing waits for
+  the lock delay or gravity to do a key's work; and its shown keys, played, land it in as many presses. So in every
+  setting that can change where a piece goes. In the Standard style: the field's height (22 and 24 rows, 20 for an
+  engine 6 run resumed); kicks (standard, none); half turns; initial rotation; DAS, ARR, DCD and soft drop's factor;
+  the coach's gravity (None, Slow); the entry delay; the lock delay and move resets. In the Arcade style the same but
+  kicks and half turns, which it does not read; and there by either way of dropping, soft drop alone or the drop key,
+  which moves may follow, then soft drop. Left out, as they cannot move a piece in the coach: hold and initial
+  hold (off); the randomizer (the program deals); twists (score only); the clear delay (one piece on the empty field
+  clears no line); Instant gravity (not offered); engines before 6 (no coach).
+- **Not claimed**: that no play with less than that takes fewer. A hold let go between two repeats moves a piece some
+  columns for one press, and with ARR over 0 saves a move at 50 places in the Standard style and at 57 in the Arcade
+  style; a wait for the lock after a turn on the floor saves one at 20 places in the Standard
+  style (below). The coach shows none of these, and judges each clean when it is played (fewer moves are, 7.13).
+- **The search** (`audit::fewest`), the audit's own, from the engine's calls (`Board::fits`, `Rules::fits`,
+  `Rules::turned`, `Rules::turned_in_place`, `Rules::entry_place`, `Rules::entry_rot`, `Rules::entry_drop`), never
+  `solve` or its moves: a search over the piece, which of left, right and soft drop are held, and which drop keys were
+  pressed, for the fewest moves and then the fewest drop presses. A press of left, right or a turn is a move (a turn
+  held into the entry turns the piece where it enters, without kicks); the drop keys are pressed only as the style's
+  own drop allows (`audit::drop_allowed`, the judge's rule written again); what a held key does is free, at any moment
+  (a direction to the wall, soft drop a row down; in the Arcade style soft drop locks a piece that rests). Standard,
+  over the 24 combinations of the rules, every place (3,888): each place's fewest moves are the coach's, with a drop
+  of one key. Arcade, at both heights, with initial rotation and without: each place's fewest moves are the coach's by
+  each way of dropping, one key and two (`moves_alone_never_beat_the_coachs_fewest`). There its turns, which try a
+  column to a side but never up or down, kick nothing on the empty field but at a wall, so the drop key first saves no
+  move.
+- **The model's word** (`arcades_fewest_are_the_models`): `vectors/arcade/fewest.txt` holds each place's fewest moves
+  as the style's model finds them by a search of its own (6.3), with no drop key, with it, and with holds let go
+  early. At all 162 places, both heights, with initial rotation and without, the first two are the coach's number, and
+  the audit's search finds all three.
+- **Waits and short holds**, the same search given more. Standard: the lock delay's wait after a turn on the floor,
+  where standard kicks move the piece a column, a tap's work, saves a move at 20 places (35 without half turns, none
+  without kicks); Slow gravity, the same places, and no drop key at any place (gravity brings the piece down and the
+  lock delay locks it); a hold let go between two repeats (ARR over 0) saves a move at 50 places. Arcade: no wait saves
+  a move; a hold let go early (ARR over 0) does at 57 places. The waits are pinned place by place, the short holds by
+  their count (and by the model's third number, place by place), none by more than one move
+  (`waits_and_short_holds_beat_the_coachs_fewest_at_known_places`).
+- **The shown keys played**: each place's key list through real coach runs, pressed as a player does (a tap let go in
+  20 ms, a hold until the piece stands at the wall, a turn marked as held pressed before the piece enters, the drop
+  key tapped, the Arcade style's soft drop let go 80 ms after the piece locks). Standard, 166 runs of 162 drills: every
+  combination of half turns, initial rotation, kicks and height, at DAS 50, 100 and 500 with ARR 0 and DAS 50 and 500
+  with ARR 200, with gravity None and Slow; then DCD 200, soft drop factors 1 and instant, an entry delay, the
+  shortest lock delay with no move resets. Arcade, 85 runs: the same, with half turns and kicks, which change nothing
+  there, each at both of its choices. Each piece lands on its place in exactly as many presses as shown, its moves the
+  coach's fewest and before the drop, and its drop the style's, judged clean.
+- **Timed plays** (`audit::timed_search`): every play of up to two presses (three with `--ignored`), each a turn, the
+  drop key, or a direction or soft drop tapped, held to a later moment or to the end, at these moments: DAS and more
+  before the piece enters, just before, as it enters, halfway through DAS, just after each repeat of a hold pressed
+  as it enters (to five columns), one row over the floor and on it (by soft drop from the entry, and by Slow gravity
+  alone); two at one moment in either order. Each is played through a practice run of the same settings and the
+  piece's cells read off the board, its presses off the session, by kind. None with a drop of the style's own takes
+  fewer moves than the search with the setting's freedoms, either way of dropping or its own (the drop key pressed,
+  or not); every place the search puts within those presses is reached in that many moves, and so is each way's bound
+  but with no drop key where soft drop is instant (it leaves no moment to turn while it brings the piece down, so
+  there the search's bound is a bound only); each play under the coach's fewest moves is played again in a coach run,
+  which counts it alike and judges it clean. 1,625,857 plays in 14 setups in the gate, the same seven in each style;
+  152,964,144 in 21 with `--ignored`. Plays that begin alike share their beginning, and each copies one practice start
+  a piece (a run's start solves its rules for finesse, 7.14).
+- **Counting**, as the session has it, pinned in coach runs on the I against the left wall (one move). Standard,
+  clean: the hard drop; soft drop held and the lock delay. At fault: soft drop then the hard drop; soft drop twice; a
+  wasted move with either clean drop. Arcade, clean: the drop key then soft drop; soft drop held alone; the drop key
+  and the wait for the lock. At fault: soft drop twice; the drop key twice; a wasted move with the drop key then soft
+  drop, or with soft drop alone. In both: a press in the countdown or an entry delay counts for the drill to come; a tap
+  let go before the piece enters counts and moves nothing; the hold key counts as a move and does nothing. A key held
+  from the last lock into the next piece counts for it when it acts on it: left held through a lock takes the next I
+  to the wall, one move, so a needless tap there is two moves, at fault, and the drop alone is clean; soft drop held
+  through a lock that drops and locks the next piece is its one soft drop; in the Arcade style a turn held through a
+  lock (initial rotation), on either of the two keys that turn left, is one move of the piece it turns. Ties: the
+  coach judges the counts and the place, never the list, so either of two lists as short is right, in the drill, the
+  run's count and the book.
+- **Argued, not searched.** Past three presses and the moments above, the search stands alone, and it is sound for
+  any timing: whatever a held key does between presses is free in it, at any moment. Handling times only when a
+  held direction moves; soft drop's factor and gravity only when a piece falls; the entry delay, the lock delay
+  and move resets only when a piece enters or locks. The field is empty, so only the floor and the walls stop a
+  piece, and no line clears.
 
 ---
 
@@ -2116,16 +2608,16 @@ Package `game-app`, lib `game_app`, `crate-type = ["cdylib", "rlib"]`, `crates/a
 |---|---|---|---|
 | Title | the wordmark (`brand::LOGO` drawn by the cell banner, 8.8), a double rule as wide as the rows, the rows: one block in the ornate frame, centred on the body, the wallpaper around; rows as short as the menus' buttons and drawn as they are (8.8), centred, each label centred: Continue (when a run is suspended), Play, Records, Settings, Help, Leave | menu keys; tap a row | Mode select, Records, Settings, Help; Leave calls `close()` |
 | Mode select | nine rows: name and the short description, the board's best under each; paged with `list_page` and `pager` | menu keys; tap | Mode intro |
-| Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules" or "Custom rules: records go to the custom board", the best on this board, Start. The coach's (7.13): what the next program drills ("Every spot in order, from drill 1/162.", "Your most missed spots first: 7.", a review) and how keys read and count, in place of the board's lines | menu keys; Enter on Start | Play (countdown) |
+| Mode intro | name, the full description, variant chips, the mode's options (rows from `setting_defs` of `Page::Mode`), "Standard rules", "Arcade rules: records go to the Arcade board" or "Custom rules: records go to the custom board" (7.4), the best on this board, Start (Ofrenda and Taller keep no records, so neither line; the results' line on the board goes by the same). The coach's (7.13): what the next program drills ("Every spot in order, from drill 1/162.", "Your most missed spots first: 7.", a review) and how keys read and count, in place of the board's lines | menu keys; Enter on Start | Play (countdown) |
 | Play | 8.4 | bindings; tap the pause mark | Pause, Results |
 | Pause | a card over the board, centred, in the ornate frame (no wallpaper: the board is behind): Resume, Restart, Quit to menu, the controls in one line | menu keys, Pause again resumes | Play, Mode intro |
-| Results | the end in words, the big number (time, score, grade), "New best" or its place, "Custom rules" when the run's were, statistics, rows: Again (also R and Enter), Watch replay, Records, Menu; one centred block, on the result's page first where it pages, each page centred in the frame (8.8). The coach's: the drills with the fewest keys over those done ("157/162", "with the fewest keys"), "Most missed:" and up to three places with their keys ("T: [Up] Space (2)"), time, drills, keys a piece | menu keys | Play, Replay, Records, Mode select |
-| Records | mode chips, variant chips, Standard / Custom, five records with date; a row opens its replay | menu keys | Replay |
+| Results | the end in words, the big number (time, score, grade), "New best" or its place, the same line when the run's rules were Arcade or custom, statistics (finesse among them, 7.14), rows: Again (also R and Enter), Watch replay, Records, Menu; one centred block, on the result's page first where it pages, each page centred in the frame (8.8). The coach's: the drills with the fewest keys over those done ("157/162", "with the fewest keys"), "Most missed:" and up to three places with their keys ("T: [Up] Space (2)"), time, drills, keys a piece | menu keys | Play, Replay, Records, Mode select |
+| Records | mode chips, variant chips, Standard / Arcade / Custom, five records with date; a row opens its replay | menu keys | Replay |
 | Replay | the play screen driven by `ReplayPlayer`, "Replay" in the header, pause and quit | Pause, Backspace | Records or Results |
 | Settings | rows: Handling, Rules, Looks, Screen, Controls, General, About | menu keys | each page |
-| Settings page | rows from `setting_defs()` for the page: a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number in milliseconds is its label and a kit `field` with the value and "ms" ("0 ms (Instant)" for ARR's 0; DAS, ARR and DCD add the frames they count, "100 ms (6 frames)"): Enter, South or a tap opens the number pad, a digit typed opens it with that digit; another number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); on Handling, a Tap meter row under DAS's help; "Reset this page" at the foot | menu keys, digits | back, Number pad, Tap meter |
+| Settings page | rows from `setting_defs()` for the page (with the Arcade style chosen, what it decides itself is words, 7.10): a toggle is a `row` with a switch; a choice is a `select` (Enter or tap steps to the next value; Left and Right step either way); a number in milliseconds is its label and a kit `field` with the value and "ms" ("0 ms (Instant)" for ARR's 0; DAS, ARR and DCD add the frames they count, "100 ms (6 frames)"): Enter, South or a tap opens the number pad, a digit typed opens it with that digit; another number is a `select` with "-" and "+" buttons beside it (Left / Right a step, Page Up / Page Down the big step); on Handling, a Tap meter row under DAS's help; "Reset this page" at the foot | menu keys, digits | back, Number pad, Tap meter |
 | Number pad | a centred panel: the setting's name, a field with the digits typed and "ms", and the frames for DAS, ARR and DCD (empty: the value as it was, muted), the range under it ("From 50 to 500 ms"; "Out of range: 50 to 500 ms" after a refused OK), the keys 1 to 9, Delete, 0, OK in a grid of three, Cancel across the foot, a line on the keys | digits, Backspace, Enter, Esc; arrows or the D-pad, Space or South presses, West deletes, Start sets, East cancels; tap a key, tap the field to empty it | back where it was opened, the value set on OK (refused out of its range: the pad stays) |
-| Tap meter | a centred panel: "Tap meter", what it does, then the taps in play, read from the kept replays when it opens (7.9, "Taps in play"): "In play, the longest of 31 taps: 67 ms", the slips when there are any ("Slides let go at once and taken back: 6, the longest 67 ms"), DAS beside them ("DAS 100 ms (6 frames) is longer than every tap", or "Taps as long as DAS 50 ms (3 frames): 9 / 31"), "Set DAS to 83 ms (5 frames)" (the shortest DAS, counted in frames, longer than every tap and slip in play, held to 50..500; shown when it differs from DAS, the focus on it), or with no run kept "No runs saved yet: play one, then come back."; then the taps made here, small (eight shown, twenty kept; they offer nothing), Clear the taps when there are any, Back. A tap made here is a press and its release of a key bound to Left or Right, timed by the host's time of each key when it gives one (8.2), else when it is read; a key down again before its release is one tap, and a press over 2 s is none | keys bound to Left and Right measure; Esc, Backspace and the other menu keys work the panel; tap a button | back to Handling, DAS set on Set DAS to |
+| Tap meter | a centred panel: "Tap meter", what it does, then the taps in play, read from the kept replays when it opens (7.9, "Taps in play"): "In play, the longest of 31 taps: 67 ms", the slips when there are any ("Slides let go at once and taken back: 6, the longest 67 ms"), DAS beside them ("DAS 100 ms (6 frames) is longer than every tap", or "Taps as long as DAS 50 ms (3 frames): 9 / 31"), "Set DAS to 83 ms (5 frames)" (the shortest DAS, counted in frames, longer than every tap and slip in play, held to 50..500; shown when it differs from DAS, the focus on it), or with no run kept "No runs saved yet: play one, then come back."; when runs are left out because their keys came in steps (7.9), under DAS's line or alone, small, "Saved runs left out: 2. Their keys reached the game late and in groups, so how long each tap lasted is not known." (alone, "Play another run, then come back. If it says so again, this keyboard's keys always come that way here." after it; the panel then up to 1,400 wide, not 1,000, on a body wider than tall); on a body too short for all of it the panel goes without what it does, then the slips, the taps made here and DAS's line, so its buttons always stand in it; then the taps made here, small (eight shown, twenty kept; they offer nothing), Clear the taps when there are any, Back. A tap made here is a press and its release of a key bound to Left or Right, timed by the host's time of each key when it gives one (8.2), else when it is read; a key down again before its release is one tap, and a press over 2 s is none | keys bound to Left and Right measure; Esc, Backspace and the other menu keys work the panel; tap a button | back to Handling, DAS set on Set DAS to |
 | Controls | one row per PlayAction with four chips: key 1, key 2, pad 1, pad 2 (key names; empty shows "-"); Reset to defaults | Enter or tap a chip: capture | Capture |
 | Capture | a centred panel: "Press a key or button for Rotate right", the slot's key now, what the capture does, Clear and Cancel (neither focused: every key binds); the next key pressed is bound (any key, Backspace too); pressing the key already in the slot clears it; 6 s of nothing cancels | any key; tap | Controls, with a toast when a key moved from another action |
 | Help | how to leave (two-finger swipe up, or Esc), the default keys, "On a Kindle, turn on Settings > Shortcuts so Grimoire reads your keyboard or controller", "Some Bluetooth keyboards and controllers pair only with Grimoire 2.4 or later", "Shift and Ctrl alone do not reach apps yet: use C and Z", the modes in a sentence each, "No sound: the devices have no speaker for apps" | menu keys | back |
@@ -2203,15 +2695,30 @@ results centre each of their pages in it.
   count from 0 to 6 out with every hold size and place at every body size of this section, both field heights
   and both board sizes, and finds every preview whole inside Next and Next apart from the rest
   (`every_body_size_lays_out_apart_and_inside`, `next_sizes_grow_and_step_down_to_fit`).
+- **Next and Hold show a piece as it enters** (0.3.12, `Rules::entry_rot`): in the Arcade style (6.3) the T, J and L
+  lie with their flat side up, two rows high like the others, so no zone's room changes
+  (`next_and_hold_show_a_piece_as_it_enters`).
 - **Ghost**: **Outline** (a 2 px outline inset 3 px), **Dots** (four dots a cell), **Corners** (four short
   corner marks). Never a faint copy of the piece.
 - **Grid**: None, **Dots** (a 2 x 2 dot at each empty cell's centre), **Lines** (1 px rules between columns
   and rows).
 - **Clearing rows** (with a line clear delay above 0) are drawn as a papel picado pattern for the delay.
-- **Numbers** that change during play (time, lines, level, score, pps, keys per piece, attack)
-  use the app's own 1-bit pixel digits (5 x 7 design pixels plus `:` `.` `/` `-` `x`, merged into runs of
+- **Numbers** that change during play (time, lines, level, score, pps, keys per piece, attack, finesse)
+  use the app's own 1-bit pixel digits (5 x 7 design pixels plus `:` `.` `/` `-` `x` `%`, merged into runs of
   rectangles), so their pixels are pure black or white under a fast refresh. Labels that never change in play
   use kit text.
+- **The statistics column** (left, or the whole left column with hold on the right): each statistic its caption
+  (the kit's CAPTION line) over its digits, then half a gap; in the order of `shots::target`, the mode's own first,
+  as many as the column holds (`Layout::stat_lines`). Where half a gap leaves room for fewer than seven (the most a
+  mode shows with the default looks: Vela's time left, time, lines, level, score, pieces per second and finesse)
+  and less leaves room for seven, the space is as much as does, down to none (the caption line's own leading stays
+  between a number and the next caption): 0.3.11, for the 1200 x 900 body, which held six until then. `every_body_size_lays_out_apart_and_inside` finds seven at every body size of this section with
+  the default hold, both field heights and both board sizes.
+- **Finesse** (0.3.11, 7.14): the last statistic shown by default, FINESSE over the clean percent and the faults
+  ("97% 3"), FINESSE over the percent or FAULTS over the faults as Looks > Finesse says, nothing with Off and in
+  Escuela. The percent is "-" before the first judged piece. The column holds nine glyphs at every body size of
+  this section (`every_body_size_lays_out_apart_and_inside`), "99% 99999" at most, so both numbers fit at every one;
+  past that (a hundred thousand faults) the percent shows alone (`shots::finesse_stat`).
 - **Clear words** ("Twist double", "Quad", "Streak x3", "Combo 4", "Clean board"; Spanish "Giro doble",
   "Cuádruple", "Racha x3", "Combo 4", "Tablero limpio") in the notice zone, in the same pixel font's capitals
   (A to Z, with the acute, tilde and diaeresis drawn above in three design rows kept over each line), since
@@ -2290,7 +2797,9 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    refreshes them apart (Grimoire #542, each under an eighth of the panel: the pen's fast path, not the
    whole-frame path the port holds 180 ms), and the Kindle and a computer take a fast refresh in the same time
    whatever its box. The board counts as sent; the other zones follow on the asked-for passes below. On an older
-   Grimoire keys return 0, as before.
+   Grimoire keys return 0, as before. In both control styles the pass shows what the key did
+   (`an_arcade_keys_own_pass_shows_what_it_did`), and the same keys at the same times give the same run whether the host
+   draws between them or not (2.3; `drawing_changes_nothing_of_a_run`).
 1. **Play draws on asked-for passes only.** While a run is live (countdown or playing) the app calls
    `request_redraw` in every pass for a **frame** on: 100 ms, or the run's pace when that is shorter
    (`pacer::frame_ms`). The run's **pace** is Screen pace held to the host's floor for asked-for passes (2.5), read
@@ -2332,7 +2841,8 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
      else the one sent longest ago (ties in the order Notice, Next, Hold, Stats), so a zone that changes with every
      piece (Next, at five pieces a second or more) never keeps the Stats from showing;
    - every other zone from `shown`, so it does not change;
-   - if no zone was sent and the run is live, one **pulse** mark toggles (a 4 x 4 px square under the stats column;
+   - if no zone was sent and the run is live, one **pulse** mark toggles, unless the host holds the clean itself
+     (rule 5) (a 4 x 4 px square under the stats column;
      `max(2, pace / 100 + 1)` marks taken in turn, so each mark too waits a pace before it changes again: passes
      come at least a frame apart, and that many frames is at least the pace. At 50 that is two marks, each changing
      every 100 ms at the soonest, 120 at the cadence of a fast host.)
@@ -2379,6 +2889,35 @@ The host's rules (2.5) decide how play feels. Three app-side rules follow from t
    every millisecond and a screen that shows a refresh at once: nothing queues, a pass every 8 ms, every change sent
    in the pass after it, and the game an older host plays. With no pulse, a pass after 150 ms with nothing to
    change is refreshed Ui, which on a computer's screen is the same frame.)
+
+5. **A host that holds the clean gets no pulse** (0.3.14; the metric `HOLDS_CLEAN` answers 1, 2.5). A mark is a fast
+   refresh of its own, and a key's pass waits while the last fast refresh still shows (rule 0), so where nothing
+   changed for a moment a key waited behind a mark no player looks at. There a pass that sends nothing changes
+   nothing. Only the start needs marks: after a whole-screen pass or a rest the host refreshes the first asked-for
+   pass `Ui`, and only the second to change something within its pause goes `Fast` and is owed a clean to hold. So
+   marks go until that has happened (`Pacer::follow`), one or two after each start and rest, then none.
+   The hold ends after 10 s without a change (2.5), and the clean that comes then flashes the whole board in the middle
+   of play. So a mark goes once 9 s have passed without one (`Pacer::hold_ends`, `HOLD_STILL_MS`). A pass that came
+   late (over 400 ms after the last) starts the marks anew.
+   (`a_long_run_with_still_moments_is_not_cleaned_in_play`: a run of six minutes on the simulator's model of that host.)
+   With "Keep the board fast" off, the clean is to go out where nothing changes, and such a host would hold it as
+   long as play's passes come: there, after a pass that changed nothing, the run asks once for its next pass 180 ms on
+   (`Pacer::lets_clean`, `LET_CLEAN_MS`: the host's pause and a wake). A key's pass comes at once all the same, and the
+   run asks again once the board is still. It does not ask when the game has something due sooner (a fall, a lock, a
+   piece's entry), which would show late (`Run::lets_clean`,
+   `with_keep_the_board_fast_off_nothing_waits_for_the_clean`).
+   On any other host nothing differs (`a_host_that_does_not_hold_the_clean_gets_the_passes_it_always_got`).
+6. **A slide is shown at once at a pace above a frame** (0.3.14, on a host as in rule 5). A direction held past DAS
+   moves the piece with no key to bring a pass (rule 0), and at Screen pace 200 the board, sent as the direction was
+   pressed, waited 200 ms for its next turn. There a pass that finds the piece moved to another column under a charged
+   direction since the board was last sent sends the board as a
+   key's pass does (`Run::slides`, `Run::slid`): each pass of a slide at an ARR over 0, not the first alone, or the
+   piece would stand short of the wall for a pace and reach it later than by its turns
+   (`a_slide_with_an_arr_is_not_shown_at_the_wall_later`). And a pass that finds a direction held asks for the next when it
+   charges, if that is sooner than a frame and the host's floor allows it (`Run::charge_in`), never into a
+   whole-screen refresh that still settles. Only what is shown changes: DAS, ARR and the moment each shift is played
+   are the session's. At a pace of 100 or less nothing differs, for there the board goes in the next pass anyway
+   (`a_slide_is_shown_at_once_at_a_pace_above_a_frame_on_a_host_that_holds_the_clean`).
 
 The pacer is a pure function of `(shown, target, sent_at, now, pace, live)` and is unit-tested natively: one
 zone a pass, the order, the pace per zone, the pulse rotation, the first full pass, rests. `tools/host-sim`
@@ -2646,7 +3185,8 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
   values). `clock_ms` is the script's clock. `state_get`/`state_set` use a file. `request_redraw` follows the host's
   rule (one standing, the soonest, at least the host's floor). The floor is 100 ms, and kit metric 52 `REDRAW_MIN`
   answers -1, as Grimoire at `cd1f52b0`; `--redraw-min N` (`Options::redraw_min`) makes a host that answers N, whose
-  floor is N when N is from 50 to 100 (the Supernote port after Grimoire #542: 50).
+  floor is N when N is from 50 to 100 (the Supernote port after Grimoire #542: 50). Metrics 50 `KEYS_FAST` and 53
+  `HOLDS_CLEAN` answer -1 too, unless an option names a later Grimoire (below).
 - **Budget**: fuel 30,000,000 per call, with the charges of APPS.md and KIT.md taken per import (text charges
   from the bitmap font's widths); the command, hit and text limits enforced. Every call reports fuel used and
   commands; a script fails when a call passes **50%** of the budget or 2,500 commands.
@@ -2654,7 +3194,10 @@ asks for them by `^2.0.3`, and their 2.0.6 does not build with wasmi 2.0.3) and 
   asked-for passes `Fast` or `Ui` by the chained rule, the clean of worn parts after 150 ms, every 30th
   `Ui` a `Full`), with a panel model: a refresh rectangle is busy for 188 ms (`Fast`), 271 ms (`Ui`), 341 ms
   (`Clean`, `Full`); a refresh overlapping a busy one queues behind it. The log lists every refresh with its
-  mode, rectangle, start and how long it waited.
+  mode, rectangle, start and how long it waited. `--keys-fast` (`Options::grimoire`) is Grimoire 2.5.0's loop: a
+  key's pass is `Fast` while the app animates, and a requested pass, as a key's, waits while the last fast refresh
+  shows; `--holds-clean` one that also holds the clean while the app's next pass is due within the pause, until 10 s
+  have passed without a change (2.5). `make sim` plays `device.txt` and `pause.txt` on both.
 - **Scripts**: lines of `clock +N`, `key CODE down|up`, `tap ID`, `draw`, `run MS` (asked-for passes as the host
   would draw them), `png PATH`, `expect ...` (no `Ui`/`Clean`/`Full` refresh while live, no queued refresh, fuel
   under a share, a status line, passes less than N ms apart (`gaps <N`), no part of the play screen sent again
@@ -2719,7 +3262,11 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
    checked on the status line (`drills=`, `fewest=`); it runs at host-sim's size and at 2480 x 1860, 1920 x 2560
    and 1404 x 1872 (`COACH_SIZES`; at 1200 x 900 the intro pages, and the script reads the program's line there).
    `escuela-program.txt` plays the whole default program with five mistakes to its results, then Again: the
-   places missed come first.
+   places missed come first. `arcade.txt` chooses the Arcade style, reads the rows it decides on the Rules page,
+   climbs to level 5 in it (6.3), finds the run on the Arcade board and plays six of the coach's drills by its keys, a
+   relaunch among them. `meter.txt` (0.3.14, by hand) plays a run with a key every 100 ms to its top out and opens the
+   tap meter, which leaves it out and says so, in both languages, at the coach's sizes; `tools/host-sim/tests/meter.rs`
+   holds the meter at its longest to its frame.
 5. `pack` builds `dist/muertris/` and its manifest matches the files.
 
 ---
@@ -2739,17 +3286,6 @@ Usage: `host-sim run target/wasm32-unknown-unknown/release/game_app.wasm tools/h
 - **The host**: section 12's changes each slot in without changing the game: event times feed the same
   `press(t, ..)`, lone modifiers become bindable codes that already sit in the defaults, a host pacing or A2
   hint makes `pace` lower.
-- **Finesse faults in every mode** (the coach's second step, scoped with it and not built in 0.3.10). A setting,
-  off by default, would count faults in normal games into the same books. The session already judges a lock: the
-  coach's counting (7.13) needs only where a piece came to rest and the keys since the last lock. Only a place a
-  straight drop reaches on the real board counts (a tuck or a twist is no fault), and that place is the coach's
-  place of the same shape and columns, so the book needs nothing new. Off the empty field the fewest keys can
-  depend on the stack (a wall of blocks stops a hold short of the wall), so each lock would solve the one piece on
-  the board as it is (`solve` over one piece from its entry: about a seventh of the coach's 3.6M fuel, in the pass
-  of the lock) and count a fault when the keys exceed those fewest. Shown as a count in the stats and on the
-  results; the coach's next program drills them first. Left for later because the solve at every lock is a cost to
-  measure on the slow devices (9) before it runs in play, and the words for "the fewest keys that reach it here"
-  are for the owner to see.
 
 ---
 
@@ -2930,18 +3466,54 @@ any listed word, case-insensitively (the three-letter abbreviation as a whole wo
 same way. Other games' names are kept out of the repository altogether: the check also reads a private list, one
 word per line, from the file `MUERTRIS_EXTRA_WORDS` names or else `~/.config/muertris/words`, and checks those
 words in every tracked file, LEGAL.md included; with neither file it says so and checks the rest. The check also
-fails on an em dash in any tracked text file but LEGAL.md.
+fails on an em dash in any tracked text file but LEGAL.md, and on one bracket it refuses.
 
 ---
 
 ## 16. Designer feedback
 
 The owner's design decisions for Muertris, in their own words, newest first, dated in the owner's time (US
-Central). Grimoire keeps the same words, with Grimoire's and Grimacs's, in its docs/DESIGNER-FEEDBACK.md. A change
-that touches one of these follows it, or asks the owner first.
+Central). A change that touches one of these follows it, or asks the owner first.
 
-Quotes are verbatim, typos included. Square brackets mark the only edits: other games are never named in this
-repository (section 15), so a bracket says what stood there. Each entry says what the decision set.
+Quotes are the owner's words, shortened and edited in places. Each entry says what the decision set.
+
+**2026-12-22, Arcade changes how pieces behave, not how fast you play.**
+
+> i don't think the arcade features should lock you to that kind of handling timing - it's a feature meant to change
+> BEHAVIOUR of pieces changing, not just limit your speed.
+
+> it should be only those changes because the settings you have it locked to are ludicrously slow.
+
+Set (0.3.13, engine 9, 6.3): those changes are its turns and kicks and its hard and soft drop. DAS, ARR and every other
+timing and rule are the player's own in Arcade as in Standard; only 180 rotation and Kicks are the style's (7.10).
+
+**2026-12-21, the Arcade style.** The owner's ask: Arcade is to be a whole way of playing, its turns, its delays and
+the order things happen in, not two keys' meaning.
+
+Set: turns, kicks and entry of the style's own (6.3), its runs on boards of their own (7.8), the coach's book for it
+(7.13); runs of the style as it was play back as they were recorded, with no finesse (7.9). 0.3.12 gave it delays of its
+own too, in whole frames; the words of the day after, above, took them out before it was published.
+
+**2026-12-21, finesse in every mode.**
+
+> OH -- one more thing on by default in muertris - finesse counter for all modes (Percentage and number or option)
+
+Set (0.3.11, 7.14): every lock in every mode but Escuela judged against the fewest keys on the board as it is, as
+the coach counts them; the clean percent and the faults shown as one statistic in play and on the results, on by
+default; Looks > Finesse chooses both, the percent, the faults, or none. The coach's book learns from the places
+judged by the table.
+
+**2026-12-21, the field's height again, and multiplayer.**
+
+> Next, if the size of the Muertris grid isn't already different enough, we need to ensure that change (i haven't
+> counted the height) then make sure the modes are ready for multiplayer.
+
+> oh keep in mind - i want invite systems setup early - for use initially with Muertris which must have a fully
+> fleshed out multiplayer mode by the release of 3.0
+
+Set (0.3.11, engine 7): 22 rows by default again, as before 0.3.9, and 24 (20 is no longer offered; engine 6's
+replays keep their 20 rows, 7.9); a save's height carried over once (7.10). The first step of multiplayer, the
+rules and their proof with no screen and no network, is section 17.
 
 **2026-12-21, no ghost in the coach.**
 
@@ -2966,7 +3538,7 @@ On the way, play no longer stands still on screen after a start or a resume with
 
 **2026-12-18, the finesse coach.**
 
-> Also scope out the following: A Finesse Coach mode - based on the control style (Standard or [an arcade series]),
+> Also scope out the following: A Finesse Coach mode - based on the control style (Standard or Arcade),
 > Displays the optimal key combo for placing pieces in a row. It should have a varied "program" of drills which
 > changes based on your most frequent finesse mistakes e.g. 1st time playing, You get all minos in all positions in
 > order. So maybe starting with the long mino, and you place every position in a row for that piece until the next
@@ -3030,14 +3602,13 @@ the player's taps are and offers the shortest DAS longer than every one (8.3).
 > people to fall in love with having handwritten notes and text files side-by-side, then having the zettel-kasten
 > visuals as the candy. A few more things - does the desktop app have a landscape mode? If not, it needs one with a
 > keybind. Next, for Muertris - something is just off even on the last desktop build with latest version of
-> Muertris, on 70 DAS (something I can definitely manage on other platforms like [another game's platform] (not to
-> be named outside this chat), I still get accidental repeats to the other side, there has to be some way to get
-> this to work. Think of it like a [falling-block game] player - The game's visuals are already secondary. A good
-> player sees a spot for a specific piece's shape in their stack, then presses a sequence of inputs to get that
-> specific spot in a specific orientation in their stack. What happens between A (seeing the spot) and B (the spot
-> being occupied as envisioned) doesn't really matter, as long as that sequence can be quickly and RELIABLY be
-> reproduced by a skilled or even novice player. Add a designer feedback section that quotes this prompt and any
-> other design decisions I have explicitly made on Grimoire (Muertris and Grimacs especially).
+> Muertris, on 70 DAS (something I can definitely manage on other platforms), I still get accidental repeats to the
+> other side, there has to be some way to get this to work. Think of it like a falling-block player - The
+> game's visuals are already secondary. A good player sees a spot for a specific piece's shape in their stack, then
+> presses a sequence of inputs to get that specific spot in a specific orientation in their stack. What happens between
+> A (seeing the spot) and B (the spot being occupied as envisioned) doesn't really matter, as long as that sequence can
+> be quickly and RELIABLY be reproduced by a skilled or even novice player. Add a designer feedback section that quotes
+> this prompt and any other design decisions I have explicitly made on Grimoire (Muertris and Grimacs especially).
 
 Set: Grimoire passes each key's own time to apps (Grimoire #586) and 0.3.6 plays a key at that time (section
 2.3, "A key is played at its own time"), so a sequence of keys comes out the same however busy the device was.
@@ -3055,11 +3626,10 @@ Set: Grimoire passes each key's own time to apps (Grimoire #586) and 0.3.6 plays
 Set: a key read late is played when it happened (0.3.5, 0.3.6, Grimoire #586); a drawing pass waits until the last fast
 refresh has shown, so the ghost is never seen half drawn (Grimoire #567).
 
-**2026-12-16, handling defaults and an arcade style.**
+**2026-12-16, handling defaults and the Arcade style.**
 
 > Next set the default DAS 70ms and the default ARR instant. Also take a look at if buffering a direction before
-> piece spawn should affect placement (inspo [three other games, not named] (include a [an arcade series] control
-> style while you're at it.)
+> piece spawn should affect placement (include an Arcade control style while you're at it.)
 
 Set: DAS 70 ms and ARR 0 by default; a direction held before entry moves the piece at entry; the Arcade control
 style (0.3.4).
@@ -3130,7 +3700,7 @@ Set: one short centred column of menu buttons; mode names in the game's own pixe
 > while i test, redo the UI - the skulls under the line or whatever are weird, and any toggle is highlighted black
 > over the switches drawn, making them obscured. Next, make the main menu centered on the page - it doesn't need to
 > be top bound. Since we have back buttons already, ESC shouldn't escape all the way to the Main grim menu, it should
-> activate the back key. Next the 100ms screen pace is better, but not good enough for semi-real [falling-block]
+> activate the back key. Next the 100ms screen pace is better, but not good enough for semi-real falling-block
 > play, esp if we planned multiplayer. Additionally there should be a default skin which differentiates the colors
 > with approximate grayscale equivalents - or just make them colored in case of a color port down the line.
 
@@ -3139,10 +3709,11 @@ Set: Esc is Back in the app; a key is drawn at once; the Tones skin (its own pal
 
 **2026-12-12, the game.**
 
-> Continue and finish muertris - the inspiration (unspoken) is [another game, not named], so it should have modes,
-> and minimal graphics + pleasing sound if any at all. It must also have standard competitive [falling-block]
-> toggles in settings. DAS, ARR, ghost piece on or not, so forth, and it must be compatible with basic competitive
-> [falling-block] commands on the keyboard the user is connected to, on both platforms.
+> Continue and finish muertris
+
+> so it should have modes, and minimal graphics + pleasing sound if any at all. It must also have standard competitive
+> falling-block toggles in settings. DAS, ARR, ghost piece on or not, so forth, and it must be compatible with basic
+> competitive falling-block commands on the keyboard the user is connected to, on both platforms.
 
 > muertris is fine
 
@@ -3152,9 +3723,359 @@ Set: eight modes, the handling settings, a Grimoire app package for every device
 
 > an app which more or less uses its [Grimoire's] aesthetic/design philosophy, and reuses grimoire's controller
 > connectivity/bluetooth and anything else that would help it -- Muertris -- same package handling and update
-> system, a [falling-block] clone that is meant to play as good and as fluid as we can get it on an actual scribe
+> system, a falling-block game that is meant to play as good and as fluid as we can get it on an actual scribe
 > screen (careful about refreshes and when to do them and knowledgeable about limitations. Needs counter and non
 > counterclockwise rotation, hold, soft drop, hard drop, and adjustable visuals and das arr etc values within
 > reason.
 
 > ALL RUST all from the new get-go
+
+---
+
+## 17. Versus
+
+The owner's ask (16, 2026-12-21): the modes ready for multiplayer, with invites early and a full two-player
+Muertris by Grimoire 3.0. **M1**, this section, is everything that can be built and proven with no screen, no host
+call and no network: pure code in `game-core` and `game-play`, and tests. The later steps (the lobby and play
+screens, the host's calls that carry messages, the network, invites) build on it and are not described here.
+
+Two seats, 0 and 1. Seat 0 is the **host** (it sends Go), seat 1 the **joiner**. Everything is integer and
+deterministic on each seat's own session clock. A versus run is engine 7 (0.3.11) or later, and each seat plays its
+own control style (17.3).
+
+### 17.1 Public API (exact)
+
+```rust
+// game-core, lib.rs
+/// Whether runs of an engine may carry rubble from outside (engine 7 on, 17.2).
+pub const fn carries_outside(engine: u16) -> bool;
+
+// game-play, lib.rs (beside 7.1's modules)
+pub mod versus; // DuelRules, LostPeer, Format, VersusStart, Attack, SeatEnd, RoundResult, Match, round_seed,
+                // hole_of, lost_peer_result, seat_end, verify_round, verify_match, RoundProof, Verdict, Reason
+pub mod wire;   // Message, Hello, Refusal, Summary, EndNote, Why, Chunk, Gather, OutOfOrder, chunks, rules_hash,
+                // MESSAGE_MAX, CHUNK_MAX, CHUNKS_MAX, WIRE_VERSION
+
+// replay.rs: an engine 7 replay's outside events and its versus start
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutsideEvent { pub t: Micros, pub after: u32, pub number: u32, pub rows: u8, pub hole: u8 }
+pub struct ReplayHeader { /* 7.1's fields, then */ pub versus: Option<VersusStart> }
+pub struct Replay { pub header: ReplayHeader, pub events: Vec<InputEvent>, pub outside: Vec<OutsideEvent> }
+
+// session.rs
+impl Session {
+    /// A seat's run of a versus round (engine ENGINE_VERSION): `start` from `Format::start`.
+    pub fn versus(start: Start, vs: VersusStart) -> Session;
+    pub fn versus_start(&self) -> Option<&VersusStart>;
+    /// Rubble from outside that enters at once (17.2). False when refused: an engine before 7, a versus run, a
+    /// finished run, no rows or a hole outside the field.
+    pub fn add_rubble(&mut self, t: Micros, rows: u8, hole: u8) -> bool;
+    /// An attack that arrived (17.3): it waits in this seat's queue. False when refused: not a versus run of a format
+    /// that trades rubble, a finished run, no rows or more than the board.
+    pub fn receive(&mut self, t: Micros, number: u32, rows: u8) -> bool;
+    /// The attacks this seat has sent, in order (17.3).
+    pub fn sent(&self) -> &[Attack];
+    /// Rows waiting in this seat's queue.
+    pub fn waiting(&self) -> u32;
+}
+```
+
+```rust
+// versus.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DuelRules {
+    pub telegraph_ms: u32, // 500: an arrival this old may enter
+    pub cap: u8,           // 8: rows that enter at one lock
+    pub tie_ms: u32,       // 100: two ends this close void the round
+    pub skew_ms: u32,      // 200: an arrival may read this much before its sending
+    pub late_ms: u32,      // 3,000: an arrival later than this is Unverified
+    pub rounds: u8,        // 2: rounds to win the match (1, 2 or 3)
+    pub lost_peer: LostPeer,
+}
+impl Default for DuelRules;
+impl DuelRules {
+    pub const ROUNDS: [u8; 3]; // 1, 2, 3
+    /// When a seat still playing stops after the other's run ended at `other_end` (17.4).
+    pub fn stop_at(&self, other_end: Micros) -> Micros;
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum LostPeer { #[default] VoidUnlessToppedOut = 0, Forfeit = 1 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Format { Race = 0, Clash = 1, DigRace = 2, LastStanding = 3, Duel = 4 }
+impl Format {
+    pub const ALL: [Format; 5];
+    pub const fn from_index(i: u8) -> Option<Format>;
+    pub const fn mode(self) -> ModeId;
+    /// Whether the seats send each other rubble (Last standing, the Duel).
+    pub const fn trades_rubble(self) -> bool;
+    /// The variant a round plays: the one asked, held to the mode's; Tierra's default in the Duel.
+    pub fn variant(self, variant: u8) -> u8;
+    /// A seat's start: the format's mode, the variant, the round's seed, the standard board, the player's own
+    /// handling, looks, screen, general settings and bindings, the countdown on.
+    pub fn start(self, variant: u8, seed: u64, player: &Settings) -> Start;
+    /// The round's result from the two seats' ends (17.4).
+    pub fn decide(self, ends: [SeatEnd; 2], rules: &DuelRules) -> RoundResult;
+    /// Whether a seat still playing stops (17.4) when the other's run ends with `end`.
+    pub const fn stops_on(self, end: End) -> bool;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VersusStart { pub format: Format, pub seat: u8, pub match_seed: u64, pub round: u16, pub rules: DuelRules }
+/// An attack as it crosses: the sender's number for it (0, 1, 2 ... each round), its rows, the sender's match time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attack { pub number: u32, pub rows: u8, pub t: Micros }
+/// How a seat's run ended, read from its replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatEnd { pub end: End, pub at: Micros, pub time: Micros, pub score: u64, pub lines: u32, pub rubble_left: Option<u32> }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoundResult { Won(u8), Void }
+
+pub fn round_seed(match_seed: u64, round: u16) -> u64;
+/// The hole column of attack `number` as it enters seat `seat`'s field in the round of `seed`.
+pub fn hole_of(seed: u64, seat: u8, number: u32) -> u8;
+/// The round's result as the lost-peer policy gives it: `lost` dropped, the other seat's end if it had one.
+pub fn lost_peer_result(rules: &DuelRules, lost: u8, other: Option<SeatEnd>) -> RoundResult;
+pub fn seat_end(replay: &Replay) -> Option<SeatEnd>;
+
+pub struct Match { /* private */ }
+impl Match {
+    pub fn new(format: Format, variant: u8, match_seed: u64, rules: DuelRules) -> Match;
+    pub fn round(&self) -> u16;            // the next round's number
+    pub fn seed(&self) -> u64;             // its seed
+    /// Seat `seat`'s start and versus start for the next round, with the player's own settings.
+    pub fn start(&self, seat: u8, player: &Settings) -> (Start, VersusStart);
+    pub fn record(&mut self, r: RoundResult); // nothing once the match is won
+    pub fn results(&self) -> &[RoundResult];
+    pub fn wins(&self) -> [u8; 2];
+    pub fn winner(&self) -> Option<u8>;
+    pub fn rematch(&self) -> Match;        // the same format and rules, a new match seed
+    // and format(), variant(), match_seed(), rules()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict { Verified, Unverified(Reason), Mismatch(Reason) }
+/// Why (17.6); seats are the receivers' for the attacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Header(&'static str), Digest(u8), NotSent { seat: u8, number: u32 }, Rows { seat: u8, number: u32 },
+    Hole { seat: u8, number: u32 }, Early { seat: u8, number: u32 }, Late { seat: u8, number: u32 },
+    Missing { seat: u8, number: u32 }, Result { claimed: RoundResult, found: RoundResult }, LostPeer,
+    Match(&'static str),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoundProof { pub replays: [Option<Replay>; 2], pub claimed: RoundResult }
+pub fn verify_round(replays: [&Replay; 2], rules: &DuelRules, claimed: RoundResult) -> Verdict;
+pub fn verify_match(rounds: &[RoundProof], rules: &DuelRules, claimed: Option<u8>) -> Verdict;
+```
+
+### 17.2 Rubble from outside (engine 7)
+
+A session can be given rubble from outside: rows and their hole column, at a time. It goes through the core's own
+`add_garbage` and its rules (5.2): a piece in play rides up, rows that come while a clear waits go in after the
+collapse, rubble that lifts the stack past the rows over the field ends the run (`PushedOut`), and rows at the very
+moment a piece entered go in under it.
+
+Each is an **outside event** of the replay, beside the key events: its time (a whole millisecond, as inputs are),
+`after` (how many key events were logged before it, so that the two lists play back in the order they happened,
+whatever two calls at one millisecond did), its `number`, its `rows` and its `hole`. How it enters is the run's:
+
+- **At once** (`Session::add_rubble`), in a run that is not versus: its number counts the run's outside events.
+- **As an arrival** (`Session::receive`), in a versus run whose format trades rubble: it waits in the seat's queue
+  and enters by the duel's rules (17.3). The session takes the hole from the hole stream (17.3) and logs it.
+
+The replay alone plays it back: `ReplayPlayer` gives each outside event to the session at its time, before key
+event `after`, and the session does with it what the header's versus start says. Only engine 7 replays carry
+outside events and a versus start; an older replay's encoding does not change by a byte. Engine 7's encoding
+adds, after the key events: the count of outside events, each as varints of `after` and of the milliseconds since
+the one before (the first from 0), its number, then `rows` u8 and `hole` u8; then the versus start: 0, or 1 and
+format u8, seat u8, match seed u64, round varint, then the rules (telegraph, tie, skew and late in ms as varints,
+cap u8, rounds u8, lost peer u8). `decode` refuses a hole outside the field, rows outside 1..=40, an outside event
+out of time order with the key events around it, a seat other than 0 or 1, an outside event in a versus run of a
+format that trades no rubble, and a versus start in an engine before 7.
+
+A versus run is never suspended: leaving it is a quit (a forfeit, 17.4). `Session::encode` of an engine 7 run
+ends with its outside events (beside the key events it keeps) and a versus flag; `decode` refuses a run whose
+flag is set. Rubble at once survives a suspend like any input.
+
+### 17.3 The duel's rules
+
+All of them are in `DuelRules` (data, so the owner can tune them on a device), and every format that trades rubble
+plays by them.
+
+- **The round's seed** is `round_seed(match seed, round)`: a PCG32 draw from the match seed on stream 0x100 + the
+  round. Both seats get it, so the same pieces (and in Cripta and Tierra the same rubble of their own).
+- **The board** is the standard board for every format (every Rule setting and mode option at its default, the
+  variant aside). Handling, looks and bindings are each player's own (`Format::start`), and so is the control style, a
+  Handling setting: a seat that has chosen Arcade plays its run by that style's turns and drop keys (6.3), the other
+  by its own. Rubble, attack, offset and the clocks are the same for both.
+- **Attack sent**: each lock's attack by the table of 7.6, exactly (`score::attack`).
+- **Offset**: a lock that clears lines first cancels rubble waiting in its own queue, oldest first, as much as
+  its attack, whether it has waited its telegraph or not; only the rest is sent, as one attack with the next
+  number (0, 1, 2 ... in each round). A clear never takes rubble in.
+- **Arrival and entry**: an attack that arrives waits in the receiver's queue with its arrival time. At a lock
+  that clears no line, rubble whose arrival is at least `telegraph_ms` old enters, oldest first, at most `cap` rows
+  at that lock; the rest waits, a split attack keeping its arrival and its hole. The rows of one lock go in at the
+  lock's moment as one `add_garbage`, the oldest highest (as if each row had been pushed in from the bottom in
+  turn), after the mode's own reaction to that lock.
+- **Holes**: every row of one attack has the same hole. Attack n's hole in seat s's field is `hole_of(round seed, s,
+  n)`: a PCG32 stream of the round's seed (stream 0x200 + s) draws the first attack's column from all ten and each
+  next one from the nine others than the one before, numbered by the sender's numbers, cancelled attacks included.
+  Both devices know it without sending it; the receiver logs it with the arrival (17.2), so a changed hole shows.
+- **A round** ends when both seats' runs have ended (17.4), and is decided by the format. Two ends within `tie_ms`
+  of each other on the match clock void a survival round: it is played again on the next round seed.
+- **A match** is first to `rounds` rounds (1, 2 or 3; 2 by default). A void round is played again on the next round
+  number, so on a new seed. `Match::rematch` starts a new match on `round_seed(match seed, u16::MAX)` as its seed.
+- **A lost peer** (the transport says the other device is gone): the seat left stops its run (a quit) and the round
+  takes `lost_peer_result`. `VoidUnlessToppedOut` (the default): the round is void, unless the seat left had already
+  topped out, when the lost seat takes it. `Forfeit`: the lost seat loses the round. A lost peer ends the match
+  (abandoned, no winner) whatever the round's result.
+
+**The match clock** is each seat's own session clock, 0 at the round's Go (17.5). The host starts its clock as it
+sends Go. The joiner starts its own at Go's arrival less half the round trip of its Ready: the time from sending
+Ready to Go's arrival, less the time the host held the Ready before answering (Go carries it). With each message
+taking 0 to 400 ms, the two clocks then agree within 200 ms, the skew 17.6 allows.
+
+### 17.4 Formats on the modes that exist
+
+| format | mode (variants) | what is the same | trades rubble | the round's result |
+|---|---|---|---|---|
+| Race | Carrera (20, 40, 100 lines) | the seed: the pieces | no | a goal beats no goal; two goals: the lower play time; neither: the first end loses |
+| Clash | Vela (2, 3 minutes) | the seed: the pieces | no | the higher score (a top out keeps its score) |
+| Dig race | Cripta (10, 18, 100 rows) | the seed: the pieces and the rubble | no | as Race |
+| Last standing | Tierra (Calm, Standard, Fierce) | the seed: the pieces and the rising rubble | yes | the first end loses |
+| Duel | Tierra, without its rising rubble | the seed: the pieces | yes | the first end loses |
+| (none) | Vigilia, Catrina, Ofrenda, Taller, Escuela | | | no live format: a climb, a trial, calm, practice and the coach are played alone |
+
+A seat's **end** is how its run ended (top out, goal, time up, quit) and when, on its match clock (`SeatEnd`, from
+its replay). `Format::decide`, in order:
+
+1. A quit more than `tie_ms` before the other's end is a **forfeit**: that seat loses, in every format.
+2. The format's rule of the table. Where it says "the first end loses" and the two ends are within `tie_ms` of each
+   other, the round is void (both topping out within 100 ms); equal play times or scores void it too, and so do two
+   ends within `tie_ms` of each other in a Clash when either is a quit.
+
+When the other seat's run ends, a seat still playing **stops** (a quit, but no forfeit: it comes after the other's
+end) at the other's end time plus `tie_ms` plus 1 ms on its own clock, or at once if that is past, so that its replay
+shows it alive past the tie window; a top out in that window voids a survival round. In a Clash each seat plays its
+own candle to its end, and only a forfeit stops the other (`Format::stops_on`).
+
+A versus run enters no record (its outcome is never ranked), and its lifetime counts grow as any run's do.
+
+### 17.5 Messages
+
+`wire.rs` encodes and decodes; nothing else. Each message is at most `MESSAGE_MAX` (1,024) bytes: a tag byte, then
+its fields (integers as varints unless sized).
+
+| tag | message | fields |
+|---|---|---|
+| 1 | Hello | wire version u8 (1), engine u16, mode u8, variant u8, format u8, rules hash u32 (a layout every version keeps, mode and format as raw bytes, so a newer device's Hello still reads and is refused) |
+| 2 | Ready | none |
+| 3 | Go | match seed u64, round, held (ms the host held the joiner's Ready) |
+| 4 | Attack | number, rows u8, the sender's match time (ms) |
+| 5 | Summary | stack height u8, rows waiting, lines, score: for the other's display only, never for a result |
+| 6 | End | why u8 (topped out, goal, time up, quit, stopped), the digest u32, the match time (ms) |
+| 7 | Chunk | index, total (at most 1,024), then the bytes to the message's end (at most 1,000): a replay in pieces |
+| 8 | Rematch | none |
+
+The rules hash is FNV-1a over the format, the mode, the variant, every Rule setting and mode option of the
+format's start (id and value) and the DuelRules' encoding. The control style is not in it (17.3): nothing on the wire
+says it, and a seat's replay, which carries its settings, does. `Hello::agree` refuses unequal Hellos with a reason:
+`Refusal::Engine` (a different wire version or engine) or `Refusal::Rules` (a different mode, variant, format or
+hash). `decode` refuses a wrong tag, a value out of range, a message cut short or with bytes left over, and never
+panics on any bytes (a test feeds it random and damaged ones). A replay goes as `chunks(bytes)` and comes back
+through `Gather`, which refuses a chunk out of order or of another total.
+
+Each round: both seats send Hello once and compare (a Rematch keeps what they agreed); the joiner sends Ready; the host, ready itself, sends
+Go and starts; attacks and summaries go as they happen (a Summary at each lock); a seat whose run ends sends End,
+then its replay's chunks; with both replays in hand each seat verifies the round (17.6) and the match goes on, or
+ends, or a Rematch from both starts the next match.
+
+### 17.6 Proof of a match
+
+`verify_round` plays both replays and answers **Verified**, **Unverified** (with a reason: the result may be true,
+but the replays cannot show it) or **Mismatch** (with a reason: the replays contradict the claim or each other). A
+Mismatch outranks an Unverified; the first of each kind is the reason given.
+
+1. Headers: both engine 7 or later with a versus start; the same format, match seed, round and rules (the rules
+   given), the seats 0 and 1, the seed `round_seed(match seed, round)`, the format's mode and the same variant, the
+   standard board or, in the Arcade style, the Arcade board (7.4) and the countdown on. Else Mismatch.
+2. Each replay ends on its digest. Else Mismatch.
+3. For each receiver (formats that trade rubble): its outside events are the other's sent attacks, in order, from
+   the first: the same number and the same rows (a gap in the numbers, an attack never sent or changed rows is a
+   Mismatch) and the hole `hole_of` gives (else Mismatch). Each arrival is no earlier than its sending less
+   `skew_ms` (else Mismatch) and no later than its sending plus `late_ms` (else Unverified: a bad network). A sent
+   attack missing at the end of the list, whose sending plus `late_ms` came before the receiver's end, is
+   Unverified (late or withheld, the replays cannot tell). A format that trades no rubble has no outside events.
+4. The claimed result is the one `Format::decide` gives from the two ends. Else Mismatch.
+
+`verify_match` verifies each round (the worst verdict stands) and the match: rounds numbered from 0 in order, one
+match seed, format, variant; the round results add up to the claimed winner at the last round and at no round before
+it. A round with a replay missing (a lost peer) must claim what `lost_peer_result` gives from the replay there; a
+void one needs nothing more, any other is Unverified (its proof is missing), and it must be the last round: the match
+is abandoned, its claimed winner None. A match neither won nor abandoned is a Mismatch (a proof is of a match over).
+
+The cost is two replays played back, about as much as playing the round: `tests/versus.rs` times a long duel
+(`a_long_duel_s_proof_is_timed`).
+
+**Still open before anything arrives from outside**: a limit on a replay's `end_time`, checked before `Replay::verify`
+or `verify_round` plays it. Wherever a run has gravity, playing it back costs by the time it spans, so bytes made on
+purpose with a far end would hold a call for as long as they like. (The app calls neither yet; a suspended run is held
+to its own time as it is read, `Session::decode`.)
+
+### 17.7 Two players in one test bench
+
+`crates/play/tests/bench/mod.rs`, test support of the play crate: it needs only the pure crates, runs in `cargo test`
+on every gate, and is deterministic, which a tool beside host-sim (the app, the host, the wasm) would add nothing to.
+It runs two sessions against each other:
+
+- **Bots**: each seat's own, seeded. At each new piece, after a seeded think, the bot tries every turn and column
+  on a copy of the game as it is (the session tests' own placement search, `tests/common`), scores the board each
+  leaves (lines, rubble dug, height, holes, blocks over holes, bumps), takes the best or, by a seeded share of
+  mistakes that grows with the round's time, a random turn and shift, and presses its keys: a key every 40 ms, each
+  held 15 ms, the hard drop last. Its times are its session's clock, so two bots of one seed on one seed play the
+  same run.
+- **The channel**: ordered and reliable, each message delayed by a seeded schedule of 0 to 150 ms with bursts (3 to
+  10 messages at 300 to 400 ms), a message never before the one sent before it; every message is encoded and decoded
+  on its way. A seat can drop out: from a moment on, nothing more of it arrives, and the other is told so later. The
+  joiner's messages can stall: from one moment to another, each waits a set time more.
+- **The flow** of 17.5, with the clocks of 17.3, and each round verified by both seats on what they received.
+
+Same seeds and schedule, same two digests every time (`the_bench_is_deterministic`). Tests: a full match in every
+format; a duel of the two styles, Arcade in either seat, both seats winning rounds and trading rubble, proved by
+`verify_match` (`a_full_duel_of_the_two_styles`); simultaneous top outs (two bots of one seed, the round void and the
+next on a new seed); rubble arriving at the instant of a lock (before it and after it at one millisecond, played back
+alike), during a clear and during the countdown; offset cancelling exactly; the cap; a lost peer under both policies; a
+rematch; and each tampering caught: a dropped attack, changed rows, a changed hole, an arrival moved before its window
+(Mismatch) and one past it (a stall: Unverified), a forged result, other rules and a changed digest.
+
+### 17.8 Choices for the owner
+
+Where the ask was silent or could be read two ways, M1 took the simplest deterministic reading:
+
+1. **The Duel's run** is Tierra's (Slow gravity, a top out ends it) without its rising rubble: the other seat's
+   rubble is the only rubble. Its variant is Tierra's default and does nothing.
+2. **Every format plays the standard board.** Hello still compares the rules' hash, so custom boards agreed by both
+   would need only a way to choose them.
+3. **Holes** are keyed by the round's seed (from the match seed and the round), so each round has its own columns. A
+   cancelled attack keeps its number and its column: the next attack's column differs from it.
+4. **Offset** cancels any rubble waiting, telegraphed or not.
+5. **Entry order**: the oldest rubble ends highest; a split attack's rest keeps its arrival and hole.
+6. **Ends**: the first end decides (rules of 17.4); a quit before the other's end is a forfeit; draws (equal play
+   time or score) void the round like a tie; the seat still playing stops itself past the tie window.
+7. **Clash**: a top out ends a seat's candle with its score standing; it does not lose by itself.
+8. **Every format is a match of rounds**, first to `rounds`, void rounds replayed on the next seed.
+9. **The clocks**: Go carries the time the host held the joiner's Ready, so the joiner starts at half the round
+   trip (one field more than the ask's "match seed, round").
+10. **A lost peer** ends the match, its round by `lost_peer_result`; such a round is Unverified unless void.
+11. **Late or missing**: a gap in an attack's numbers is a Mismatch; attacks missing at the end of the list past
+    their window, or arrivals past `late_ms`, are Unverified.
+12. **Versus runs** enter no record and are never suspended (leaving is a forfeit).
+13. **A summary** goes at each lock.
+14. **A proof is of a match over**: `verify_match` of a match neither won nor abandoned is a Mismatch.
+15. **An attack's time on the wire** is whole milliseconds; the proof reads the exact time from the sender's replay.
+16. **Each seat plays its own style** (0.3.12): Standard and Arcade (6.3) may meet, neither is told the other's, and
+    nothing evens out what the two styles' turns and drop keys are worth. The other ways: both play the host's, or the
+    lobby says each seat's.

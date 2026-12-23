@@ -2,7 +2,8 @@
 //! switch, a choice a select that steps, a number a select with "-" and "+" (Left and Right a step, Page Up and
 //! Page Down the big step), and a number in milliseconds a field typed in on the number pad (`keypad`: Enter or a
 //! tap opens it, a digit typed on the field opens it with that digit). Each setting's help is under it. DAS, ARR
-//! and DCD show the frames they count (DESIGN.md 6.2), and the tap meter's row is under DAS's help. The save is
+//! and DCD show the frames they count (DESIGN.md 6.2), and the tap meter's row is under DAS's help. With the Arcade
+//! control style, 180 rotation and Kicks are each a line of words that says what that style does (7.10). The save is
 //! written on leaving a page.
 
 use game_play::i18n::{self, Lang};
@@ -104,6 +105,13 @@ pub fn field_words(lang: Lang, d: &SettingDef, v: u32) -> String {
     }
 }
 
+/// What the Arcade style does where the player's setting `d` is not read (`SettingId::set_by_arcade`): "180 rotation: a
+/// left turn (Arcade)".
+fn arcade_words(lang: Lang, d: &SettingDef) -> String {
+    let words = text(lang, if d.id == SettingId::Kicks { Str::ArcadeKicks } else { Str::ArcadeLeftTurn });
+    format!("{}: {words} ({})", setting_label(lang, d), text(lang, Str::Arcade))
+}
+
 /// Whether a setting is counted in frames in play: DAS, ARR and DCD (engine 5 on).
 fn counts_frames(id: SettingId) -> bool {
     matches!(id, SettingId::Das | SettingId::Arr | SettingId::Dcd)
@@ -160,6 +168,8 @@ pub fn setting_step(app: &mut App, id: SettingId, ev: Ev) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     Setting(SettingId),
+    /// A setting the Arcade style decides, while it is chosen.
+    Arcade(SettingId),
     Help,
     Meter,
     Reset,
@@ -167,7 +177,12 @@ enum Part {
 
 fn parts(app: &App) -> Vec<Part> {
     let mut v = Vec::new();
+    let arcade = app.save.settings.arcade();
     for d in setting_defs().iter().filter(|d| d.page == app.page) {
+        if arcade && d.id.set_by_arcade() {
+            v.push(Part::Arcade(d.id));
+            continue;
+        }
         v.push(Part::Setting(d.id));
         if !play_or(app.lang, d.help, "").is_empty() {
             v.push(Part::Help);
@@ -200,6 +215,7 @@ pub fn page_items(app: &App) -> Vec<Item> {
                 last = Some(d);
                 setting_item(app, d)
             }
+            Part::Arcade(id) => Item::note(arcade_words(lang, setting_def(id))),
             Part::Help => Item::small(last.map_or("", |d| play_or(lang, d.help, ""))),
             Part::Meter => Item::row(text(lang, Str::TapMeter)),
             Part::Reset => Item::button(text(lang, Str::ResetPage), false),
@@ -219,6 +235,10 @@ pub fn page_on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
             Some(Part::Setting(id)) if setting_open(app, *id, ev, Screen::SettingsPage) => 1,
             Some(Part::Setting(id)) if setting_step(app, *id, ev) => {
                 app.dirty = true;
+                // (the control style changes the rows over its own: the focus stays on it)
+                if let Some(i) = self::parts(app).iter().position(|p| *p == Part::Setting(*id)) {
+                    app.pos[Screen::SettingsPage as usize].focus = i;
+                }
                 1
             }
             Some(Part::Meter) if matches!(ev, Ev::Act(_)) => {
@@ -229,6 +249,10 @@ pub fn page_on(app: &mut App, host: &mut dyn Host, ev: Ev) -> i32 {
                 app.save.settings.reset_page(app.page);
                 app.relang();
                 app.dirty = true;
+                // (the control style reset brings its rows back over this one: the focus stays on it)
+                if let Some(i) = self::parts(app).iter().position(|p| *p == Part::Reset) {
+                    app.pos[Screen::SettingsPage as usize].focus = i;
+                }
                 1
             }
             _ => 0,
@@ -277,6 +301,58 @@ mod tests {
             let more = if page == Page::Handling { 2 } else { 1 };
             assert_eq!(items.iter().filter(|i| i.focusable()).count(), n + more, "{page:?}");
         }
+    }
+
+    /// With the Arcade style chosen, 180 rotation and Kicks are said in words, which nothing can focus or change; every
+    /// other row is the player's, as in the Standard style, and the two come back with it as they were.
+    #[test]
+    fn arcade_decides_two_rows_and_the_rest_stay_the_players() {
+        let mut app = App::new();
+        app.save.settings.set(SettingId::HalfTurns, 0);
+        let shown = |app: &mut App, page: Page| {
+            app.page = page;
+            page_items(app)
+        };
+        let before = [Page::Handling, Page::Rules].map(|p| shown(&mut app, p));
+        for (lang, words) in [
+            (Lang::En, ["180 rotation: a left turn (Arcade)", "Kicks: a column right, or else left (Arcade)"]),
+            (
+                Lang::Es,
+                [
+                    "Rotación de 180: una rotación a la izquierda (Arcade)",
+                    "Rebotes: una columna a la derecha o, si no cabe, a la izquierda (Arcade)",
+                ],
+            ),
+        ] {
+            app.lang = lang;
+            app.save.settings.set(SettingId::ControlStyle, 0);
+            let theirs = [Page::Handling, Page::Rules].map(|p| shown(&mut app, p).len());
+            app.save.settings.set(SettingId::ControlStyle, 1);
+            let rows = shown(&mut app, Page::Rules);
+            let said: Vec<_> = rows.iter().filter(|i| i.label.ends_with(" (Arcade)")).collect();
+            assert_eq!(said.iter().map(|i| &i.label[..]).collect::<Vec<_>>(), words);
+            assert!(said.iter().all(|i| !i.focusable()));
+            for (page, n) in [(Page::Handling, theirs[0]), (Page::Rules, theirs[1] - 2)] {
+                // (a row less for each help line that goes with the two)
+                assert_eq!(shown(&mut app, page).len(), n, "{page:?}");
+                let rows = parts(&app);
+                let settings = setting_defs().iter().filter(|d| d.page == page && !d.id.set_by_arcade());
+                for d in settings {
+                    let at = rows.iter().position(|p| *p == Part::Setting(d.id)).expect("the player's own row");
+                    let v = app.save.settings.get(d.id);
+                    let mut h = crate::abi::RecHost::new(1404, 1872);
+                    if d.typed().is_none() && d.id != SettingId::ControlStyle {
+                        let by = if v == 0 { 1 } else { -1 };
+                        page_on(&mut app, &mut h, Ev::Step(at, by));
+                        assert_ne!(app.save.settings.get(d.id), v, "{:?}", d.id);
+                        app.save.settings.set(d.id, v);
+                    }
+                }
+            }
+        }
+        app.lang = Lang::En;
+        app.save.settings.set(SettingId::ControlStyle, 0);
+        assert_eq!([Page::Handling, Page::Rules].map(|p| shown(&mut app, p)), before);
     }
 
     #[test]

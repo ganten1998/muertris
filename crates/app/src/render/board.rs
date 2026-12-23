@@ -486,10 +486,20 @@ pub fn curtain_word(l: &Layout) -> Rect {
     Curtain::of(l).word
 }
 
-/// A piece in a box `4 * cell` wide and `2 * cell` high at (x, y), centred, at its spawn rotation.
+/// A piece at the rotation it enters at (`Rules::entry_rot`: flat, two rows at most), in a box `4 * cell` wide and
+/// `2 * cell` high at (x, y), centred.
 #[allow(clippy::too_many_arguments)]
-pub fn piece(host: &mut dyn Host, pc: Piece, x: i32, y: i32, cell: i32, skin: Skin, kind: Block, p: Paint) {
-    let cells = pc.cells(Rot::Spawn);
+pub fn piece(
+    host: &mut dyn Host,
+    (pc, rot): (Piece, Rot),
+    x: i32,
+    y: i32,
+    cell: i32,
+    skin: Skin,
+    kind: Block,
+    p: Paint,
+) {
+    let cells = pc.cells(rot);
     let (mut x0, mut x1, mut y0, mut y1) = (i8::MAX, i8::MIN, i8::MAX, i8::MIN);
     for &(cx, cy) in &cells {
         x0 = x0.min(cx);

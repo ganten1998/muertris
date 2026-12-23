@@ -6,7 +6,7 @@ pub const COLS: usize = 10;
 pub const ROWS: usize = 40;
 pub const VISIBLE_MIN: u8 = 20;
 pub const VISIBLE_MAX: u8 = 24;
-pub const VISIBLE_DEFAULT: u8 = 20;
+pub const VISIBLE_DEFAULT: u8 = 22;
 
 /// A set of board rows: bit y is row y (row 0 at the bottom).
 pub type RowMask = u64;
@@ -66,6 +66,11 @@ impl Default for Board {
 impl Board {
     pub const fn new() -> Board {
         Board { rows: [[Cell::EMPTY; COLS]; ROWS] }
+    }
+
+    /// The rows, row 0 first, each from the left.
+    pub const fn rows(&self) -> &[[Cell; COLS]; ROWS] {
+        &self.rows
     }
 
     /// The cell at (x, y). Outside the walls and below the floor reads GARBAGE; above the top row, EMPTY.

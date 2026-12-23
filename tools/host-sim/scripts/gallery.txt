@@ -30,7 +30,7 @@ run 400
 press 108
 press 28
 run 400
-expect status screen=mode-intro focus=4
+expect status screen=mode-intro focus=2
 png intro-ofrenda.png
 press 14
 run 400
@@ -58,7 +58,7 @@ run 400
 press 108
 press 28
 run 400
-expect status screen=mode-intro focus=7
+expect status screen=mode-intro focus=5
 png intro-taller.png
 press 14
 run 400
@@ -116,6 +116,7 @@ press 28
 run 400
 expect status screen=settings-page focus=0
 png looks.png
+press 108
 press 108
 press 108
 press 108

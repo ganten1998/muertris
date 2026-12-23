@@ -1142,9 +1142,7 @@ pub(crate) fn page_margins(commands: &[crate::abi::Cmd]) -> Option<(i32, i32)> {
 /// block's frame.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_panel(host: &mut dyn Host, items: &[Item], pos: &Pos, w: i32, h: i32, max_w: i32, deco: Deco) -> Rect {
-    let s = Sizes::read(host).inside(deco.inset(w, h));
-    let cw = block_w(w, h, &s).min(max_w);
-    let (_, room) = block_room(w, h, cw, &s);
+    let (s, cw, room) = panel_room(host, w, h, max_w, deco);
     let mut pages = paginate(host, items, cw, 0, room, &s);
     // (a panel is one page: what does not fit is cut at the foot)
     pages.starts.truncate(1);
@@ -1152,6 +1150,20 @@ pub fn draw_panel(host: &mut dyn Host, items: &[Item], pos: &Pos, w: i32, h: i32
     draw_block(host, &b, deco, false, &s);
     draw_items(host, items, pos, &pages, b.inner.x, b.inner.y, cw, &s);
     b.frame
+}
+
+/// A panel's sizes, and the width and height its items may take.
+fn panel_room(host: &mut dyn Host, w: i32, h: i32, max_w: i32, deco: Deco) -> (Sizes, i32, i32) {
+    let s = Sizes::read(host).inside(deco.inset(w, h));
+    let cw = block_w(w, h, &s).min(max_w);
+    let (_, room) = block_room(w, h, cw, &s);
+    (s, cw, room)
+}
+
+/// Whether `draw_panel` has the room for every one of `items`.
+pub fn panel_fits(host: &mut dyn Host, items: &[Item], w: i32, h: i32, max_w: i32, deco: Deco) -> bool {
+    let (s, cw, room) = panel_room(host, w, h, max_w, deco);
+    paginate(host, items, cw, 0, room, &s).count() == 1
 }
 
 #[cfg(test)]

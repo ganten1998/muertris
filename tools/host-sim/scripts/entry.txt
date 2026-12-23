@@ -32,6 +32,8 @@ press 57
 run 100
 press 57
 run 100
+press 57
+run 100
 png entry-above.png
 press 57
 run 100

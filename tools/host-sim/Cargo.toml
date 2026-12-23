@@ -29,6 +29,9 @@ png = "0.17"
 
 [dev-dependencies]
 wat = "1"
-# The app's own layout and board drawing, natively: `tests/well.rs` reads the well's cells back from the screen.
+# The app's own layout and board drawing, natively: `tests/well.rs` reads the well's cells back from the screen; the
+# runs `tests/meter.rs` saves.
 game-app = { path = "../../crates/app" }
+game-core = { path = "../../crates/core" }
+game-handling = { path = "../../crates/handling" }
 game-play = { path = "../../crates/play" }

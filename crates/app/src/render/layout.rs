@@ -142,8 +142,10 @@ pub struct Layout {
     pub caption_line: i32,
     /// The kit's title line (the end banner's word).
     pub title_line: i32,
-    /// One statistic: its label and its number.
+    /// One statistic: its label and its number, then half a gap.
     pub stat_h: i32,
+    /// One statistic with no space after it: its label and its number.
+    pub stat_min: i32,
 }
 
 impl Layout {
@@ -157,12 +159,27 @@ impl Layout {
         self.well.union(&self.above)
     }
 
-    /// How many statistics fit the column.
+    /// How many statistics fit the column: as many as half a gap after each leaves room for, or, where that is
+    /// fewer than STATS_SHOWN, up to that many with less after each (DESIGN.md 8.4).
     pub fn stat_lines(&self) -> usize {
-        if self.stat_h <= 0 {
+        if self.stat_h <= 0 || self.stat_min <= 0 {
             return 0;
         }
-        (self.stats.h / self.stat_h).max(0) as usize
+        let roomy = self.stats.h / self.stat_h;
+        let close = (self.stats.h / self.stat_min).min(STATS_SHOWN);
+        roomy.max(close).max(0) as usize
+    }
+
+    /// From one statistic to the next when `n` are shown: half a gap after each where they fit so, else as much as
+    /// leaves room for them all (down to none: the caption line's own leading stays between a number and the next
+    /// caption).
+    pub fn stat_step(&self, n: usize) -> i32 {
+        let n = (n as i32).max(1);
+        if n * self.stat_h <= self.stats.h {
+            self.stat_h
+        } else {
+            (self.stats.h / n).clamp(self.stat_min.min(self.stat_h), self.stat_h)
+        }
     }
 
     /// The place of pulse mark `i`.
@@ -170,6 +187,10 @@ impl Layout {
         Rect::new(self.pulse.x + i as i32 * PULSE_STEP, self.pulse.y, PULSE_MARK, PULSE_MARK)
     }
 }
+
+/// The statistics the column keeps room for, where a tighter spacing makes it (DESIGN.md 8.4): the most a mode shows
+/// with the default looks, Vela's time left, time, lines, level, score, pieces per second and finesse.
+pub const STATS_SHOWN: i32 = 7;
 
 /// The height the next pieces take: their label, then each piece's two cells and half a cell after it but the last.
 fn next_extent(cap: i32, cells: &[i32]) -> i32 {
@@ -289,7 +310,10 @@ pub fn layout(body: (i32, i32), rows: u8, scale_pct: u8, hold: HoldLook, next: N
     let last = if hold.place == HoldPlace::RightBelowNext { hold_r.bottom() } else { next.bottom() };
     let notice_y = last + m.gap;
     let notice = Rect::new(right.x, notice_y, right.w, notice_h.min((bottom - notice_y).max(0)));
-    let stat_h = cap + 7 * dpx + m.gap / 2;
+    // One statistic: its caption over its digits, then half a gap (`Layout::stat_step` takes less where the
+    // statistics shown need it).
+    let stat_min = cap + 7 * dpx;
+    let stat_h = stat_min + m.gap / 2;
     let pause = Rect::new(w - m.margin - m.button, (m.header_h - m.button) / 2, m.button, m.button);
     Layout {
         body: (w, h),
@@ -312,6 +336,7 @@ pub fn layout(body: (i32, i32), rows: u8, scale_pct: u8, hold: HoldLook, next: N
         caption_line: cap,
         title_line: m.title_line,
         stat_h,
+        stat_min,
     }
 }
 
@@ -343,8 +368,8 @@ mod tests {
     /// At every body size, both field heights, the smallest and the largest board, every hold size and place, and
     /// every next size with every count of previews: every zone inside the body and apart from the others and from
     /// the board's frame, the rows over the well on its top edge and under the header, hold's box whole with four
-    /// of its cells across, every preview asked for shown whole inside Next, room for four statistics and the
-    /// notice's five lines.
+    /// of its cells across, every preview asked for shown whole inside Next, room for four statistics (seven with
+    /// hold as it is by default) and the notice's five lines.
     #[test]
     fn every_body_size_lays_out_apart_and_inside() {
         let m = Metrics::STANDARD;
@@ -399,6 +424,15 @@ mod tests {
                             assert_eq!(l.next.h, next_h, "{at}: the six next pieces");
                         }
                         assert!(l.stat_lines() >= 4, "{at}: {} statistics", l.stat_lines());
+                        // (with hold as it is by default, the most a mode shows with the default looks: Vela's six
+                        // and finesse; the column holds nine glyphs, finesse's "99% 99999")
+                        if hold == HoldLook::STANDARD {
+                            assert!(l.stat_lines() >= STATS_SHOWN as usize, "{at}: {} statistics", l.stat_lines());
+                        }
+                        // (as many as it holds, each whole, none closer than its caption and number)
+                        let n = l.stat_lines();
+                        assert!(n as i32 * l.stat_step(n) <= l.stats.h && l.stat_step(n) >= l.stat_min, "{at}");
+                        assert!(l.stat_step(1) == l.stat_h && l.stat_step(4) == l.stat_h, "{at}: half a gap");
                         assert!(9 * 6 * l.dpx <= l.stats.w);
                         let notice_h = 5 * (digits::MARK_ROOM + digits::HEIGHT + 1) * l.dpx;
                         assert_eq!(l.notice.h, notice_h, "{at}: the notice's five lines");

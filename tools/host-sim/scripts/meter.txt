@@ -1,0 +1,227 @@
+# The tap meter with a run whose keys came in steps (0.3.14): every key 100 ms after the last, as from a keyboard read
+# ten times a second, to a top out. Settings, Handling, Tap meter: the run is left out of the DAS offered, and one line
+# says so, in English and in Spanish.
+draw
+press 28
+run 400
+press 28
+run 400
+press 28
+expect status~ screen=play
+run 1500
+expect status~ phase=playing
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+key 106 down
+run 100
+key 106 up
+run 100
+press 57
+run 100
+key 105 down
+run 100
+key 105 up
+run 100
+press 57
+run 100
+expect status~ phase=ended
+run 3000
+expect status~ screen=results
+press 14
+run 400
+press 14
+run 400
+expect status screen=title focus=0
+tap 2
+run 400
+expect status screen=settings focus=0
+press 28
+run 400
+expect status screen=settings-page focus=0
+# (Tap meter, under DAS's help)
+tap 2
+run 400
+expect status~ screen=meter
+expect text~ Tap meter
+expect text~ Saved runs left out: 1.
+png meter-steps.png
+# Spanish: the General page, its first row.
+press 14
+run 400
+press 14
+run 400
+expect status~ screen=settings focus=
+tap 5
+run 400
+expect status screen=settings-page focus=0
+press 106
+run 400
+press 14
+run 400
+tap 0
+run 400
+tap 2
+run 400
+expect status~ screen=meter
+expect text~ Partidas guardadas que no cuentan: 1.
+png meter-steps-es.png

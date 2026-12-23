@@ -52,7 +52,7 @@ pub enum SpinRule {
 /// What stays fixed for a whole game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rules {
-    /// VISIBLE_MIN..=VISIBLE_MAX, default 20.
+    /// VISIBLE_MIN..=VISIBLE_MAX, default 22 (20 in 0.3.9 and 0.3.10).
     pub visible_rows: u8,
     pub kicks: Kicks,
     /// 180 rotation allowed.
@@ -73,6 +73,9 @@ pub struct Rules {
     /// above plays on, those cells in the rows over the field, and rubble that pushes any of the stack past those
     /// rows ends the game. Off: any cell above ends it (engines 3 to 5).
     pub whole_lock_out: bool,
+    /// The Arcade style (0.3.13, engine 9; DESIGN.md 6.3): its own states, turns and kicks, whatever `kicks` and
+    /// `half_turns` say. (Its two drop rules are the keys': game-play's session.)
+    pub arcade: bool,
 }
 
 impl Default for Rules {
@@ -88,11 +91,30 @@ impl Default for Rules {
             spins: SpinRule::TPiece,
             enter_above: true,
             whole_lock_out: true,
+            arcade: false,
         }
     }
 }
 
 impl Rules {
+    /// These rules as a game keeps them: a field in its range, and nothing the other rules decide.
+    pub fn settled(self) -> Rules {
+        // (a field outside the range would put the entry places off the board, or in a snapshot decode refuses)
+        let rules = Rules { visible_rows: self.visible_rows.clamp(VISIBLE_MIN, VISIBLE_MAX), ..self };
+        if rules.arcade {
+            // (what the style decides itself; its entry and its lock out are every new game's)
+            return Rules {
+                kicks: Kicks::Standard,
+                half_turns: false,
+                enter_above: true,
+                whole_lock_out: true,
+                ..rules
+            };
+        }
+        // (the lock out of the whole piece is a rule of pieces that enter above the field: the old rule has its own)
+        Rules { whole_lock_out: rules.whole_lock_out && rules.enter_above, ..rules }
+    }
+
     /// The top of what the piece in play may reach: the rows over the field the screen shows when pieces enter
     /// above it, the board's top otherwise.
     const fn ceiling(&self) -> i8 {
@@ -117,7 +139,7 @@ impl Rules {
         board.fits(a) && self.under_ceiling(a)
     }
 
-    /// Where `piece`'s box enters: above the field (its lowest cells in the first hidden row) or, under the old
+    /// Where `piece`'s box enters: above the field (its lowest cells in the first hidden row), or, under the old
     /// rule, with its top at the top visible row.
     pub const fn entry_place(&self, piece: Piece) -> (i8, i8) {
         if self.enter_above {
@@ -127,9 +149,18 @@ impl Rules {
         }
     }
 
+    /// The rotation `piece` enters at (previews and hold show it so): the Arcade style's T, J, L, S and Z come with
+    /// their flat side up.
+    pub const fn entry_rot(&self, piece: Piece) -> Rot {
+        match piece {
+            Piece::I | Piece::O => Rot::Spawn,
+            _ if self.arcade => Rot::Half,
+            _ => Rot::Spawn,
+        }
+    }
+
     /// A piece entering above the field at `a` drops one row at once when the row under it is free (into the top
-    /// visible row, as a piece from above it does in the modern games); under the old rule it stays where it
-    /// entered.
+    /// visible row, as a piece from above it does in the modern games); under the old rule it stays where it entered.
     pub fn entry_drop(&self, board: &Board, a: Active) -> Active {
         if self.enter_above && self.fits(board, &a.moved(0, -1)) {
             a.moved(0, -1)
@@ -138,18 +169,61 @@ impl Rules {
         }
     }
 
-    /// The piece at `a` on `board` turned by `turn`: the first kick that fits (DESIGN.md 5.2) and its index, or None
-    /// when none does or the rules refuse the turn (a half turn without `half_turns`).
+    /// The piece at `a` turned by `turn` in place, before any kick is tried. The Arcade style's S, Z and I have two
+    /// states, either turn going to the other.
+    pub const fn turned_in_place(&self, a: Active, turn: Turn) -> Active {
+        let mut b = Active { rot: a.rot.turned(turn), ..a };
+        if self.arcade {
+            match (a.piece, a.rot) {
+                (Piece::O, _) => b.rot = Rot::Spawn,
+                (Piece::I, Rot::Spawn) | (Piece::Z, Rot::Half) => b.rot = Rot::Right,
+                (Piece::I, _) => b.rot = Rot::Spawn,
+                (Piece::S, Rot::Half) => b.rot = Rot::Left,
+                (Piece::S | Piece::Z, _) => b.rot = Rot::Half,
+                (Piece::T | Piece::J | Piece::L, _) => {}
+            }
+        }
+        b.y += self.row(&a) - self.row(&b);
+        b
+    }
+
+    /// The row the piece at `a` is on, by its box: a turn in place leaves it there. The Arcade style's T, J and L have
+    /// their box a row lower at `Rot::Spawn`, so that every state of theirs stands on the same row.
+    const fn row(&self, a: &Active) -> i8 {
+        let sunk = self.arcade && matches!((a.piece, a.rot), (Piece::T | Piece::J | Piece::L, Rot::Spawn));
+        a.y + sunk as i8
+    }
+
+    /// The piece at `a` on `board` turned by `turn`: the first kick that fits (DESIGN.md 5.2; the Arcade style's: 6.3)
+    /// and its index, or None when none does or the rules refuse the turn (a half turn without `half_turns`).
     pub fn turned(&self, board: &Board, a: Active, turn: Turn) -> Option<(Active, u8)> {
         if turn == Turn::Half && !self.half_turns {
             return None;
         }
-        let rot = a.rot.turned(turn);
-        kick_offsets(self.kicks, a.piece, a.rot, turn).iter().enumerate().find_map(|(i, &(dx, dy))| {
-            let b = Active { piece: a.piece, rot, x: a.x + dx, y: a.y + dy };
-            self.fits(board, &b).then_some((b, i as u8))
+        let b = self.turned_in_place(a, turn);
+        let kicks = if self.arcade { arcade_kicks(board, &b) } else { kick_offsets(self.kicks, a.piece, a.rot, turn) };
+        kicks.iter().enumerate().find_map(|(i, &(dx, dy))| {
+            let c = b.moved(dx, dy);
+            self.fits(board, &c).then_some((c, i as u8))
         })
     }
+}
+
+/// The places the Arcade style tries for a piece turned in place to `b`, in order (DESIGN.md 6.3): there, a column
+/// right, a column left. There alone for I and O, and for a T, J or L whose first taken cell, as a page is read, is
+/// in the middle column of its box.
+fn arcade_kicks(board: &Board, b: &Active) -> &'static [(i8, i8)] {
+    const TRIED: [(i8, i8); 3] = [(0, 0), (1, 0), (-1, 0)];
+    let refused = match b.piece {
+        Piece::I | Piece::O => true,
+        Piece::S | Piece::Z => false,
+        Piece::T | Piece::J | Piece::L => {
+            let mut cells = b.cells();
+            cells.sort_unstable_by_key(|&(x, y)| (-y, x));
+            cells.iter().find(|&&(x, y)| board.occupied(x, y)).is_some_and(|c| c.0 == b.x + 1)
+        }
+    };
+    &TRIED[..if refused { 1 } else { 3 }]
 }
 
 /// What a mode may change between pieces.
@@ -186,9 +260,11 @@ pub enum Command {
     /// Soft drop starts (Some) or stops (None).
     SoftDrop(Option<SoftDrop>),
     HardDrop,
-    /// The Arcade drop (engine 4): the piece in play goes to the floor and lands there without locking, so its
-    /// lock delay runs and it can still slide and turn. The rows count as soft drop rows.
-    Drop,
+    /// The Arcade style's drop key begins to work (true) or stops (engine 4): while it works the piece in play goes to
+    /// rest whenever it can fall and lands there without locking, so its lock delay runs and it can still slide and
+    /// turn. The rows count as soft drop rows. A lock ends it, and so does a hold of the piece in play: a key still
+    /// down from the piece before does nothing to the next.
+    Drop(bool),
     /// Locks the piece in play at once if it rests on the stack or the floor (the Arcade soft drop, engine 4).
     Lock,
     Rotate(Turn),
@@ -309,13 +385,15 @@ const SNAPSHOT_ANY_CELL: u8 = 3;
 /// replays end on are the same and they verify as they were recorded. (The version byte is the rule: the two
 /// layouts are otherwise one.)
 const SNAPSHOT_CLASSIC: u8 = 2;
+/// The version byte of an Arcade game (`Rules::arcade`, engine 9): the same layout, then whether its drop key works.
+const SNAPSHOT_ARCADE: u8 = 5;
 
 /// How the piece in play falls right now: the gravity, as soft drop changes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fall {
     Never,
     Every(Micros),
-    /// To the floor whenever it enters or moves; `soft` when soft drop, not gravity, takes it there.
+    /// To the floor whenever it enters or moves; `soft` when a drop key, not gravity, takes it there.
     Instant {
         soft: bool,
     },
@@ -354,6 +432,8 @@ pub struct Game {
     hold_used: bool,
     held_input: HeldInput,
     soft: Option<SoftDrop>,
+    /// The Arcade style's drop key works (`Command::Drop`).
+    drop: bool,
     clearing: RowMask,
     /// Set exactly while the piece in play is grounded.
     lock_due: Option<Micros>,
@@ -365,7 +445,7 @@ pub struct Game {
     clear_at: Option<Micros>,
     /// Lock delay resets this piece has used since it last reached a new lowest row.
     resets: u8,
-    /// The lowest row this piece's box has reached.
+    /// The lowest row this piece has reached (`Rules::row`).
     lowest: i8,
     /// Whether this piece has been grounded since it last reached a new lowest row.
     touched: bool,
@@ -395,13 +475,7 @@ impl Game {
 
     /// The same with a board the caller prepared (the dig mode's rubble, practice).
     pub fn with_board(rules: Rules, timing: Timing, seed: u64, start: Micros, board: Board) -> Game {
-        // (a field outside the range would put the entry places off the board, or in a snapshot decode refuses)
-        // (the lock out of the whole piece is a rule of pieces that enter above the field: the old rule has its own)
-        let rules = Rules {
-            visible_rows: rules.visible_rows.clamp(VISIBLE_MIN, VISIBLE_MAX),
-            whole_lock_out: rules.whole_lock_out && rules.enter_above,
-            ..rules
-        };
+        let rules = rules.settled();
         Game {
             rules,
             timing,
@@ -416,6 +490,7 @@ impl Game {
             hold_used: false,
             held_input: HeldInput::default(),
             soft: None,
+            drop: false,
             clearing: 0,
             lock_due: None,
             fall_at: None,
@@ -461,6 +536,7 @@ impl Game {
     /// The earliest moment `advance` has something to do; None when nothing is pending.
     pub fn next_deadline(&self) -> Option<Micros> {
         match self.phase {
+            Phase::Over(_) | Phase::Stopped => None,
             Phase::Ready => Some(self.start),
             Phase::Falling => match (self.fall_at, self.lock_due) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -468,7 +544,6 @@ impl Game {
             },
             Phase::Entry => self.entry_at,
             Phase::Clearing => self.clear_at,
-            Phase::Over(_) | Phase::Stopped => None,
         }
     }
 
@@ -478,11 +553,11 @@ impl Game {
         self.advance(t, sink);
         let changed = match cmd {
             Command::SoftDrop(s) => self.set_soft(t, s, sink),
+            Command::Drop(on) => self.set_drop(t, on, sink),
             _ if self.phase != Phase::Falling => false,
             Command::Shift(dir) => self.shift(t, dir, false, sink),
             Command::ShiftToWall(dir) => self.shift(t, dir, true, sink),
             Command::HardDrop => self.hard_drop(t, sink),
-            Command::Drop => self.drop_to_floor(t, sink),
             Command::Lock => self.lock_grounded(t, sink),
             Command::Rotate(turn) => self.rotate(t, turn, sink),
             Command::Hold => self.hold_piece(t, sink),
@@ -589,7 +664,7 @@ impl Game {
             return;
         }
         self.hold_used = false;
-        self.spawn_next(t, sink);
+        self.begin_entry(t, 0, sink);
         self.advance(t, sink);
     }
 
@@ -625,6 +700,20 @@ impl Game {
         if i < PREVIEW_MAX && self.queue.peek(i) != piece {
             self.queue.put(i, piece);
             self.bump();
+        }
+    }
+
+    /// No key held any more, the piece in play at the moment it entered (practice's undo, back there): it enters again
+    /// with none, unturned, and nothing but gravity takes it down.
+    pub fn let_go(&mut self) {
+        self.held_input = HeldInput::default();
+        self.soft = None;
+        self.drop = false;
+        if let Some(e) = self.entered.filter(|e| e.at == self.now && self.active == Some(e.settled)) {
+            // (a piece with no room but turned keeps the turn it entered with)
+            let plain = self.plain_entry(e.place.piece);
+            let place = if self.fits(&plain) { plain } else { e.place };
+            self.enter_again(self.now, Entered { place, ..e }, &mut ());
         }
     }
 
@@ -705,6 +794,7 @@ impl Game {
         self.active.is_some_and(|a| !self.board.fits(&a.moved(0, -1)))
     }
 
+    /// When the piece in play locks if nothing changes; None while it is in the air.
     pub fn lock_due(&self) -> Option<Micros> {
         self.lock_due
     }
@@ -757,21 +847,30 @@ impl Game {
         }
     }
 
-    /// The fall speed of the piece in play, from the gravity and the soft drop held.
-    fn fall(&self) -> Fall {
+    /// How fast a piece falls: the gravity, as soft drop held changes it.
+    pub fn speed(&self) -> Gravity {
         match (self.timing.gravity, self.soft) {
-            (Gravity::Instant, _) => Fall::Instant { soft: false },
-            (_, Some(SoftDrop::Instant)) => Fall::Instant { soft: true },
+            (g, None) => g,
+            (Gravity::Instant, _) | (_, Some(SoftDrop::Instant)) => Gravity::Instant,
             (g, Some(SoftDrop::Factor(f))) => {
                 let base = match g {
                     Gravity::Every(iv) => iv.max(1),
                     // (soft drop works without gravity too, from one row a second)
                     Gravity::None | Gravity::Instant => SECOND,
                 };
-                Fall::Every((base / f.clamp(1, 40) as Micros).max(1))
+                Gravity::Every(base / f.clamp(1, 40) as Micros)
             }
-            (Gravity::Every(iv), None) => Fall::Every(iv.max(1)),
-            (Gravity::None, None) => Fall::Never,
+        }
+    }
+
+    /// The same for the piece in play, with the Arcade style's drop key.
+    fn fall(&self) -> Fall {
+        match self.speed() {
+            _ if self.timing.gravity == Gravity::Instant => Fall::Instant { soft: false },
+            _ if self.drop => Fall::Instant { soft: true },
+            Gravity::Instant => Fall::Instant { soft: true },
+            Gravity::Every(iv) => Fall::Every(iv.max(1)),
+            Gravity::None => Fall::Never,
         }
     }
 
@@ -804,7 +903,7 @@ impl Game {
         }
         self.bump();
         sink.event(&Event::Fell { rows: 1, soft });
-        self.reached(down.y);
+        self.reached(&down);
         if self.board.fits(&down.moved(0, -1)) {
             self.fall_at = self.first_fall(t);
         } else {
@@ -814,7 +913,8 @@ impl Game {
     }
 
     /// The step reset: a new lowest row gives the piece its lock delay resets back.
-    fn reached(&mut self, y: i8) -> bool {
+    fn reached(&mut self, a: &Active) -> bool {
+        let y = self.rules.row(a);
         if y < self.lowest {
             self.lowest = y;
             self.resets = 0;
@@ -883,7 +983,7 @@ impl Game {
         let Some(a) = self.active else {
             return;
         };
-        let stepped = self.reached(a.y);
+        let stepped = self.reached(&a);
         if self.board.fits(&a.moved(0, -1)) {
             if was_grounded {
                 // (off the ground: the lock waits, gravity starts again from this moment)
@@ -902,7 +1002,7 @@ impl Game {
         }
     }
 
-    /// The fall speed changed at `t` (soft drop on or off, a new timing). A change never delays a row that was
+    /// The fall speed changed at `t` (a drop key on or off, a new timing). A change never delays a row that was
     /// due sooner.
     fn fall_changed(&mut self, t: Micros, sink: &mut dyn Sink) {
         if self.phase != Phase::Falling || self.lock_due.is_some() {
@@ -932,6 +1032,15 @@ impl Game {
             return false;
         }
         self.soft = s;
+        self.fall_changed(t, sink);
+        true
+    }
+
+    fn set_drop(&mut self, t: Micros, on: bool, sink: &mut dyn Sink) -> bool {
+        if self.drop == on || matches!(self.phase, Phase::Over(_) | Phase::Stopped) {
+            return false;
+        }
+        self.drop = on;
         self.fall_changed(t, sink);
         true
     }
@@ -1001,25 +1110,6 @@ impl Game {
         true
     }
 
-    /// The piece in play to the floor without locking: one `Fell` of every row as soft drop rows, then it lands
-    /// (a new lowest row gives its resets back, as a fall does). Nothing when it is on the floor already.
-    fn drop_to_floor(&mut self, t: Micros, sink: &mut dyn Sink) -> bool {
-        let (Some(a), Some(g)) = (self.active, self.ghost()) else {
-            return false;
-        };
-        let rows = (a.y - g.y) as u8;
-        if rows == 0 {
-            return false;
-        }
-        self.active = Some(g);
-        self.last_turn = None;
-        self.soft_rows = self.soft_rows.saturating_add(rows);
-        self.bump();
-        sink.event(&Event::Fell { rows, soft: true });
-        self.piece_moved(t, false, sink);
-        true
-    }
-
     /// Locks the piece in play where it is, if it is grounded.
     fn lock_grounded(&mut self, t: Micros, sink: &mut dyn Sink) -> bool {
         if !self.grounded() {
@@ -1041,6 +1131,7 @@ impl Game {
             None => self.queue.take(),
         };
         self.active = None;
+        self.drop = false;
         sink.event(&Event::Held { piece: a.piece });
         self.enter(t, next, true, None, sink);
         true
@@ -1070,24 +1161,23 @@ impl Game {
         self.enter(t, piece, from_hold, turn, sink);
     }
 
-    /// Where `piece`'s box enters (`Rules::entry_place`).
-    fn entry_place(&self, piece: Piece) -> (i8, i8) {
-        self.rules.entry_place(piece)
-    }
-
     /// The one-row drop of a piece entering above the field (`Rules::entry_drop`).
     fn entry_drop(&self, a: Active) -> Active {
         self.rules.entry_drop(&self.board, a)
+    }
+
+    /// `piece` where it enters with no turn held.
+    fn plain_entry(&self, piece: Piece) -> Active {
+        let (x, y) = self.rules.entry_place(piece);
+        Active { piece, rot: self.rules.entry_rot(piece), x, y }
     }
 
     /// `piece` enters at its spawn place at `t`, turned by `turn` if that fits without kicks, and drops its one
     /// row when it enters above the field.
     fn enter(&mut self, t: Micros, piece: Piece, from_hold: bool, turn: Option<Turn>, sink: &mut dyn Sink) {
         self.entered = None;
-        let (x, y) = self.entry_place(piece);
-        let plain = Active { piece, rot: Rot::Spawn, x, y };
-        let turned =
-            turn.map(|turn| (turn, Active { rot: Rot::Spawn.turned(turn), ..plain })).filter(|(_, a)| self.fits(a));
+        let plain = self.plain_entry(piece);
+        let turned = turn.map(|turn| (turn, self.rules.turned_in_place(plain, turn))).filter(|(_, a)| self.fits(a));
         let (a, initial_turn) = match turned {
             Some((turn, a)) => (a, Some(turn)),
             None => (plain, None),
@@ -1095,7 +1185,7 @@ impl Game {
         self.clear_timers();
         self.resets = 0;
         self.touched = false;
-        self.lowest = a.y;
+        self.lowest = self.rules.row(&a);
         self.last_turn = None;
         self.soft_rows = 0;
         self.hold_used = from_hold;
@@ -1106,7 +1196,7 @@ impl Game {
             return;
         }
         let dropped = self.entry_drop(a);
-        self.lowest = dropped.y;
+        self.lowest = self.rules.row(&dropped);
         self.active = Some(dropped);
         self.phase = Phase::Falling;
         self.spawns = self.spawns.wrapping_add(1);
@@ -1117,12 +1207,12 @@ impl Game {
 
     /// Garbage came at the moment the piece in play entered, before anything moved it: the piece enters again at
     /// its entry place over the new rows, as if the rows had come first (no second `Spawned`; a block out when
-    /// the place is taken now).
+    /// the place is taken now). And `let_go`.
     fn enter_again(&mut self, t: Micros, e: Entered, sink: &mut dyn Sink) {
         self.clear_timers();
         self.resets = 0;
         self.touched = false;
-        self.lowest = e.place.y;
+        self.lowest = self.rules.row(&e.place);
         self.last_turn = None;
         self.soft_rows = 0;
         self.entered = None;
@@ -1132,7 +1222,7 @@ impl Game {
             return;
         }
         let dropped = self.entry_drop(e.place);
-        self.lowest = dropped.y;
+        self.lowest = self.rules.row(&dropped);
         self.active = Some(dropped);
         self.piece_moved(t, false, sink);
         self.entered = self.active.map(|settled| Entered { settled, ..e });
@@ -1145,6 +1235,7 @@ impl Game {
             return;
         };
         self.entered = None;
+        self.drop = false;
         let spin = self.spin_of(&a);
         for (x, y) in a.cells() {
             if x >= 0 && y >= 0 {
@@ -1267,6 +1358,7 @@ impl Game {
         self.begin_entry(t, self.timing.clear_entry_delay, sink);
     }
 
+    /// The next piece enters `delay` from `t`: at once with none.
     fn begin_entry(&mut self, t: Micros, delay: Micros, sink: &mut dyn Sink) {
         if delay == 0 {
             self.spawn_next(t, sink);
@@ -1369,6 +1461,7 @@ impl Game {
     pub fn encode(&self, out: &mut [u8]) -> usize {
         let mut w = Writer { out, n: 0 };
         w.u8(match (self.rules.enter_above, self.rules.whole_lock_out) {
+            _ if self.rules.arcade => SNAPSHOT_ARCADE,
             (true, true) => SNAPSHOT_VERSION,
             (true, false) => SNAPSHOT_ANY_CELL,
             (false, _) => SNAPSHOT_CLASSIC,
@@ -1474,13 +1567,17 @@ impl Game {
         w.u16(self.streak);
         w.u32(self.spawns);
         w.u32(self.revision);
+        if self.rules.arcade {
+            w.u8(self.drop as u8);
+        }
         w.n.min(w.out.len())
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Game> {
         let mut r = Reader { b: bytes, i: 0 };
-        let (enter_above, whole_lock_out) = match r.u8()? {
-            SNAPSHOT_VERSION => (true, true),
+        let version = r.u8()?;
+        let (enter_above, whole_lock_out) = match version {
+            SNAPSHOT_VERSION | SNAPSHOT_ARCADE => (true, true),
             SNAPSHOT_ANY_CELL => (true, false),
             SNAPSHOT_CLASSIC => (false, false),
             _ => return None,
@@ -1516,7 +1613,11 @@ impl Game {
             spins,
             enter_above,
             whole_lock_out,
+            arcade: version == SNAPSHOT_ARCADE,
         };
+        if rules != rules.settled() {
+            return None;
+        }
 
         let gravity = match (r.u8()?, r.u64()?) {
             (0, 0) => Gravity::None,
@@ -1643,6 +1744,7 @@ impl Game {
         let streak = r.u16()?;
         let spawns = r.u32()?;
         let revision = r.u32()?;
+        let drop = rules.arcade && r.bool()?;
         if r.i != bytes.len() {
             return None;
         }
@@ -1660,6 +1762,7 @@ impl Game {
             hold_used,
             held_input,
             soft,
+            drop,
             clearing,
             lock_due,
             fall_at,
@@ -1788,7 +1891,10 @@ mod tests {
     #[test]
     fn defaults_are_the_documented_ones() {
         let r = Rules::default();
-        assert_eq!((r.visible_rows, r.kicks, r.half_turns, r.hold), (20, Kicks::Standard, true, true));
+        assert_eq!((r.visible_rows, r.kicks, r.half_turns, r.hold), (22, Kicks::Standard, true, true));
+        // (the height setting's first choice: 22 rows but in engine 6, 0.3.9 and 0.3.10, whose replays keep 20)
+        let firsts: [u8; 6] = core::array::from_fn(|i| crate::first_height(i as u16 + 2));
+        assert_eq!(firsts, [22, 22, 22, 22, 20, 22]);
         assert_eq!(
             (r.initial_rotation, r.initial_hold, r.randomizer, r.spins, r.enter_above, r.whole_lock_out),
             (false, false, Randomizer::Bag7, SpinRule::TPiece, true, true)

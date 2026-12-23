@@ -3,13 +3,15 @@
 //! ```text
 //! magic "GSAV", version 1, then sections: tag u8, length u32 LE, payload, check u32 LE (FNV-1a of the payload)
 //!   1 SETTINGS  (id u8, value varint) pairs; since 0.2.1 ending with (HANDLING_MARK, n): n 1 from 0.2.1, 2 from 0.3.3,
-//!               3 from 0.3.4, 4 from 0.3.7
+//!               3 from 0.3.4, 4 from 0.3.7; since 0.3.11 then (HEIGHT_MARK, 1)
 //!   2 BINDINGS  (action u8, slot u8, code u16 LE) triples
-//!   3 RECORDS   per board: mode, variant, standard, count, then each record as a length and varints
+//!   3 RECORDS   per board: mode, variant, standard (else custom), count, then each record as a length and varints
 //!   4 REPLAYS   (id u16, pinned u8, length u32, the replay's bytes)
 //!   5 SUSPEND   (engine u16, Session::encode bytes)
 //!   6 LIFETIME  varints: the games of modes 0 to 7, pieces, lines, play_ms, then (0.3.10) the games of mode 8
 //!   7 COACH     (0.3.10) the coach's books: CoachBooks::encode
+//!   8 RECORDS_ARCADE (0.3.12) the Arcade style's boards, laid out as RECORDS
+//!   9 COACH_ARCADE   (0.3.12) its book, laid out as COACH
 //! ```
 //!
 //! Reading never fails: a section whose check fails or that does not parse takes its defaults, and a tag this
@@ -17,10 +19,10 @@
 
 use alloc::vec::Vec;
 
-use game_core::{ENGINE_OLDEST, ENGINE_VERSION, MS};
+use game_core::{plays, Rules, ENGINE_VERSION, MS};
 
 use crate::codec::{fnv1a, put_u16, put_u32, put_varint, Reader};
-use crate::finesse::CoachBooks;
+use crate::finesse::{CoachBooks, Lessons};
 use crate::modes::ModeId;
 use crate::records::Records;
 use crate::replay::{KEEP_MAX, MODE_AT};
@@ -114,6 +116,8 @@ const TAG_REPLAYS: u8 = 4;
 const TAG_SUSPEND: u8 = 5;
 const TAG_LIFETIME: u8 = 6;
 const TAG_COACH: u8 = 7;
+const TAG_RECORDS_ARCADE: u8 = 8;
+const TAG_COACH_ARCADE: u8 = 9;
 
 /// What `SaveFile::finish_run` did with a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -177,15 +181,18 @@ impl SaveFile {
             match tag {
                 TAG_SETTINGS => f.settings = decode_settings(payload).unwrap_or_else(Settings::defaults),
                 TAG_BINDINGS => bindings = Bindings::decode(payload),
-                TAG_RECORDS => f.records = Records::decode(payload).unwrap_or_default(),
+                TAG_RECORDS | TAG_RECORDS_ARCADE => {
+                    f.records.decode(tag == TAG_RECORDS_ARCADE, payload);
+                }
                 TAG_REPLAYS => f.replays = decode_replays(payload).unwrap_or_default(),
                 TAG_SUSPEND => f.suspended = decode_suspend(payload),
                 TAG_LIFETIME => f.lifetime = decode_lifetime(payload),
                 // (a layout this version cannot read is kept as it was, as a newer section is)
-                TAG_COACH => match CoachBooks::decode(payload) {
-                    Some(c) => f.coach = c,
-                    None => f.unknown.push((tag, payload.to_vec())),
-                },
+                TAG_COACH | TAG_COACH_ARCADE => {
+                    if f.coach.decode(tag == TAG_COACH_ARCADE, payload).is_none() {
+                        f.unknown.push((tag, payload.to_vec()));
+                    }
+                }
                 _ => {
                     if !f.unknown.iter().any(|(t, _)| *t == tag) {
                         f.unknown.push((tag, payload.to_vec()));
@@ -241,16 +248,24 @@ impl SaveFile {
         }
         p.push(HANDLING_MARK);
         put_varint(&mut p, HANDLING_MARK_NOW);
+        p.push(HEIGHT_MARK);
+        put_varint(&mut p, HEIGHT_MARK_NOW);
         section(&mut out, TAG_SETTINGS, &p);
         p.clear();
         self.settings.bindings.encode(&mut p);
         section(&mut out, TAG_BINDINGS, &p);
         p.clear();
-        self.records.encode(&mut p);
+        self.records.encode(false, &mut p);
         section(&mut out, TAG_RECORDS, &p);
+        p.clear();
+        self.records.encode(true, &mut p);
+        if !p.is_empty() {
+            section(&mut out, TAG_RECORDS_ARCADE, &p);
+        }
         if let Some(s) = &self.suspended {
             p.clear();
-            put_u16(&mut p, ENGINE_VERSION);
+            // (the run's own engine, its first two bytes: a version that plays that one still finds the run)
+            p.extend_from_slice(s.get(..2).unwrap_or(&ENGINE_VERSION.to_le_bytes()));
             p.extend_from_slice(s);
             section(&mut out, TAG_SUSPEND, &p);
         }
@@ -265,10 +280,13 @@ impl SaveFile {
         section(&mut out, TAG_LIFETIME, &p);
         // (no section until the coach has something to keep; a coach section this version could not read is
         // among the unknown, written back as it was)
-        if !self.coach.is_empty() && !self.unknown.iter().any(|(t, _)| *t == TAG_COACH) {
-            p.clear();
-            self.coach.encode(&mut p);
-            section(&mut out, TAG_COACH, &p);
+        for tag in [TAG_COACH, TAG_COACH_ARCADE] {
+            let arcade = tag == TAG_COACH_ARCADE;
+            if !self.coach.is_empty(arcade) && !self.unknown.iter().any(|(t, _)| *t == tag) {
+                p.clear();
+                self.coach.encode(arcade, &mut p);
+                section(&mut out, tag, &p);
+            }
         }
         for (tag, payload) in &self.unknown {
             section(&mut out, *tag, payload);
@@ -289,6 +307,14 @@ impl SaveFile {
         }
     }
 
+    /// What play taught the coach (DESIGN.md 7.14): each place another mode's run judged by the table, clean or a
+    /// fault, in the book of the run's `rules` as drills of that place would be.
+    pub fn learn(&mut self, rules: &Rules, learned: Option<&Lessons>) {
+        if let Some(l) = learned {
+            self.coach.book_mut(rules).learn(l);
+        }
+    }
+
     /// Everything a finished run leaves (DESIGN.md 7.8, 7.9): the lifetime counts grow; a ranked run is offered to
     /// its board; the replay is kept as the mode's last run (unless it is practice, broken by an undo or over
     /// 32 KiB). Then the store keeps only what is still wanted: each mode's last run and every replay a record
@@ -301,10 +327,12 @@ impl SaveFile {
         l.pieces = l.pieces.saturating_add(stats.pieces as u64);
         l.lines = l.lines.saturating_add(stats.lines as u64);
         l.play_ms = l.play_ms.saturating_add(stats.time / MS);
-        // The coach's drills go into the book of the run's half turns, a quit's as well.
+        // The coach's drills go into the book of the run's rules, a quit's as well; and so do the places another
+        // mode's run judged by the table (7.14).
         if let Some(c) = session.coach() {
-            self.coach.book_mut(session.game().rules().half_turns).record_run(c);
+            self.coach.book_mut(session.game().rules()).record_run(c);
         }
+        self.learn(session.game().rules(), session.learned());
 
         let mut replay = None;
         if session.replay_valid() {
@@ -352,6 +380,24 @@ const HANDLING_MARK: u8 = 0xfe;
 /// The mark's value this version writes.
 const HANDLING_MARK_NOW: u64 = 4;
 
+/// The pair a settings section written by 0.3.11 or later ends with, after the handling mark (another id no setting
+/// has): its field height is a choice of engine 7's list, 22 rows (the default) and 24. A section without it holds a
+/// choice of engine 6's list (0.3.9 and 0.3.10: 20, 24 and 22 rows) or of the list before it (22 and 24): it is
+/// carried over once, on load, 20 rows becoming 22 and 22 and 24 kept (`height_of_engine_6`), and the next save
+/// writes the mark.
+const HEIGHT_MARK: u8 = 0xfd;
+/// The height mark's value this version writes.
+const HEIGHT_MARK_NOW: u64 = 1;
+
+/// Engine 6's height choice (0: 20 rows, 1: 24, 2: 22; before 0.3.9, 0: 22, 1: 24) as engine 7's (0: 22, 1: 24).
+const fn height_of_engine_6(choice: u64) -> u32 {
+    if choice == 1 {
+        1
+    } else {
+        0
+    }
+}
+
 /// The handling defaults (DAS, ARR) of the versions that wrote a mark below HANDLING_MARK_NOW.
 const fn handling_defaults_of(mark: u64) -> Option<(u32, u32)> {
     match mark {
@@ -366,17 +412,31 @@ fn decode_settings(payload: &[u8]) -> Option<Settings> {
     let mut s = Settings::defaults();
     let mut r = Reader::new(payload);
     let mut mark = None;
+    let mut height_mark = None;
+    let mut height = None;
     while !r.is_empty() {
         let id = r.u8()?;
         let v = r.varint()?;
         if id == HANDLING_MARK {
             mark = Some(v);
+        } else if id == HEIGHT_MARK {
+            height_mark = Some(v);
+        } else if id == SettingId::FieldHeight as u8 {
+            height = Some(v);
         } else if let Some(id) = SettingId::from_u8(id) {
             s.set(id, v.min(u32::MAX as u64) as u32);
         }
     }
+    if let Some(v) = height {
+        let choice = if height_mark.is_some() { v.min(u32::MAX as u64) as u32 } else { height_of_engine_6(v) };
+        s.set(SettingId::FieldHeight, choice);
+    }
     match mark {
-        None => s.reset_page(Page::Handling),
+        None => {
+            // (in the Standard style, so that nothing of the page is left out)
+            s.set(SettingId::ControlStyle, 0);
+            s.reset_page(Page::Handling);
+        }
         Some(m) if handling_defaults_of(m) == Some((s.get(SettingId::Das), s.get(SettingId::Arr))) => {
             s.set(SettingId::Das, DAS_DEFAULT_MS);
             s.set(SettingId::Arr, ARR_DEFAULT_MS);
@@ -407,7 +467,7 @@ fn decode_replays(payload: &[u8]) -> Option<ReplayStore> {
 /// still play, by their own rules: `Session::with_engine`.)
 fn decode_suspend(payload: &[u8]) -> Option<Vec<u8>> {
     let mut r = Reader::new(payload);
-    if !(ENGINE_OLDEST..=ENGINE_VERSION).contains(&r.u16()?) {
+    if !plays(r.u16()?) {
         return None;
     }
     Some(payload[2..].to_vec())
@@ -444,12 +504,16 @@ fn decode_lifetime(payload: &[u8]) -> Lifetime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::records::BoardKey;
-    use crate::session::{End, Outcome};
+    use crate::finesse::Book;
+    use crate::records::{BoardKey, RuleSet};
+    use crate::replay::Replay;
+    use crate::session::{End, Outcome, Session, Start};
     use crate::settings::PlayAction;
     use crate::stats::Stats;
     use alloc::vec;
+    use game_core::ENGINE_OLDEST;
     use game_core::SECOND;
+    use game_handling::Action;
 
     #[test]
     fn a_save_from_before_the_e_ink_handling_reads_the_handling_defaults_once() {
@@ -558,6 +622,12 @@ mod tests {
         assert!(SaveFile::new().encode().starts_with(b"GSAV\x01"));
     }
 
+    /// The rules of the coach's three books: the Standard style's, half turns off or on, and the Arcade style's.
+    fn book_rules() -> [Rules; 3] {
+        let on = Rules::default();
+        [Rules { half_turns: false, ..on }, on, Rules { arcade: true, ..on }]
+    }
+
     /// A replay's bytes for `mode` (only the mode byte matters to the store).
     fn fake_replay(mode: ModeId, len: usize) -> Vec<u8> {
         let mut b = vec![0u8; len.max(3)];
@@ -574,9 +644,20 @@ mod tests {
             score: 0,
             lines: 40,
             grade: None,
-            standard: true,
+            rules: RuleSet::Standard,
             ranked: true,
         }
+    }
+
+    fn arcade_outcome() -> Outcome {
+        Outcome { rules: RuleSet::Arcade, ..outcome(ModeId::Cripta, 70) }
+    }
+
+    /// A run of `engine`, suspended.
+    fn a_run(engine: u16) -> Vec<u8> {
+        let settings = Settings::defaults();
+        let start = Start { mode: ModeId::Vigilia, variant: 0, seed: 1, settings, countdown: true };
+        Session::with_engine(start, engine).encode()
     }
 
     fn full() -> SaveFile {
@@ -587,10 +668,13 @@ mod tests {
         let r = f.replays.put(fake_replay(ModeId::Carrera, 40), true);
         f.replays.put(fake_replay(ModeId::Vela, 10), false);
         f.records.insert(&outcome(ModeId::Carrera, 50), &Stats::default(), 1_700_000_000, Some(r));
-        f.suspended = Some(vec![9, 8, 7]);
+        f.records.insert(&arcade_outcome(), &Stats::default(), 1_800_000_000, None);
+        f.suspended = Some(a_run(ENGINE_VERSION));
         f.lifetime = Lifetime { games: [1, 2, 3, 4, 5, 6, 7, 8, 9], pieces: 1234, lines: 567, play_ms: 89_000 };
-        f.coach.book_mut(true).record(12, false);
-        f.coach.book_mut(false).next = 40;
+        let [off, on, arcade] = book_rules();
+        f.coach.book_mut(&on).record(12, false);
+        f.coach.book_mut(&off).next = 40;
+        f.coach.book_mut(&arcade).record(7, false);
         f
     }
 
@@ -635,7 +719,16 @@ mod tests {
                     want.settings.bindings = b;
                 }
                 TAG_BINDINGS => want.settings.bindings = Bindings::defaults(),
-                TAG_RECORDS => want.records = Records::default(),
+                TAG_RECORDS => {
+                    want.records = Records::default();
+                    want.records.insert(&arcade_outcome(), &Stats::default(), 1_800_000_000, None);
+                }
+                TAG_RECORDS_ARCADE => {
+                    let mut p = Vec::new();
+                    f.records.encode(false, &mut p);
+                    want.records = Records::default();
+                    want.records.decode(false, &p).unwrap();
+                }
                 TAG_REPLAYS => {
                     want.replays = ReplayStore::default();
                     for (id, _) in f.replays.ids() {
@@ -644,7 +737,8 @@ mod tests {
                 }
                 TAG_SUSPEND => want.suspended = None,
                 TAG_LIFETIME => want.lifetime = Lifetime::default(),
-                TAG_COACH => want.coach = CoachBooks::default(),
+                TAG_COACH => book_rules()[..2].iter().for_each(|r| *want.coach.book_mut(r) = Book::default()),
+                TAG_COACH_ARCADE => *want.coach.book_mut(&book_rules()[2]) = Book::default(),
                 _ => unreachable!(),
             }
             assert_eq!(g, want, "tag {tag}");
@@ -682,7 +776,7 @@ mod tests {
     #[test]
     fn a_suspended_run_of_another_engine_is_dropped() {
         let mut f = SaveFile::new();
-        f.suspended = Some(vec![1, 2, 3]);
+        f.suspended = Some(a_run(ENGINE_VERSION));
         let mut bytes = f.encode();
         let (_, start, _) = sections(&bytes).into_iter().find(|s| s.0 == TAG_SUSPEND).unwrap();
         bytes[start] ^= 0xff;
@@ -691,6 +785,66 @@ mod tests {
         let check = fnv1a(&bytes[start..start + len]).to_le_bytes();
         bytes[start + len..start + len + 4].copy_from_slice(&check);
         assert_eq!(SaveFile::decode(&bytes).suspended, None);
+    }
+
+    /// The section names the engine of the run in it, not this version's: a run of an older engine a newer version had
+    /// in hand is still there for the older one.
+    #[test]
+    fn a_suspended_run_is_kept_under_its_own_engine() {
+        for engine in (ENGINE_OLDEST..=ENGINE_VERSION).filter(|&e| plays(e)) {
+            let mut f = SaveFile::new();
+            f.suspended = Some(a_run(engine));
+            let bytes = f.encode();
+            let (_, start, _) = sections(&bytes).into_iter().find(|s| s.0 == TAG_SUSPEND).unwrap();
+            assert_eq!(bytes[start..start + 2], engine.to_le_bytes());
+            let mut back = SaveFile::decode(&bytes);
+            assert_eq!(back.suspended, f.suspended);
+            assert_eq!(back.encode(), bytes);
+            assert!(Session::decode(back.suspended.as_ref().unwrap()).is_some());
+        }
+    }
+
+    /// Engine 8 was never published, and none of its runs plays: its records stay, its replays are not offered, a run
+    /// left in hand is let go, and nothing else in the save is lost.
+    #[test]
+    fn a_save_from_engine_8_keeps_all_but_its_runs() {
+        let start = |mode| {
+            let mut settings = Settings::defaults();
+            settings.set(SettingId::ControlStyle, 1);
+            Start { mode, variant: 0, seed: 3, settings, countdown: false }
+        };
+        let ended = |mode| {
+            let mut s = Session::new(start(mode));
+            s.press(100 * MS, Action::HardDrop);
+            s.quit(500 * MS);
+            s
+        };
+        let mut f = SaveFile::new();
+        f.settings.set(SettingId::Skin, 2);
+        let (old, new) = (ended(ModeId::Carrera), ended(ModeId::Vigilia));
+        let mut replay = old.replay().clone();
+        replay.header.engine = 8;
+        let mut bytes = Vec::new();
+        replay.encode(&mut bytes);
+        let id = f.replays.put(bytes, true);
+        let made = |mode| Outcome { rules: RuleSet::Arcade, ..outcome(mode, 50) };
+        f.records.insert_of(8, &made(ModeId::Carrera), &Stats::default(), 1, Some(id));
+        let mut bytes = Vec::new();
+        new.replay().encode(&mut bytes);
+        let id = f.replays.put(bytes, true);
+        f.records.insert(&made(ModeId::Cripta), &Stats::default(), 2, Some(id));
+        let mut run = Session::new(start(ModeId::Vigilia)).encode();
+        run[..2].copy_from_slice(&8u16.to_le_bytes());
+        f.suspended = Some(run.clone());
+        let back = SaveFile::decode(&f.encode());
+        assert!(back.suspended.is_none() && Session::decode(&run).is_none());
+        assert_eq!((&back.records, &back.replays, &back.settings), (&f.records, &f.replays, &f.settings));
+        let arcade = |mode| BoardKey { mode, variant: 1, rules: RuleSet::Arcade };
+        let best = |mode| *back.records.best(arcade(mode)).unwrap();
+        assert_eq!((best(ModeId::Carrera).engine, best(ModeId::Carrera).watchable()), (8, None));
+        assert_eq!((best(ModeId::Cripta).engine, best(ModeId::Cripta).watchable()), (ENGINE_VERSION, Some(id)));
+        let stored = |id| Replay::decode(back.replays.get(id).unwrap()).unwrap();
+        assert!(stored(id).verify() && stored(best(ModeId::Carrera).replay.unwrap()).player().is_none());
     }
 
     #[test]
@@ -715,7 +869,7 @@ mod tests {
         let kept: Vec<u16> = f.replays.ids().map(|(id, _)| id).collect();
         assert!(!kept.contains(&loose_new) && !kept.contains(&loose_old));
         // The record stays, without its replay once that went.
-        let key = BoardKey { mode: ModeId::Carrera, variant: 1, standard: true };
+        let key = BoardKey { mode: ModeId::Carrera, variant: 1, rules: RuleSet::Standard };
         let best = f.records.best(key).unwrap();
         assert_eq!(best.replay.is_some(), kept.contains(&pinned_old));
         assert_eq!(SaveFile::decode(&bytes), f);
@@ -778,6 +932,44 @@ mod tests {
     }
 
     #[test]
+    fn a_height_written_by_0_3_9_or_0_3_10_is_carried_over_once() {
+        // A settings section as 0.3.9 and 0.3.10 wrote it: every setting, then (HANDLING_MARK, 4) and no height mark.
+        let section_of = |height: u64, marked: bool| {
+            let mut p = Vec::new();
+            for d in setting_defs() {
+                p.push(d.id as u8);
+                put_varint(&mut p, if d.id == SettingId::FieldHeight { height } else { d.default as u64 });
+            }
+            p.push(HANDLING_MARK);
+            put_varint(&mut p, 4);
+            if marked {
+                p.push(HEIGHT_MARK);
+                put_varint(&mut p, HEIGHT_MARK_NOW);
+            }
+            let mut out = Vec::new();
+            out.extend_from_slice(MAGIC);
+            out.push(VERSION);
+            section(&mut out, TAG_SETTINGS, &p);
+            SaveFile::decode(&out).settings
+        };
+        let rows = |s: &Settings| s.rules().visible_rows;
+        // (engine 6's 20 rows become 22, its 24 and 22 stay)
+        assert_eq!([0, 1, 2].map(|h| rows(&section_of(h, false))), [22, 24, 22]);
+        assert_eq!([0, 1, 2].map(|h| section_of(h, false).get(SettingId::FieldHeight)), [0, 1, 0]);
+        // (marked, the choice is engine 7's own: kept as written)
+        assert_eq!([0, 1].map(|h| rows(&section_of(h, true))), [22, 24]);
+        // (and once: what this version writes carries the mark, so 24 rows stay 24 and 22 stay 22)
+        for h in [0, 1] {
+            let mut f = SaveFile::new();
+            f.settings.set(SettingId::FieldHeight, h);
+            let back = SaveFile::decode(&f.encode()).settings;
+            assert_eq!(back.get(SettingId::FieldHeight), h);
+            let mut again = SaveFile { settings: back, ..SaveFile::new() };
+            assert_eq!(SaveFile::decode(&again.encode()).settings.get(SettingId::FieldHeight), h);
+        }
+    }
+
+    #[test]
     fn lifetime_reads_what_an_older_file_had() {
         let mut p = Vec::new();
         for v in [3u64, 4] {
@@ -813,25 +1005,34 @@ mod tests {
         let mut old = SaveFile::new();
         old.settings.set(SettingId::Skin, 2);
         let bytes = old.encode();
-        assert!(!sections(&bytes).iter().any(|s| s.0 == TAG_COACH), "nothing to keep, no section");
+        let tags = |bytes: &[u8]| {
+            let coach = |t: &u8| [TAG_COACH, TAG_COACH_ARCADE].contains(t);
+            sections(bytes).iter().map(|s| s.0).filter(coach).collect::<Vec<u8>>()
+        };
+        assert_eq!(tags(&bytes), [], "nothing to keep, no section");
         let f = SaveFile::decode(&bytes);
-        assert!(f.coach.is_empty());
-        assert_eq!(f.coach.book(true).next, 0);
-        // Once it has something, it is written and read back.
-        let mut g = f.clone();
-        g.coach.book_mut(true).record(3, false);
-        let bytes = g.encode();
-        assert!(sections(&bytes).iter().any(|s| s.0 == TAG_COACH));
-        assert_eq!(SaveFile::decode(&bytes).coach, g.coach);
-        // A coach section of a newer layout is kept as it was, and written back unchanged.
-        let mut newer = Vec::new();
-        newer.extend_from_slice(MAGIC);
-        newer.push(VERSION);
-        section(&mut newer, TAG_COACH, &[9, 1, 2, 3]);
-        let mut h = SaveFile::decode(&newer);
-        assert!(h.coach.is_empty());
-        let again = h.encode();
-        let s = sections(&again).into_iter().find(|s| s.0 == TAG_COACH).unwrap();
-        assert_eq!(&again[s.1..s.1 + s.2], &[9, 1, 2, 3]);
+        assert!(f.coach.is_empty(false) && f.coach.is_empty(true));
+        let [_, on, arcade] = book_rules();
+        assert_eq!(f.coach.book(&on).next, 0);
+        // Once it has something, it is written and read back: each style's books in a section of their own.
+        for (rules, tag) in [(&on, TAG_COACH), (&arcade, TAG_COACH_ARCADE)] {
+            let mut g = f.clone();
+            g.coach.book_mut(rules).record(3, false);
+            let bytes = g.encode();
+            assert_eq!(tags(&bytes), [tag]);
+            assert_eq!(SaveFile::decode(&bytes).coach, g.coach);
+            // A coach section of a newer layout is kept as it was, and written back unchanged.
+            let mut newer = Vec::new();
+            newer.extend_from_slice(MAGIC);
+            newer.push(VERSION);
+            section(&mut newer, tag, &[9, 1, 2, 3]);
+            let mut h = SaveFile::decode(&newer);
+            assert!(h.coach.is_empty(rules.arcade));
+            h.coach.book_mut(rules).record(3, false);
+            let again = h.encode();
+            assert_eq!(tags(&again), [tag]);
+            let s = sections(&again).into_iter().find(|s| s.0 == tag).unwrap();
+            assert_eq!(&again[s.1..s.1 + s.2], &[9, 1, 2, 3]);
+        }
     }
 }

@@ -19,6 +19,7 @@ pub enum Str {
     Modes,
     Start,
     StandardRules,
+    ArcadeRules,
     CustomRules,
     Best,
     NoRecord,
@@ -39,6 +40,9 @@ pub enum Str {
     StatFalls,
     StatDrill,
     StatFewest,
+    StatFinesse,
+    StatFaults,
+    Of,
     Single,
     Double,
     Triple,
@@ -87,11 +91,13 @@ pub enum Str {
     CoachWeak,
     CoachReview,
     CoachHelp,
+    CoachHelpArcade,
     CoachDrills,
     CoachWithFewest,
     CoachMostMissed,
     // Records.
     Standard,
+    Arcade,
     Custom,
     EmptyBoard,
     // Settings.
@@ -104,6 +110,9 @@ pub enum Str {
     ResetPage,
     ResetDefaults,
     SetByMode,
+    /// What the Arcade style does where it decides a setting.
+    ArcadeLeftTurn,
+    ArcadeKicks,
     On,
     Off,
     // The number pad.
@@ -127,6 +136,9 @@ pub enum Str {
     MeterSlipLongest,
     MeterUnder,
     MeterReach,
+    MeterStepped,
+    MeterSteppedWhy,
+    MeterPlayOn,
     MeterSet,
     MeterClear,
     // Controls and capture.
@@ -173,6 +185,9 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::Modes => ("Choose a mode", "Elige un modo"),
         Str::Start => ("Start", "Empezar"),
         Str::StandardRules => ("Standard rules", "Reglas estándar"),
+        Str::ArcadeRules => {
+            ("Arcade rules: records go to the Arcade board", "Reglas Arcade: los récords van a la tabla Arcade")
+        }
         Str::CustomRules => {
             ("Custom rules: records go to the custom board", "Reglas propias: los récords van a la tabla propia")
         }
@@ -194,6 +209,10 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::StatFalls => ("FALLS", "CAÍDAS"),
         Str::StatDrill => ("DRILL", "EJERCICIO"),
         Str::StatFewest => ("FEWEST", "JUSTAS"),
+        Str::StatFinesse => ("FINESSE", "FINESSE"),
+        Str::StatFaults => ("FAULTS", "FALLOS"),
+        // (finesse of the pieces judged: "97% of 180")
+        Str::Of => ("of", "de"),
         Str::Single => ("Single", "Simple"),
         Str::Double => ("Double", "Doble"),
         Str::Triple => ("Triple", "Triple"),
@@ -233,6 +252,7 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::Grade => ("Grade", "Grado"),
         Str::CatrinaTitle => ("The Catrina title", "El título de Catrina"),
         Str::Standard => ("Standard", "Estándar"),
+        Str::Arcade => ("Arcade", "Arcade"),
         Str::Custom => ("Custom", "Propia"),
         Str::EmptyBoard => ("No records on this board yet.", "Aún no hay récords en esta tabla."),
         Str::Handling => ("Handling", "Manejo"),
@@ -244,6 +264,8 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::ResetPage => ("Reset this page", "Restablecer esta página"),
         Str::ResetDefaults => ("Reset to defaults", "Restablecer todo"),
         Str::SetByMode => ("set by this mode", "lo fija este modo"),
+        Str::ArcadeLeftTurn => ("a left turn", "una rotación a la izquierda"),
+        Str::ArcadeKicks => ("a column right, or else left", "una columna a la derecha o, si no cabe, a la izquierda"),
         Str::CoachKeys => ("KEYS", "TECLAS"),
         Str::CoachRight => ("Fewest keys", "Teclas justas"),
         Str::CoachWrongSpot => ("Wrong spot", "Lugar equivocado"),
@@ -268,6 +290,17 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
              porque junto a una pared o la pila un giro puede rebotar o un desplazamiento pararse según cuál llegue \
              primero, y un teclado Bluetooth puede mandar las dos en el mismo instante.",
         ),
+        Str::CoachHelpArcade => (
+            "Each drill shows where the piece goes and the fewest keys that put it there, as you bound them. A bar \
+             beside a key (|Left, Right|) means hold it to that wall; a turn in brackets may be held as the piece \
+             enters. A held key counts once, every tap and turn once. Hard drop takes the piece down and soft drop \
+             locks it; one of them alone is right too: soft drop held, or hard drop and the wait on the floor.",
+            "Cada ejercicio muestra dónde va la pieza y las teclas justas que la ponen ahí, como las asignaste. Una \
+             barra junto a una tecla (|Left, Right|) es mantenerla hasta esa pared; un giro entre corchetes puede \
+             mantenerse mientras la pieza entra. Una tecla mantenida cuenta una vez, cada toque y giro una vez. La \
+             caída fuerte baja la pieza y la caída suave la fija; una de las dos sola también vale: la caída suave \
+             mantenida, o la caída fuerte y la espera en el suelo.",
+        ),
         Str::CoachDrills => ("drills", "ejercicios"),
         Str::CoachWithFewest => ("with the fewest keys", "con las teclas justas"),
         Str::CoachMostMissed => ("Most missed:", "Los más fallados:"),
@@ -288,22 +321,34 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
         Str::Frames => ("frames", "fotogramas"),
         Str::TapMeter => ("Tap meter", "Medidor de toques"),
         Str::MeterHelp => (
-            "A tap shorter than DAS never slides. Your taps in play, from your saved runs (each mode's last run and \
-             your records): a slide let go at once and taken back counts as a tap that ran past DAS. Taps made here \
+            "A tap shorter than DAS never slides. Your taps in play, from your newest saved runs (each mode's last run \
+             and your records): a slide let go at once and taken back counts as a tap that ran past DAS. Taps made here \
              run shorter than in play, so the DAS offered comes from play.",
-            "Un toque más corto que el DAS nunca desliza. Tus toques en juego, de tus partidas guardadas (la última \
-             de cada modo y tus récords): un deslizamiento soltado enseguida y deshecho cuenta como un toque que pasó \
+            "Un toque más corto que el DAS nunca desliza. Tus toques en juego, de tus partidas guardadas más recientes \
+             (la última de cada modo y tus récords): un deslizamiento soltado enseguida y deshecho cuenta como un toque que pasó \
              del DAS. Los toques hechos aquí son más cortos que en juego, así que el DAS que se ofrece sale del juego.",
         ),
         Str::MeterNone => ("Tap Left or Right here to see a tap's length.", "Toca Izquierda o Derecha aquí para ver lo que dura un toque."),
         Str::MeterTaps => ("Taps here:", "Toques aquí:"),
-        Str::MeterNoPlay => ("No runs saved yet: play one, then come back.", "Aún no hay partidas guardadas: juega una y vuelve."),
+        Str::MeterNoPlay => (
+            "No runs saved yet: play one, then come back.",
+            "Aún no hay partidas guardadas: juega una y vuelve.",
+        ),
         Str::MeterPlay => ("In play, the longest of", "En juego, el más largo de"),
         Str::MeterTapsNoun => ("taps", "toques"),
         Str::MeterSlips => ("Slides let go at once and taken back:", "Deslizamientos soltados enseguida y deshechos:"),
         Str::MeterSlipLongest => ("the longest", "el más largo"),
         Str::MeterUnder => ("is longer than every tap.", "es más largo que cada toque."),
         Str::MeterReach => ("Taps as long as", "Toques tan largos como el"),
+        Str::MeterStepped => ("Saved runs left out:", "Partidas guardadas que no cuentan:"),
+        Str::MeterSteppedWhy => (
+            "Their keys reached the game late and in groups, so how long each tap lasted is not known.",
+            "Sus teclas llegaron al juego tarde y en grupos, así que no se sabe cuánto duró cada toque.",
+        ),
+        Str::MeterPlayOn => (
+            "Play another run, then come back. If it says so again, this keyboard's keys always come that way here.",
+            "Juega otra partida y vuelve. Si lo repite, las teclas de este teclado siempre llegan así aquí.",
+        ),
         Str::MeterSet => ("Set DAS to", "Poner el DAS en"),
         Str::MeterClear => ("Clear the taps", "Borrar los toques"),
         Str::Key1 => ("Key 1", "Tecla 1"),
@@ -323,13 +368,12 @@ pub fn text(lang: Lang, s: Str) -> &'static str {
             "Esc vuelve atrás y pausa la partida. El gesto de dos dedos sale del juego. La partida que dejas se guarda y se ofrece la próxima vez.",
         ),
         Str::HelpKeys => (
-            "Keys: Left and Right move, Down drops softly, Space drops hard, Up or X rotates right, Z rotates left, \
-             A turns the piece half round, C holds, F1 or P pauses, hold R to restart. In menus the arrows move, \
-             Enter or Space chooses and Backspace goes back. Every key can be changed in Settings > Controls.",
-            "Teclas: Izquierda y Derecha mueven, Abajo baja suave, Espacio baja de golpe, Arriba o X giran a la \
-             derecha, Z gira a la izquierda, A da media vuelta, C reserva, F1 o P pausan, mantén R para reiniciar. \
-             En los menús las flechas mueven, Enter o Espacio eligen y Retroceso vuelve. Cada tecla se cambia en \
-             Ajustes > Teclas y mandos.",
+            "Keys: Left and Right move, Down drops softly, Space drops hard, Up or X rotates right, Z left, A half \
+             round (left in Arcade), C holds, F1 or P pauses, hold R to restart. In menus the arrows move, Enter or \
+             Space chooses and Backspace goes back. Every key can be changed in Settings > Controls.",
+            "Teclas: Izquierda y Derecha mueven, Abajo baja, Espacio de golpe, Arriba o X giran a la derecha, Z a la \
+             izquierda, A media vuelta (izquierda en Arcade), C reserva, F1 o P pausan, R mantenida reinicia. En \
+             menús, flechas y Enter o Espacio; Retroceso vuelve. Se cambian en Ajustes > Teclas y mandos.",
         ),
         Str::HelpPad => (
             "Controllers: the D-pad moves and drops, the face buttons rotate, the shoulder buttons hold, Start \
@@ -401,6 +445,7 @@ mod tests {
         Str::Modes,
         Str::Start,
         Str::StandardRules,
+        Str::ArcadeRules,
         Str::CustomRules,
         Str::Best,
         Str::NoRecord,
@@ -420,6 +465,9 @@ mod tests {
         Str::StatFalls,
         Str::StatDrill,
         Str::StatFewest,
+        Str::StatFinesse,
+        Str::StatFaults,
+        Str::Of,
         Str::Single,
         Str::Double,
         Str::Triple,
@@ -465,10 +513,12 @@ mod tests {
         Str::CoachWeak,
         Str::CoachReview,
         Str::CoachHelp,
+        Str::CoachHelpArcade,
         Str::CoachDrills,
         Str::CoachWithFewest,
         Str::CoachMostMissed,
         Str::Standard,
+        Str::Arcade,
         Str::Custom,
         Str::EmptyBoard,
         Str::Handling,
@@ -480,6 +530,8 @@ mod tests {
         Str::ResetPage,
         Str::ResetDefaults,
         Str::SetByMode,
+        Str::ArcadeLeftTurn,
+        Str::ArcadeKicks,
         Str::On,
         Str::Off,
         Str::Delete,
@@ -501,6 +553,9 @@ mod tests {
         Str::MeterSlipLongest,
         Str::MeterUnder,
         Str::MeterReach,
+        Str::MeterStepped,
+        Str::MeterSteppedWhy,
+        Str::MeterPlayOn,
         Str::MeterSet,
         Str::MeterClear,
         Str::Key1,

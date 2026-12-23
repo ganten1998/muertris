@@ -167,8 +167,10 @@ fn next_deadline_names_the_charge_and_each_repeat() {
     h.press(10 * MS, A::Right, &mut log);
     assert_eq!(h.next_deadline(), Some(143 * MS));
     assert!(!h.charged());
+    assert_eq!(h.charges_at(), Some(143 * MS));
     h.advance(143 * MS, &mut log);
     assert!(h.charged());
+    assert_eq!(h.charges_at(), None);
     assert_eq!(h.next_deadline(), Some(176 * MS));
     h.advance(200 * MS, &mut log);
     assert_eq!(h.next_deadline(), Some(209 * MS));

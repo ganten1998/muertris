@@ -29,7 +29,7 @@ pub use imports::{
     redraw_floor, HostState, Redraw, CALL_STATE_MAX, CALL_TEXT_MAX, COMMANDS_MAX, HITS_MAX, MEMORY_MAX,
     REDRAW_FLOOR_LEAST_MS, REDRAW_MAX_MS, REDRAW_MIN_MS, STATE_MAX, STATUS_MAX, TABLE_MAX, TEXT_MAX,
 };
-pub use refresh::{HostModel, Mode, Panel, Refresh};
+pub use refresh::{Grimoire, HostModel, Mode, Panel, Refresh};
 
 /// Every call of the app host's own module, `grimoire`: name, parameter types (`i` i32, `f` f32), result
 /// (`v` none, `i` i32, `l` i64). From Grimoire's `apphost.rs` `install_imports`; this table and `KIT_CALLS` below
@@ -215,6 +215,8 @@ pub struct Options {
     /// (`redraw_floor`): -1, as Grimoire before #542, holds requests to 100 ms; 50 is the Supernote port's floor
     /// after #542, 100 a Kindle's, and under 50 a computer's screen's refresh (8 at 120 Hz).
     pub redraw_min: i32,
+    /// Which Grimoire's loop it is, and so what it answers for the metrics `KEYS_FAST` (50) and `HOLDS_CLEAN` (53).
+    pub grimoire: Grimoire,
 }
 
 impl Options {
@@ -228,6 +230,7 @@ impl Options {
             host_ms: 0,
             fuel_per_ms: 0,
             redraw_min: -1,
+            grimoire: Grimoire::Older,
         }
     }
 }
@@ -341,6 +344,7 @@ fn host_state(opts: &Options, status_bar: bool, clock: u32, wall_ms: i64) -> Hos
         toast: None,
         redraw: None,
         redraw_min: opts.redraw_min,
+        grimoire: opts.grimoire,
         clock,
         wall_ms,
         fuel_per_ms: opts.fuel_per_ms,
@@ -401,6 +405,7 @@ impl Sim {
         let screen = Canvas::new(opts.size.0, opts.size.1);
         let panel = Panel::new(screen.bounds());
         let shown_bar = opts.status_bar;
+        let host = HostModel { grimoire: opts.grimoire, ..HostModel::default() };
         let mut sim = Sim {
             opts,
             engine,
@@ -413,7 +418,7 @@ impl Sim {
             next_tick: POLL_MS,
             poll_ms: POLL_MS,
             last_draw: 0,
-            host: HostModel::default(),
+            host,
             panel,
             open: true,
             error: None,
@@ -886,24 +891,35 @@ impl Sim {
             return;
         }
         let now = self.now;
-        // (the simulator's contacts are lifted within their batch: the pass input owes is drawn at once, Ui,
-        // unless the panel's last fast refresh still shows)
+        let keys_fast = self.host.grimoire >= Grimoire::KeysFast;
+        // (the simulator's contacts are lifted within their batch: the pass input owes is drawn at once, unless the
+        // panel's last fast refresh still shows: Ui, or Fast while the app animates on a Grimoire that does so)
         if self.host.owed && !self.panel.fast_busy(now) {
-            let (changed, _) = self.pass(Mode::Ui);
-            self.host.refreshed(changed, Mode::Ui, now);
+            let mode = if keys_fast && self.host.animating(now) { Mode::Fast } else { Mode::Ui };
+            let chained = self.host.requested_mode(now).1;
+            let (changed, _) = self.pass(mode);
+            self.host.refreshed(changed, mode, now);
+            if keys_fast && chained && changed.is_empty() {
+                self.host.hold_clean(now);
+            }
             if self.failed() {
                 return;
             }
         }
         // (due by the tick's own moment, as `redraw_taken(now)`, however long the pass input owed took)
         let clock = now as u32;
-        if self.store.data().redraw.is_some_and(|r| r.due(clock)) && self.error.is_none() {
+        let due = self.store.data().redraw.is_some_and(|r| r.due(clock));
+        if due && keys_fast && self.panel.fast_busy(now) {
+            // (it waits for the panel, and holds the clean meanwhile)
+            self.host.hold_clean(now);
+        } else if due && self.error.is_none() {
             self.store.data_mut().redraw = None;
             let (mode, chained) = self.host.requested_mode(now);
             let (changed, _) = self.pass(mode);
             self.host.after_requested(changed, mode, chained, now);
         }
-        self.host.wear(now, self.screen.bounds());
+        let next_in = self.store.data().redraw.map(|r| r.left(clock) as u64);
+        self.host.wear(now, self.screen.bounds(), next_in);
         // (the status bar's clock: its minute's pass)
         let minute = (WALL_START_MS + now as i64) / 60_000;
         if minute != self.minute {
@@ -1003,8 +1019,12 @@ impl Sim {
         self.open = true;
         self.error = None;
         // (the screen's Ui count and the pen are the host's, not the app's)
-        self.host =
-            HostModel { ui_since_full: self.host.ui_since_full, pen_near: self.host.pen_near, ..HostModel::default() };
+        self.host = HostModel {
+            ui_since_full: self.host.ui_since_full,
+            pen_near: self.host.pen_near,
+            grimoire: self.host.grimoire,
+            ..HostModel::default()
+        };
         self.events.push(Event::Call(CallReport {
             export: "start",
             at: self.now,

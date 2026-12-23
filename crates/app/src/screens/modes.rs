@@ -1,9 +1,10 @@
 //! Mode select and the mode's intro page (DESIGN.md 8.3): the nine modes with their descriptions and bests; then
-//! one mode's description, its variants as chips, its options, whether the run counts on the standard board, the
-//! best on this board, and Start (the coach's: the program a run plays now and how its keys read, 7.13).
+//! one mode's description, its variants as chips, its options, whose board the run counts on, the best on this board,
+//! and Start (the coach's: the program a run plays now and how its keys read, 7.13).
 
-use game_play::modes::{mode, modes, short_description, ModeId};
-use game_play::records::BoardKey;
+use game_core::ENGINE_VERSION;
+use game_play::modes::{mode, modes, short_description, Metric, ModeId};
+use game_play::records::{BoardKey, RuleSet};
 use game_play::settings::{setting_defs, Page};
 
 use crate::abi::Host;
@@ -22,7 +23,16 @@ pub fn description(app: &App, m: ModeId) -> &'static str {
 /// The board a run of `m` would count on now.
 pub fn board_now(app: &App, m: ModeId) -> BoardKey {
     let s = &app.save.settings;
-    BoardKey { mode: m, variant: play::variant_of(s, m), standard: s.is_standard_for(m) }
+    BoardKey { mode: m, variant: play::variant_of(s, m), rules: s.rule_set(m, ENGINE_VERSION) }
+}
+
+/// The line that says whose board a run counts on.
+pub fn rules_line(r: RuleSet) -> Str {
+    match r {
+        RuleSet::Standard => Str::StandardRules,
+        RuleSet::Arcade => Str::ArcadeRules,
+        RuleSet::Custom => Str::CustomRules,
+    }
 }
 
 /// Two items a mode: its row, and its description with the best under it.
@@ -82,8 +92,11 @@ fn intro_parts(app: &App) -> Vec<Part> {
             v.push(Part::Option(d.id));
         }
     }
-    v.push(Part::Words);
-    v.push(Part::Words);
+    // (whose board a record would go to and the best on it, where the mode keeps records; the coach has its own words)
+    if info.metric != Metric::None || m == ModeId::Escuela {
+        v.push(Part::Words);
+        v.push(Part::Words);
+    }
     v.push(Part::Start);
     v
 }
@@ -136,18 +149,15 @@ pub fn intro_items(app: &App) -> Vec<Item> {
                     // (the coach: the program a run would play now, and how its keys read and count; it has no
                     // records)
                     2 if m == ModeId::Escuela => {
-                        let half = app.save.settings.rules().half_turns;
-                        let line = crate::coach::program_line(lang, app.save.coach.book(half));
+                        let rules = app.save.settings.rules();
+                        let line = crate::coach::program_line(lang, app.save.coach.book(&rules));
                         v.push(Item::small(line).centred());
                     }
-                    3 if m == ModeId::Escuela => v.push(Item::small(text(lang, Str::CoachHelp))),
-                    2 => {
-                        let standard = app.save.settings.is_standard_for(m);
-                        v.push(
-                            Item::small(text(lang, if standard { Str::StandardRules } else { Str::CustomRules }))
-                                .centred(),
-                        );
+                    3 if m == ModeId::Escuela => {
+                        let arcade = app.save.settings.arcade();
+                        v.push(Item::small(text(lang, if arcade { Str::CoachHelpArcade } else { Str::CoachHelp })));
                     }
+                    2 => v.push(Item::small(text(lang, rules_line(board_now(app, m).rules))).centred()),
                     _ => {
                         let best =
                             best_line(app, board_now(app, m)).unwrap_or_else(|| text(lang, Str::NoRecord).into());

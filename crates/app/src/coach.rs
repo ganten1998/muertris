@@ -62,7 +62,7 @@ pub fn key_line(b: &Bindings, k: &Keys, pad: bool, arrows: bool) -> String {
 
 /// The play screen's coach lines (the Notice zone, in pixel capitals, under the caption "Keys" while a drill is in
 /// play): the keys of the drill in play, then how the last drill went and, when it was not the fewest, its place's
-/// keys.
+/// keys, as many as the line over them says.
 pub fn notice_lines(
     lang: Lang,
     b: &Bindings,
@@ -75,10 +75,9 @@ pub fn notice_lines(
         v.push(key_line(b, k, pad, true));
     }
     if let Some((d, k)) = last {
-        v.push(result_line(lang, d));
-        if !d.correct() {
-            v.push(key_line(b, k, pad, true));
-        }
+        let keys = if d.right_spot { k.as_many(d.fewest) } else { Some(*k) }.filter(|_| !d.correct());
+        v.push(result_line(lang, d) + if keys.is_some() { ":" } else { "" });
+        v.extend(keys.map(|k| key_line(b, &k, pad, true)));
     }
     v
 }
@@ -88,9 +87,9 @@ pub fn result_line(lang: Lang, d: &Drill) -> String {
     if d.correct() {
         text(lang, Str::CoachRight).to_string()
     } else if !d.right_spot {
-        format!("{}:", text(lang, Str::CoachWrongSpot))
+        text(lang, Str::CoachWrongSpot).to_string()
     } else {
-        format!("{} {}, {} {}:", d.keys, text(lang, Str::CoachKeysWord), text(lang, Str::CoachFewestWord), d.fewest)
+        format!("{} {}, {} {}", d.keys, text(lang, Str::CoachKeysWord), text(lang, Str::CoachFewestWord), d.fewest)
     }
 }
 
@@ -120,41 +119,61 @@ pub fn missed_line(b: &Bindings, spot: u8, misses: u16, k: &Keys, pad: bool) -> 
 mod tests {
     use super::*;
     use game_core::Rules;
-    use game_play::finesse::solve;
+    use game_play::finesse::{solve, LockPresses};
 
     #[test]
     fn keys_are_named_as_the_player_bound_them() {
         let b = Bindings::defaults();
-        let sol = solve(&Rules::default());
+        let r = Rules::default();
+        let sol = solve(&r);
         // The I against the left wall: left held, the drop.
-        let k = sol.keys(0, false, false);
+        let k = sol.keys(0, &r);
         assert_eq!(key_line(&b, &k, false, true), "|\u{2190} Space");
         assert_eq!(key_line(&b, &k, false, false), "|Left Space");
         // On a controller: the D-pad's, and its drop.
         assert_eq!(key_line(&b, &k, true, false), "|D-Left D-Up");
         assert_eq!(key_line(&b, &k, true, true), "|\u{2190} \u{2191}");
-        // A turn that may be held into the entry, in brackets; the Arcade style's lock after the drop.
-        let t = (finesse::first_of(game_core::Piece::T) + 8 + 4) as u8;
-        let k = sol.keys(t, true, true);
+        // A turn that may be held into the entry, in brackets; the Arcade style's drop key, then soft drop. (The T
+        // pointing left where it turns: its T enters flat side up.)
+        let a = Rules { arcade: true, initial_rotation: true, ..r }.settled();
+        let t = (finesse::first_of(game_core::Piece::T) + 8 + 9 + 8 + 3) as u8;
+        let k = solve(&a).keys(t, &a);
         assert_eq!(key_line(&b, &k, false, false), "[Up] Space Down");
+        assert_eq!(key_line(&b, &k, false, true), "[\u{2191}] Space \u{2193}");
         // Rebound: what the player bound, right held to the wall.
         let mut mine = Bindings::defaults();
         mine.bind(PlayAction::Right, 0, 32);
-        let k = sol.keys(6, false, false);
+        let k = sol.keys(6, &r);
         assert_eq!(key_line(&mine, &k, false, true), "D| Space");
     }
 
     #[test]
     fn a_drill_reads_as_it_went() {
         let d = Drill { spot: 1, keys: 4, fewest: 3, right_spot: true };
-        assert_eq!(result_line(Lang::En, &d), "4 keys, fewest 3:");
-        assert_eq!(result_line(Lang::En, &Drill { right_spot: false, ..d }), "Wrong spot:");
+        assert_eq!(result_line(Lang::En, &d), "4 keys, fewest 3");
+        assert_eq!(result_line(Lang::En, &Drill { right_spot: false, ..d }), "Wrong spot");
         assert_eq!(result_line(Lang::En, &Drill { keys: 3, ..d }), "Fewest keys");
         let b = Bindings::defaults();
-        let sol = solve(&Rules::default());
-        let k = sol.keys(1, false, false);
+        let r = Rules::default();
+        let k = solve(&r).keys(1, &r);
         let lines = notice_lines(Lang::En, &b, Some(&k), Some(&(d, k)), false);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines, ["\u{2190} \u{2190} Space", "4 keys, fewest 3:", "\u{2190} \u{2190} Space"]);
+        // The list has as many keys as the line says: the Arcade style's by the drop the player used.
+        let a = Rules { arcade: true, ..r }.settled();
+        let k = solve(&a).keys(0, &a);
+        let of = |moves, hard, soft| {
+            let d = Drill::judged(0, true, LockPresses { moves, hard, soft }, 1, true);
+            notice_lines(Lang::En, &b, None, Some(&(d, k)), false)
+        };
+        assert_eq!(of(2, 1, 1), ["4 keys, fewest 3:", "|\u{2190} Space \u{2193}"]);
+        for (moves, hard, soft) in [(2, 0, 1), (1, 0, 2), (2, 1, 0)] {
+            assert_eq!(of(moves, hard, soft), ["3 keys, fewest 2:", "|\u{2190} \u{2193}"]);
+        }
+        assert_eq!(of(1, 0, 1), ["Fewest keys"]);
+        // (soft drop twice on a piece a direction held from the last took there: no list is that short)
+        assert_eq!(of(0, 0, 2), ["2 keys, fewest 1"]);
+        let wrong = Drill { right_spot: false, ..d };
+        assert_eq!(notice_lines(Lang::En, &b, None, Some(&(wrong, k)), false)[0], "Wrong spot:");
     }
 }

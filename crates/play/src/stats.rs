@@ -2,6 +2,8 @@
 
 use game_core::{Micros, SECOND};
 
+use crate::finesse::Finesse;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Stats {
     pub time: Micros,
@@ -19,6 +21,9 @@ pub struct Stats {
     pub max_combo: u16,
     pub max_streak: u16,
     pub clean_boards: u32,
+    /// Finesse in every mode (DESIGN.md 7.14); None where it is not counted (the coach, a run suspended before it
+    /// was).
+    pub finesse: Option<Finesse>,
 }
 
 impl Stats {

@@ -1,10 +1,11 @@
 # Muertris
 
 A falling-block puzzle game for e-ink, with a Día de Muertos look: a Grimoire app package that runs on the
-Kindle Scribe, the Supernote and Grimoire's desktop builds. Eight modes (a line race, a level climb, a score
-attack, a calm mode, a dig race, an expert trial, survival and practice), records and replays, the handling
-settings competitive players expect (DAS, ARR, soft drop speed, lock delay, previews, hold, ghost on or off and
-its style), keyboard and controller bindings, and pure black-and-white play paced for the panel. No sound.
+Kindle Scribe, the Supernote and Grimoire's desktop builds. Nine modes (a line race, a level climb, a score
+attack, a calm mode, a dig race, an expert trial, survival, practice and Escuela, a coach for the fewest keys),
+finesse counted in every mode, a second control style (Arcade), records and replays, the handling settings
+competitive players expect (DAS, ARR, soft drop speed, lock delay, previews, hold, ghost on or off and its style),
+keyboard and controller bindings, and pure black-and-white play paced for the panel. No sound.
 
 The design is [docs/DESIGN.md](docs/DESIGN.md); the original plan is [docs/BRIEF.md](docs/BRIEF.md).
 

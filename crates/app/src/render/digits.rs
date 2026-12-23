@@ -1,4 +1,4 @@
-//! The app's own 1-bit pixel text (DESIGN.md 8.4): a 5 x 7 design grid for 0 to 9, `:` `.` `/` `-` `x` and the
+//! The app's own 1-bit pixel text (DESIGN.md 8.4): a 5 x 7 design grid for 0 to 9, `:` `.` `/` `-` `x` `%` and the
 //! capitals A to Z (with the acute, the tilde and the diaeresis of Spanish above them), merged into runs of
 //! rectangles as the ornaments are, so a number or a clear word that changes during play is pure black and white
 //! under a fast refresh (kit text has gray edges). The coach's key line (0.3.10) adds the four arrows and the
@@ -130,6 +130,8 @@ static DOT: Glyph = narrow([b".....", b".....", b".....", b".....", b".....", b"
 static SLASH: Glyph = g([b"....#", b"....#", b"...#.", b"..#..", b".#...", b"#....", b"#...."]);
 static DASH: Glyph = g([b".....", b".....", b".....", b"#####", b".....", b".....", b"....."]);
 static TIMES: Glyph = g([b".....", b".....", b"#...#", b".#.#.", b"..#..", b".#.#.", b"#...#"]);
+// (finesse's clean percent, 0.3.11)
+static PERCENT: Glyph = g([b"##..#", b"##..#", b"...#.", b"..#..", b".#...", b"#..##", b"#..##"]);
 static SPACE: Glyph = narrow([b".....", b".....", b".....", b".....", b".....", b".....", b"....."]);
 static ARROW_LEFT: Glyph = g([b".....", b"..#..", b".#...", b"#####", b".#...", b"..#..", b"....."]);
 static ARROW_RIGHT: Glyph = g([b".....", b"..#..", b"...#.", b"#####", b"...#.", b"..#..", b"....."]);
@@ -157,6 +159,7 @@ fn glyph(c: u8) -> &'static Glyph {
         b'/' => &SLASH,
         b'-' => &DASH,
         b'x' => &TIMES,
+        b'%' => &PERCENT,
         b'A'..=b'Z' => &LETTERS[(c - b'A') as usize],
         LEFT_ARROW => &ARROW_LEFT,
         RIGHT_ARROW => &ARROW_RIGHT,
@@ -326,11 +329,13 @@ mod tests {
     #[test]
     fn digits_are_pure_and_few() {
         let mut h = RecHost::new(2000, 200);
-        let w = draw(&mut h, b"0123456789:./-x", 0, 0, 4, 0);
-        assert_eq!(w, width(b"0123456789:./-x") * 4);
+        let w = draw(&mut h, b"0123456789:./-x%", 0, 0, 4, 0);
+        assert_eq!(w, width(b"0123456789:./-x%") * 4);
         assert!(h.commands.iter().all(|c| matches!(c, Cmd::FillRect { gray: 0, .. })));
         // (the runs merge: about five rectangles a glyph)
-        assert!(h.commands.len() <= 15 * 7, "{}", h.commands.len());
+        assert!(h.commands.len() <= 16 * 7, "{}", h.commands.len());
+        // (finesse's widest, "99% 99999", in the nine glyphs the statistics column holds)
+        assert!(width(b"99% 99999") < 9 * 6);
         for d in DIGITS.iter().chain(LETTERS.iter()) {
             assert!(d.art.iter().all(|r| r.iter().all(|&b| b == b'#' || b == b'.')));
         }

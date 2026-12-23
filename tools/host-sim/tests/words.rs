@@ -59,6 +59,8 @@ const ALLOWED: [(&str, &str, usize); 6] = [
 
 const SKIPPED: &str = "docs/LEGAL.md";
 const EM_DASH: char = '\u{2014}';
+/// How a bracket the check refuses begins (ROT13 too).
+const BRACKET: &str = "[nabgure";
 
 fn rot13(s: &str) -> String {
     s.chars()
@@ -215,6 +217,9 @@ fn check(name: &str, text: &str, allowances: bool) -> Vec<String> {
     for (k, _) in text.match_indices(EM_DASH) {
         found.push(format!("{name}:{}: an em dash", line_of(text, k)));
     }
+    for (k, _) in lower.match_indices(&rot13(BRACKET)) {
+        found.push(format!("{name}:{}: a bracket the check refuses", line_of(text, k)));
+    }
     found
 }
 
@@ -291,6 +296,8 @@ fn words_are_found_as_listed() {
     // A part of a word, anywhere.
     assert_eq!(found("Grgen", "grge", Match::Part), 1);
     assert_eq!(check("a.md", "one \u{2014} two\n\u{2014}", true), ["a.md:1: an em dash", "a.md:2: an em dash"]);
+    let quote = rot13("> bar\n> gjb [Nabgure guvat]");
+    assert_eq!(check("a.md", &quote, true), ["a.md:2: a bracket the check refuses"]);
     // An allowance holds its count exactly: a use more is found, as is one fewer.
     let once = "Znenguba, fcevag, hygen, mra, onpx-gb-onpx, cresrpg pyrne. ";
     let twice = once.repeat(2);

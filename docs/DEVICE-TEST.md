@@ -64,6 +64,10 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
       Enter sets it); then a run at that DAS: no tap slides, no slam when changing direction. Taps of Left and
       Right made on the meter show small (in ms, the newest eight) and change nothing offered; Clear the taps
       empties them; Esc goes back to Handling.
+- [ ] The Tap meter with a run whose keys were read ten times a second (0.3.14): "Saved runs left out: N. Their keys
+      reached the game late and in groups, so how long each tap lasted is not known.", no "Set DAS to" while no other
+      run is saved, and with one, a DAS from its taps alone. On a device whose keyboard is read as its keys come, the
+      line is not there.
 - [ ] On the desktop (Grimoire answering its display's frame): play moves as smoothly as the display refreshes,
       whatever Screen pace says; no pulse mark under the stats; Screen clean never pauses play; menus show their
       shading at once.
@@ -74,9 +78,6 @@ With Settings > Shortcuts **on** (on a Kindle, Grimoire reads a keyboard or a co
 - [ ] A direction pressed during the countdown or an entry delay and still held as the piece appears moves it one
       column as it appears (then to the wall once DAS is past); one let go before the piece appears moves
       nothing.
-- [ ] Settings > Handling > Control style, Arcade: the hard drop key takes the piece down without locking (it
-      can still slide and turn), soft drop on a resting piece locks it, and soft drop held locks each piece as it
-      lands. Standard: as before.
 - [ ] A key held down does not move the piece faster than DAS and ARR say, on every keyboard tried (a host that
       passed the system's key repeat on would show here as a column a repeat).
 
@@ -135,6 +136,14 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
       it is not played).
 - [ ] The pulse marks (small squares low in the left column) change while nothing else does, and the panel
       never cleans in the middle of play.
+- [ ] On a Grimoire that holds the clean (0.3.14; kit metric 53 answers 1, DESIGN.md 8.5 rule 5): the marks stand still
+      after the first half second of a run and after each pause. Turn Settings > Looks > Time off, let a piece hang still for
+      five seconds: nothing flashes, and the next key shows at once. Then a minute of play with no pause: no flash of
+      the board, and no key slower than the ones before it.
+- [ ] The same, for a run of more than six minutes with no pause and no rest: nothing flashes at any time.
+- [ ] The same Grimoire at Screen pace 200: a direction held shows the piece at the wall as soon as the slide comes,
+      as at 100. At 100, as before.
+- [ ] The same Grimoire with Keep the board fast off: the board is cleaned while a piece hangs still, as before.
 - [ ] The well has no background (0.3.0's finish). Start a run with Settings > Looks > Grid on Lines, then Dots,
       then None: for the second before the first piece the well is bare (only the grid's lines or dots; Next
       shows the coming pieces and TIME reads 0:00), with no mark in its middle; when the first piece comes, nothing
@@ -196,7 +205,10 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
 - [ ] Garbage rows (Cripta) read apart from the pieces in every skin.
 - [ ] Ghost styles (Outline, Dots, Corners) and grids (None, Dots, Lines).
 - [ ] Light on dark (Settings > Looks): play, pause card, the end banner.
-- [ ] Both field heights (22 and 24 rows).
+- [ ] Both field heights (22 and 24 rows; 0.3.11: Settings > Rules > Field height offers these two, 22 first).
+- [ ] The height carried over (0.3.11, engine 7). Installed over 0.3.10 with Field height at 20 rows, the setting
+      reads 22 rows and a new run shows 22 rows; at 24 it stays 24. A replay kept from 0.3.9 or 0.3.10 at 20 rows
+      still plays back on its 20 rows to its end.
 - [ ] Landscape on the Scribe: the board, hold, next and stats all fit, nothing overlaps the pause mark.
 
 ## Modes, records, replays
@@ -207,6 +219,42 @@ Play a few minutes at each pace (Settings > Screen > Pace) on the Scribe and on 
 - [ ] The record shows on Records with its date; Watch replay plays the run back as it was.
 - [ ] Changing a rule (Settings > Rules) moves the next record to the custom board, and the intro page says so.
 - [ ] Spanish (Settings > General > Language): every screen reads in Spanish.
+
+## The Arcade style (0.3.13)
+
+Settings > Handling > Control style, Arcade. On the Manta and the Kindle Scribe, with a keyboard, then a controller,
+Vigilia first, with the DAS, ARR and soft drop you play the Standard style with.
+- [ ] **It is as fast as Standard.** The pieces slide, fall and follow each other exactly as they do in the Standard
+      style. Change DAS, ARR, the soft drop factor and the lock delay with Arcade chosen: the next run has each.
+- [ ] **The drop key, then soft drop.** Hard drop takes the piece to the floor and does not lock it; it can still
+      slide and turn there. Soft drop on it locks it at once. Held, the drop key keeps the piece down when it slides
+      off a ledge. Both work while a direction is held.
+- [ ] Soft drop held falls at your soft drop speed, locks the piece as it lands, and goes on to the next one. Does that
+      ever cost a piece you did not mean to drop? If so, at which level and soft drop factor?
+- [ ] With the soft drop factor at Instant, soft drop held locks one piece; the next goes to the floor and does not
+      lock until soft drop is let go or pressed again (or its lock delay runs out). The same in Catrina, and wherever a
+      piece is on the stack within a tenth of a second: in Vigilia at 20 x from level 9, sooner over a high stack. A
+      normal tap of soft drop locks one piece everywhere.
+- [ ] **The turns.** T, J, L, S and Z enter with their flat side up; a turn on the floor never lifts a piece. The 180
+      key turns left, as Rotate left does. By a wall or the stack a turn moves the piece one column at most, right
+      before left, never up or down.
+- [ ] Next and Hold show the T, the J and the L with the flat side up, as they enter.
+- [ ] Settings > Rules: 180 rotation and Kicks read as words with "(Arcade)" and cannot be changed; every other row can,
+      and the Tap meter is there on Handling. Back in the Standard style the two are what they were.
+- [ ] The intro says "Arcade rules: records go to the Arcade board"; the results the same; Records has Standard,
+      Arcade and Custom. A changed DAS does not make an Arcade run custom; a changed lock delay, or Previews at 3, does.
+- [ ] Finesse counts in the Arcade style too: the drop key then soft drop is clean, and so is soft drop alone.
+- [ ] Late in a climb, in either style, pieces with too little time for their fewest keys are not judged: the count
+      stands still from about level 17, sooner over a high stack. The results say of how many pieces the percent is
+      ("finesse 97% of 180").
+- [ ] The Tap meter reads the taps of Arcade runs as well.
+- [ ] Leave the app in the middle of an Arcade run and come back: Continue goes on as it was. An Arcade run left by
+      0.3.11 goes on in its old way, with no finesse shown; one left by 0.3.12 is gone, in either style.
+- [ ] Watch replay plays an Arcade run back as it was; one kept from 0.3.11 plays back in its old way. Records made
+      with 0.3.12 are still listed, gray, with no replay to watch.
+- [ ] Taller, in both styles: hold soft drop as a piece comes in, let go, then undo: the piece stands at the top and
+      falls by itself only as the gravity has it.
+- [ ] Standard: as before in everything.
 
 ## The finesse coach (Escuela, 0.3.10)
 
@@ -223,8 +271,10 @@ On the Kindle Scribe (portrait and landscape, a keyboard, then a controller) and
 - [ ] Hold a direction to the wall for a "|" key: it counts as one key. Press two keys at once: they count as two.
 - [ ] On a controller: the keys shown turn to the controller's names (D-pad arrows, East, South, West) after its
       first key, and back to the keyboard's after a key there.
-- [ ] Settings > Rules > Rotate 180 off, then on: a flipped T drill shows two turns, then one. Settings > Handling >
-      Control style Arcade: every drill ends with the drop then soft drop ("Space ↓"), one key more.
+- [ ] Settings > Rules > Rotate 180 off, then on: a flipped T drill shows two turns, then one.
+- [ ] Control style Arcade: every drill ends with the drop key then soft drop ("Space ↓"), one key more;
+      soft drop held alone is as right. The program starts from drill 1: the style keeps its own book, and back in
+      the Standard style the program is where it was.
 - [ ] The key line and the result line stay in their place outside the well; between drills only the piece and
       the outline change in the well, with no flash and no trace of the last outline.
 - [ ] Pause, Quit to menu: the intro's line moves on ("from drill 9/162" after eight drills). Leave the app in

@@ -124,9 +124,11 @@ pub struct HostModel {
     /// What input passes refreshed fast since it was last taken (`KitInput::worn`). The simulator's contacts are
     /// taps, never held across a tick, so input passes are Ui and this only joins `worn` at once.
     pub input_worn: Rect,
-    /// What the fast refreshes covered and when the last of them (or the last chained pass that changed nothing)
-    /// was: owed one Clean a pause later.
-    pub worn: Option<(Rect, u64)>,
+    /// What the fast refreshes covered: owed one Clean.
+    pub worn: Option<Worn>,
+    /// The app goes on (`AppRun::going`), on a Grimoire that holds the clean: a pass of its was refreshed fast, and at
+    /// the end of every iteration since, its next was due within the pause.
+    pub going: bool,
     /// When a requested pass last refreshed something, or the app last sent a fast refresh.
     pub quick_at: Option<u64>,
     /// The part of the screen to refresh at the end of this loop iteration, and the strongest mode asked for it.
@@ -135,6 +137,35 @@ pub struct HostModel {
     pub ui_since_full: u32,
     /// The pen near the screen (the status corner busy): the longer pause.
     pub pen_near: bool,
+    /// Which Grimoire this is.
+    pub grimoire: Grimoire,
+}
+
+/// What fast refreshes left for one Clean (`Worn`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Worn {
+    /// What they covered.
+    pub rect: Rect,
+    /// When the last of them was, or what held the clean back since: the pause runs from here.
+    pub at: u64,
+}
+
+/// How long a Grimoire that holds the clean holds it while nothing changes (`HOLDS_CLEAN_STILL_MS`).
+pub const HOLDS_STILL_MS: u64 = 10_000;
+
+/// The Grimoires whose loops differ for a game, each with what the ones before it do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Grimoire {
+    /// Before 2.5.0: a key's pass is refreshed Ui, and a requested pass does not wait for the panel.
+    #[default]
+    Older,
+    /// 2.5.0: a key's pass is refreshed Fast while the app animates (`KEYS_FAST` answers 1, #520), and a requested
+    /// pass waits, as a key's does, while the last fast refresh shows (#567).
+    KeysFast,
+    /// One whose `HOLDS_CLEAN` answers 1 (#651, as at `23a2c15d`): the clean waits while the app's next pass is due
+    /// within the pause, whether the passes change anything or not, until nothing has changed for
+    /// `HOLDS_STILL_MS`.
+    HoldsClean,
 }
 
 impl HostModel {
@@ -185,43 +216,64 @@ impl HostModel {
             self.input_worn = self.input_worn.union(changed);
             if !changed.is_empty() {
                 self.quick_at = Some(now);
+                self.going = self.grimoire >= Grimoire::HoldsClean;
             }
+        }
+    }
+
+    /// Whether an app that goes on holds the clean of what it refreshed fast (`apphost_holds_clean`).
+    fn holds_clean(&self, now: u64) -> bool {
+        let within = |at: Option<u64>, ms: u64| at.is_some_and(|at| now.saturating_sub(at) < ms);
+        self.going && within(self.quick_at, HOLDS_STILL_MS)
+    }
+
+    /// Whether the app animates at `now` (`apphost_animating`): a fast refresh within the pause, or a clean owed.
+    pub fn animating(&self, now: u64) -> bool {
+        self.requested_mode(now).0 == Mode::Fast
+    }
+
+    /// The clean owed waits for the pause again from `now` (`apphost_hold_clean`).
+    pub fn hold_clean(&mut self, now: u64) {
+        if let Some(w) = self.worn.as_mut() {
+            w.at = now;
         }
     }
 
     /// The mode of a requested pass at `now`, and whether it is chained to the last (`apphost_tick`).
     pub fn requested_mode(&self, now: u64) -> (Mode, bool) {
         let chained = self.quick_at.is_some_and(|at| now.saturating_sub(at) < self.pause());
-        let rested = self.worn.is_none() && self.input_worn.is_empty() && !chained;
+        let rested = self.worn.is_none() && self.input_worn.is_empty() && !chained && !self.going;
         (if rested { Mode::Ui } else { Mode::Fast }, chained)
     }
 
     /// After a requested pass in `mode` that changed `changed`: a change moves `quick_at`; a chained pass that
-    /// changed nothing holds the owed clean back.
+    /// changed nothing holds the owed clean back, and so does any of an app that goes on.
     pub fn after_requested(&mut self, changed: Rect, mode: Mode, chained: bool, now: u64) {
         self.refreshed(changed, mode, now);
         if !changed.is_empty() {
             self.quick_at = Some(now);
-        } else if chained {
-            if let Some((w, _)) = self.worn {
-                self.worn = Some((w, now));
-            }
+        } else if chained || self.holds_clean(now) {
+            self.hold_clean(now);
         }
     }
 
     /// Once no contact is down, what input and requested passes refreshed fast joins what is owed the clean
-    /// (`take_worn`), and the clean goes out a pause after the last of them (`apphost_wear_tick`).
-    pub fn wear(&mut self, now: u64, screen: Rect) {
+    /// (`take_worn`), and the clean goes out a pause after the last of them (`apphost_wear_tick`). `next_in`: in
+    /// how many ms the app's next requested pass is due, if it asked for one: an app on a Grimoire that holds the
+    /// clean goes on while that is within the pause.
+    pub fn wear(&mut self, now: u64, screen: Rect, next_in: Option<u64>) {
         if !self.input_worn.is_empty() {
-            let was = self.worn.map_or(Rect::EMPTY, |(w, _)| w);
-            self.worn = Some((was.union(std::mem::replace(&mut self.input_worn, Rect::EMPTY)), now));
+            let was = self.worn.map_or(Rect::EMPTY, |w| w.rect);
+            let rect = was.union(std::mem::replace(&mut self.input_worn, Rect::EMPTY));
+            self.worn = Some(Worn { rect, at: now });
         }
-        let Some((worn, at)) = self.worn else { return };
-        if self.owed || now.saturating_sub(at) < self.pause() {
+        self.going &= next_in.is_some_and(|ms| ms < self.pause());
+        let Some(worn) = self.worn else { return };
+        if self.owed || now.saturating_sub(worn.at) < self.pause() || self.holds_clean(now) {
             return;
         }
         self.worn = None;
-        self.invalidate(worn, Mode::Clean, screen);
+        self.invalidate(worn.rect, Mode::Clean, screen);
     }
 }
 
@@ -248,6 +300,42 @@ mod tests {
         assert_eq!((e.rect, e.start), (SCREEN, d.end));
         assert!(p.fast_busy(d.end - 1));
         assert!(!p.fast_busy(d.end));
+    }
+
+    /// A Grimoire that holds the clean, asked for a pass every 100 ms: it holds it until 10 s after the last change,
+    /// however long the app goes on, and a request past its pause lets it go at once.
+    #[test]
+    fn the_clean_is_held_only_so_long() {
+        let part = Rect::new(0, 0, 10, 10);
+        // When the clean goes out, the passes changing something every `every` ms, and one asking for `long` at 2 s.
+        let clean_at = |grimoire, every: u64, long: u64| {
+            let mut h = HostModel { grimoire, ..Default::default() };
+            let mut p = Panel::new(SCREEN);
+            let mut now = 0;
+            while now < 1_800_000 {
+                let (mode, chained) = h.requested_mode(now);
+                let changed = if now < 200 || now % every == 0 { part } else { Rect::EMPTY };
+                h.invalidate(changed, mode, SCREEN);
+                h.after_requested(changed, mode, chained, now);
+                let next = if now == 2_000 { long } else { 100 };
+                for t in (now..now + next).step_by(20) {
+                    h.wear(t, SCREEN, Some(now + next - t));
+                    if h.flush(&mut p, t).is_some_and(|r| r.mode == Mode::Clean) {
+                        return Some(t);
+                    }
+                }
+                now += next;
+            }
+            None
+        };
+        let holds = Grimoire::HoldsClean;
+        assert!((10_000..10_500).contains(&clean_at(holds, u64::MAX, 100).unwrap()));
+        assert_eq!(clean_at(holds, 500, 100), None, "half an hour with a change every half second");
+        assert_eq!(clean_at(holds, 9_000, 100), None, "and one with a change every nine seconds");
+        assert_eq!(clean_at(holds, 100, 100), None, "changing all the time");
+        assert!((2_150..2_200).contains(&clean_at(holds, 3_000, 180).unwrap()));
+        // (one before it cleans at the first pause)
+        assert!(clean_at(Grimoire::KeysFast, 500, 100).unwrap() < 500);
     }
 
     #[test]
