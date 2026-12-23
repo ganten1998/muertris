@@ -1179,20 +1179,21 @@ fn worst_shots(rows: u8, stat_lines: usize) -> Shots {
     s
 }
 
-/// The heaviest play pass there is, at every body size and both well heights, both inks, in every skin and grid.
+/// The heaviest play pass there is, at every body size and every well height, both inks, in every skin and grid.
 #[test]
 fn the_worst_play_pass_is_within_budget_everywhere() {
     let mut worst = (0usize, 0u64);
     for (w, h) in BODIES {
         for (skin, grid, ghost, invert) in [(3, 1, 1, false), (3, 2, 2, true), (2, 1, 0, false), (0, 2, 1, true)] {
-            for rows in [22u8, 24] {
+            for rows in [20u8, 22, 24] {
                 let mut settings = Settings::defaults();
                 settings.set(SettingId::Skin, skin);
                 settings.set(SettingId::Grid, grid);
                 settings.set(SettingId::GhostStyle, ghost);
                 settings.set(SettingId::Invert, invert as u32);
                 settings.set(SettingId::Previews, 6);
-                settings.set(SettingId::FieldHeight, u32::from(rows == 24));
+                // (the height setting's choices: 20, 24 and 22 rows)
+                settings.set(SettingId::FieldHeight, [0, 2, 1][usize::from(rows - 20) / 2]);
                 let start = Start { mode: ModeId::Catrina, variant: 0, seed: 7, settings, countdown: true };
                 let mut run = Run::new(Driver::Live(Box::new(Session::new(start))), 0, 0);
                 let mut host = RecHost::new(w, h);

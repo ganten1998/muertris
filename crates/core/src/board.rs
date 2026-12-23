@@ -6,7 +6,7 @@ pub const COLS: usize = 10;
 pub const ROWS: usize = 40;
 pub const VISIBLE_MIN: u8 = 20;
 pub const VISIBLE_MAX: u8 = 24;
-pub const VISIBLE_DEFAULT: u8 = 22;
+pub const VISIBLE_DEFAULT: u8 = 20;
 
 /// A set of board rows: bit y is row y (row 0 at the bottom).
 pub type RowMask = u64;

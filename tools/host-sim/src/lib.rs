@@ -611,8 +611,15 @@ impl Sim {
         }
         let f = self.instance.get_typed_func::<P, R>(&self.store, export).ok()?;
         self.begin();
+        let wall = std::time::Instant::now();
         let called = f.call(&mut self.store, params).map(result);
+        let us = wall.elapsed().as_micros();
         let r = self.end(export, called);
+        // (HOST_SIM_WALL=1: what the call took on this machine, the module's run and its imports, for a device's
+        // own numbers: `wall export fuel commands microseconds`)
+        if std::env::var_os("HOST_SIM_WALL").is_some() {
+            eprintln!("wall {export} {} {} {us}", r.fuel, r.commands);
+        }
         if r.error.is_none() {
             self.save();
         }
@@ -659,8 +666,13 @@ impl Sim {
             return r;
         };
         self.begin();
+        let wall = std::time::Instant::now();
         let called = f.call(&mut self.store, (body.w, body.h, 1000, elapsed)).map(|_| None);
+        let us = wall.elapsed().as_micros();
         let r = self.end("app_draw", called);
+        if std::env::var_os("HOST_SIM_WALL").is_some() {
+            eprintln!("wall app_draw {} {} {us}", r.fuel, r.commands);
+        }
         if r.error.is_some() {
             return r;
         }
@@ -674,7 +686,11 @@ impl Sim {
             .filter_map(|(id, r)| geom::in_body((body.w, body.h), r).map(|r| (id, r.intersect(local))))
             .collect();
         self.status = std::mem::take(&mut st.status);
+        let wall = std::time::Instant::now();
         self.texts = render::render(&mut self.screen, body, commands);
+        if std::env::var_os("HOST_SIM_WALL").is_some() {
+            eprintln!("wall render 0 0 {}", wall.elapsed().as_micros());
+        }
         r
     }
 

@@ -9,7 +9,7 @@ use game_core::{
 };
 
 fn rules(spins: SpinRule) -> Rules {
-    Rules { spins, ..Rules::default() }
+    Rules { spins, ..std_rules() }
 }
 
 /// The lock report of the one hard drop at the end of `steps`.
@@ -91,7 +91,7 @@ fn three_corners_without_both_front_ones_is_a_mini_twist() {
         Command::HardDrop,
     ];
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], b.clone(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], b.clone(), &mut log);
     for (i, &c) in steps[..3].iter().enumerate() {
         assert!(cmd(&mut g, ms(i as u64 + 1), c, &mut log));
     }
@@ -119,7 +119,7 @@ fn the_last_kick_makes_a_mini_twist_a_full_one() {
     let steps =
         [Command::Shift(Dir::Left), DOWN, Command::Shift(Dir::Left), Command::Rotate(Turn::Cw), Command::HardDrop];
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], b.clone(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], b.clone(), &mut log);
     for (i, &c) in steps[..3].iter().enumerate() {
         assert!(cmd(&mut g, ms(i as u64 + 1), c, &mut log));
     }
@@ -146,11 +146,11 @@ fn a_fall_after_the_turn_is_no_twist() {
     // (turned in place last: a mini twist)
     let turned =
         [Command::Rotate(Turn::Cw), DOWN, Command::Rotate(Turn::Ccw), Command::Rotate(Turn::Cw), Command::HardDrop];
-    let (r, _) = play(Rules::default(), &[Piece::T], &b, &turned);
+    let (r, _) = play(std_rules(), &[Piece::T], &b, &turned);
     assert_eq!((r.spin, r.hard_rows), (Spin::Mini, 0));
     // (a shift that fails is no action: still a mini twist)
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], b.clone(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], b.clone(), &mut log);
     for (i, &c) in turned[..4].iter().enumerate() {
         assert!(cmd(&mut g, ms(i as u64 + 1), c, &mut log));
     }
@@ -159,10 +159,10 @@ fn a_fall_after_the_turn_is_no_twist() {
     cmd(&mut g, ms(12), Command::HardDrop, &mut log);
     assert_eq!(log.locks()[0].spin, Spin::Mini);
     // (turned in the air, then hard dropped some rows: the drop is the last action)
-    let (r, _) = play(Rules::default(), &[Piece::T], &b, &[Command::Rotate(Turn::Cw), Command::HardDrop]);
+    let (r, _) = play(std_rules(), &[Piece::T], &b, &[Command::Rotate(Turn::Cw), Command::HardDrop]);
     assert_eq!((r.spin, r.hard_rows), (Spin::None, 20));
     // (turned in the air, then soft dropped: the same)
-    let (r, _) = play(Rules::default(), &[Piece::T], &b, &[Command::Rotate(Turn::Cw), DOWN, Command::HardDrop]);
+    let (r, _) = play(std_rules(), &[Piece::T], &b, &[Command::Rotate(Turn::Cw), DOWN, Command::HardDrop]);
     assert_eq!((r.spin, r.hard_rows), (Spin::None, 0));
 }
 
@@ -197,7 +197,7 @@ fn clears_in_a_row_build_a_combo_and_a_lock_without_one_ends_it() {
     // the O at the left wall, the I in the middle, the T pointing down at the right wall.
     let b = board(&["..########", "..########", "###....###", "#######...", "########.#"]);
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::O, Piece::I, Piece::T], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::O, Piece::I, Piece::T], b, &mut log);
     let mut t = 0;
     let mut go = |g: &mut game_core::Game, steps: &[Command], log: &mut Log| {
         for &c in steps {
@@ -224,7 +224,7 @@ fn difficult_clears_in_a_row_build_a_streak() {
     // A twist double in the left of the stack, then a quad down column 9 once the twist has opened it.
     let b = board(&["...######.", "#...######", "##.#######", "#########.", "#########.", "#########.", "#########."]);
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T, Piece::I], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T, Piece::I], b, &mut log);
     for (i, &c) in INTO_DOUBLE.iter().enumerate() {
         assert!(cmd(&mut g, ms(10 * i as u64 + 10), c, &mut log));
     }
@@ -247,7 +247,7 @@ fn difficult_clears_in_a_row_build_a_streak() {
 fn an_easy_clear_ends_the_streak() {
     let b = board(&["...#####..", "#...######", "##.#######", "########..", "########.."]);
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T, Piece::O], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T, Piece::O], b, &mut log);
     for (i, &c) in INTO_DOUBLE.iter().enumerate() {
         assert!(cmd(&mut g, ms(10 * i as u64 + 10), c, &mut log));
     }
@@ -263,12 +263,12 @@ fn an_easy_clear_ends_the_streak() {
 fn a_quad_that_empties_the_board_is_a_clean_board() {
     let b = board(&["#########.", "#########.", "#########.", "#########."]);
     let steps = [Command::Rotate(Turn::Cw), Command::ShiftToWall(Dir::Right), Command::HardDrop];
-    let (r, after) = play(Rules::default(), &[Piece::I], &b, &steps);
+    let (r, after) = play(std_rules(), &[Piece::I], &b, &steps);
     assert_eq!((r.lines, r.cleared, r.streak, r.streak_bonus, r.clean_board), (4, 0b1111, 1, false, true));
     assert!(after.is_empty());
     // (the same quad with a block left above is not)
     let b = board(&["#.........", "#########.", "#########.", "#########.", "#########."]);
-    let (r, _) = play(Rules::default(), &[Piece::I], &b, &steps);
+    let (r, _) = play(std_rules(), &[Piece::I], &b, &steps);
     assert_eq!((r.lines, r.clean_board), (4, false));
 }
 
@@ -278,7 +278,7 @@ fn a_quad_that_empties_the_board_is_a_clean_board() {
 fn garbage_comes_in_from_the_bottom_and_the_piece_rides_up() {
     let mut log = Log::default();
     let b = board(&["T........."]);
-    let mut g = game(Rules::default(), Timing::default(), &[Piece::L], b, &mut log);
+    let mut g = game(std_rules(), Timing::default(), &[Piece::L], b, &mut log);
     // (moved down two rows first, so the ride stays under the rows over the field)
     let (x, y) = entered(Piece::L);
     cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Factor(40))), &mut log);
@@ -303,7 +303,7 @@ fn garbage_comes_in_from_the_bottom_and_the_piece_rides_up() {
 #[test]
 fn garbage_lifts_a_piece_no_higher_than_the_rows_over_the_field() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], Board::new(), &mut log);
     let (x, y) = entered(Piece::T);
     // (the T's flat side in row 21, its point in row 22: one row more puts the point in row 23, the last there is)
     g.add_garbage(ms(10), &[0], &mut log);
@@ -328,7 +328,7 @@ fn garbage_lifts_a_piece_no_higher_than_the_rows_over_the_field() {
 fn garbage_at_the_moment_a_piece_enters_goes_in_under_it() {
     let b = board(&["#########.", "#########."]);
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::I, Piece::T], b, &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I, Piece::T], b, &mut log);
     assert!(cmd(&mut g, ms(10), Command::Rotate(Turn::Cw), &mut log));
     assert!(cmd(&mut g, ms(10), Command::ShiftToWall(Dir::Right), &mut log));
     assert!(cmd(&mut g, ms(10), Command::HardDrop, &mut log));
@@ -352,7 +352,7 @@ fn garbage_at_the_moment_a_piece_enters_goes_in_under_it() {
 fn garbage_at_the_moment_of_entry_lifts_a_piece_already_moved() {
     // (moved at that moment, the piece is the player's: it rides up as any piece in play does)
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], Board::new(), &mut log);
     let spawn = entered(Piece::T);
     assert!(cmd(&mut g, 0, Command::Shift(Dir::Left), &mut log));
     g.add_garbage(0, &[0], &mut log);
@@ -363,7 +363,7 @@ fn garbage_at_the_moment_of_entry_lifts_a_piece_already_moved() {
 fn garbage_at_the_moment_of_entry_under_the_fastest_fall_lands_the_piece_on_it() {
     let timing = Timing { gravity: game_core::Gravity::Instant, ..Timing::default() };
     let mut log = Log::default();
-    let mut g = game(Rules::default(), timing, &[Piece::O], Board::new(), &mut log);
+    let mut g = game(std_rules(), timing, &[Piece::O], Board::new(), &mut log);
     assert_eq!(g.active(), Some(at(Piece::O, Rot::Spawn, 4, 0)));
     log.take();
     g.add_garbage(0, &[0, 0, 0], &mut log);
@@ -379,7 +379,7 @@ fn garbage_at_the_moment_of_entry_that_fills_the_entry_place_is_a_block_out() {
     // the field (22 and 23).
     let rows: Vec<&str> = core::iter::repeat_n(".#########", 19).collect();
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], board(&rows), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], board(&rows), &mut log);
     assert!(g.active().is_some());
     log.take();
     g.add_garbage(0, &[0, 0, 0, 0], &mut log);
@@ -390,7 +390,7 @@ fn garbage_at_the_moment_of_entry_that_fills_the_entry_place_is_a_block_out() {
 #[test]
 fn a_grounded_piece_stays_grounded_as_garbage_comes_in() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), Timing::default(), &[Piece::J], Board::new(), &mut log);
+    let mut g = game(std_rules(), Timing::default(), &[Piece::J], Board::new(), &mut log);
     cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
     let due = g.lock_due();
     assert!(due.is_some());
@@ -407,7 +407,7 @@ fn a_piece_on_the_floor_over_the_new_hole_falls_again() {
     // An upright I stands on the floor in column 5; the new row's hole is right under it.
     for soft in [false, true] {
         let mut log = Log::default();
-        let mut g = game(Rules::default(), Timing::default(), &[Piece::I], Board::new(), &mut log);
+        let mut g = game(std_rules(), Timing::default(), &[Piece::I], Board::new(), &mut log);
         cmd(&mut g, ms(10), Command::Rotate(Turn::Cw), &mut log);
         cmd(&mut g, ms(10), Command::SoftDrop(Some(SoftDrop::Instant)), &mut log);
         assert_eq!(g.active(), Some(at(Piece::I, Rot::Right, 3, 0)));
@@ -441,12 +441,14 @@ fn garbage_that_comes_while_rows_wait_to_clear_comes_in_after_the_collapse() {
     let mut log = Log::default();
     let timing = Timing { clear_delay: ms(300), ..still() };
     // (a column of garbage at the left wall reaches row 38: pushed in before the collapse, two rows would take
-    // it past the top; after it, they fit)
+    // it past the top; after it, they fit. Engines 3 to 5's rules, whose stack may stand that high: entering
+    // above and locked out only wholly above, it may not stand past the rows over the field,
+    // `garbage_that_lifts_the_stack_past_the_rows_over_the_field_is_a_pushed_out`)
     let mut rows = vec!["#........."; 38];
     rows.push("###....###");
     let b = board(&rows);
     assert_eq!(b.height(), 39);
-    let mut g = game(Rules::default(), timing, &[Piece::I, Piece::O], b, &mut log);
+    let mut g = game(any_cell(), timing, &[Piece::I, Piece::O], b, &mut log);
     cmd(&mut g, ms(10), Command::HardDrop, &mut log);
     assert_eq!((g.phase(), g.clearing()), (Phase::Clearing, 1));
     log.take();
@@ -469,7 +471,7 @@ fn garbage_that_comes_while_rows_wait_to_clear_comes_in_after_the_collapse() {
 #[test]
 fn garbage_cleared_counts_the_rubble_rows_a_lock_clears() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::I], board(&["###....###"]), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I], board(&["###....###"]), &mut log);
     log.take();
     // (no holes, no rows, no event)
     g.add_garbage(ms(1), &[], &mut log);
@@ -478,7 +480,7 @@ fn garbage_cleared_counts_the_rubble_rows_a_lock_clears() {
     let r = log.locks()[0];
     assert_eq!((r.lines, r.garbage_cleared), (1, 1));
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::I], board(&["IIIIII...."]), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::I], board(&["IIIIII...."]), &mut log);
     cmd(&mut g, ms(10), Command::ShiftToWall(Dir::Right), &mut log);
     cmd(&mut g, ms(20), Command::HardDrop, &mut log);
     let r = log.locks()[0];
@@ -488,7 +490,7 @@ fn garbage_cleared_counts_the_rubble_rows_a_lock_clears() {
 #[test]
 fn garbage_after_the_game_ends_does_nothing() {
     let mut log = Log::default();
-    let mut g = game(Rules::default(), still(), &[Piece::T], Board::new(), &mut log);
+    let mut g = game(std_rules(), still(), &[Piece::T], Board::new(), &mut log);
     // (the T held at the top of what is shown, the stack comes up to it and on into it)
     g.add_garbage(ms(10), &[0; 23], &mut log);
     assert_eq!(g.phase(), Phase::Over(TopOut::PushedOut));

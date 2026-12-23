@@ -52,7 +52,7 @@ pub enum SpinRule {
 /// What stays fixed for a whole game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rules {
-    /// VISIBLE_MIN..=VISIBLE_MAX, default 22.
+    /// VISIBLE_MIN..=VISIBLE_MAX, default 20.
     pub visible_rows: u8,
     pub kicks: Kicks,
     /// 180 rotation allowed.
@@ -68,6 +68,11 @@ pub struct Rules {
     /// Top outs): every new game. Off: the rule before it (a piece entered in the top visible rows, and a lock was
     /// a lock out only wholly above them), kept for the replays and suspended runs of engine 2.
     pub enter_above: bool,
+    /// With `enter_above`: a lock ends the game only when the whole piece lies above the field once its full rows
+    /// have gone (0.3.9, engine 6; DESIGN.md 5.2, Top outs): every new game. A lock that leaves only some of its cells
+    /// above plays on, those cells in the rows over the field, and rubble that pushes any of the stack past those
+    /// rows ends the game. Off: any cell above ends it (engines 3 to 5).
+    pub whole_lock_out: bool,
 }
 
 impl Default for Rules {
@@ -82,6 +87,7 @@ impl Default for Rules {
             randomizer: Randomizer::Bag7,
             spins: SpinRule::TPiece,
             enter_above: true,
+            whole_lock_out: true,
         }
     }
 }
@@ -158,10 +164,12 @@ pub struct HeldInput {
 pub enum TopOut {
     /// The next piece had no room to enter.
     BlockOut,
-    /// A piece locked with a cell still above the visible rows once its full rows had gone (`Rules::enter_above`);
-    /// under the old rule, a piece locked wholly above them and cleared nothing.
+    /// A piece locked wholly above the visible rows once its full rows had gone (`Rules::whole_lock_out`); with
+    /// a cell still above them (`Rules::enter_above`, engines 3 to 5); under the old rule, a piece locked wholly above
+    /// them and cleared nothing.
     LockOut,
-    /// Garbage pushed the stack, or the piece, past the top.
+    /// Garbage pushed the stack, or the piece, past the top (`Rules::whole_lock_out`: the stack past the rows over
+    /// the field).
     PushedOut,
 }
 
@@ -249,8 +257,12 @@ impl Sink for () {
     fn event(&mut self, _: &Event) {}
 }
 
-/// The version byte of `encode`'s snapshot of a game whose pieces enter above the field (`Rules::enter_above`).
-const SNAPSHOT_VERSION: u8 = 3;
+/// The version byte of `encode`'s snapshot of a game whose pieces enter above the field and lock out only wholly
+/// above it (`Rules::whole_lock_out`, engine 6).
+const SNAPSHOT_VERSION: u8 = 4;
+/// The version byte of a game whose pieces enter above the field and lock out with any cell above it (engines 3 to
+/// 5): their snapshot byte for byte, so their replays verify as they were recorded.
+const SNAPSHOT_ANY_CELL: u8 = 3;
 /// The version byte of a game under the old entry rule: the snapshot of engine 2, byte for byte, so the digests its
 /// replays end on are the same and they verify as they were recorded. (The version byte is the rule: the two
 /// layouts are otherwise one.)
@@ -342,7 +354,12 @@ impl Game {
     /// The same with a board the caller prepared (the dig mode's rubble, practice).
     pub fn with_board(rules: Rules, timing: Timing, seed: u64, start: Micros, board: Board) -> Game {
         // (a field outside the range would put the entry places off the board, or in a snapshot decode refuses)
-        let rules = Rules { visible_rows: rules.visible_rows.clamp(VISIBLE_MIN, VISIBLE_MAX), ..rules };
+        // (the lock out of the whole piece is a rule of pieces that enter above the field: the old rule has its own)
+        let rules = Rules {
+            visible_rows: rules.visible_rows.clamp(VISIBLE_MIN, VISIBLE_MAX),
+            whole_lock_out: rules.whole_lock_out && rules.enter_above,
+            ..rules
+        };
         Game {
             rules,
             timing,
@@ -1087,12 +1104,17 @@ impl Game {
         };
         let v = self.rules.visible_rows as i8;
         let lock_out = if self.rules.enter_above {
-            // (a cell still above the field once the full rows have gone: a cell in a full row goes with it, the
-            // others come down a row for each full row under them)
-            a.cells().iter().any(|&(_, y)| {
-                let under = (full & ((1 as RowMask) << y).wrapping_sub(1)).count_ones() as i8;
-                full & ((1 as RowMask) << y) == 0 && y - under >= v
-            })
+            // (where its cells are once the full rows have gone: a cell in a full row goes with it, the others come
+            // down a row for each full row under them)
+            let mut left = a.cells().into_iter().filter(|&(_, y)| full & ((1 as RowMask) << y) == 0);
+            let above = |(_, y): (i8, i8)| y - (full & ((1 as RowMask) << y).wrapping_sub(1)).count_ones() as i8 >= v;
+            if self.rules.whole_lock_out {
+                // (wholly above: none of what is left of it inside the field, and something left)
+                let mut left = left.peekable();
+                left.peek().is_some() && left.all(above)
+            } else {
+                left.any(above)
+            }
         } else {
             lines == 0 && a.cells().iter().all(|&(_, y)| y >= v)
         };
@@ -1201,6 +1223,10 @@ impl Game {
     /// is never lifted out of sight: it stays where it is, and when the stack reaches it there it is pushed out.
     fn push_garbage_row(&mut self, hole: u8) -> bool {
         let mut ok = self.board.push_garbage_row(hole);
+        // (the stack, which may stand in the rows over the field, is never lifted out of sight either)
+        if self.rules.whole_lock_out && self.board.height() as i8 > self.rules.ceiling() {
+            ok = false;
+        }
         if let Some(a) = self.active {
             let up = a.moved(0, 1);
             if self.rules.enter_above && !self.rules.under_ceiling(&up) {
@@ -1283,7 +1309,11 @@ impl Game {
     /// The whole state as bytes (suspend, undo, digests). `out` must hold SNAPSHOT_MAX bytes.
     pub fn encode(&self, out: &mut [u8]) -> usize {
         let mut w = Writer { out, n: 0 };
-        w.u8(if self.rules.enter_above { SNAPSHOT_VERSION } else { SNAPSHOT_CLASSIC });
+        w.u8(match (self.rules.enter_above, self.rules.whole_lock_out) {
+            (true, true) => SNAPSHOT_VERSION,
+            (true, false) => SNAPSHOT_ANY_CELL,
+            (false, _) => SNAPSHOT_CLASSIC,
+        });
 
         let r = &self.rules;
         w.u8(r.visible_rows);
@@ -1390,9 +1420,10 @@ impl Game {
 
     pub fn decode(bytes: &[u8]) -> Option<Game> {
         let mut r = Reader { b: bytes, i: 0 };
-        let enter_above = match r.u8()? {
-            SNAPSHOT_VERSION => true,
-            SNAPSHOT_CLASSIC => false,
+        let (enter_above, whole_lock_out) = match r.u8()? {
+            SNAPSHOT_VERSION => (true, true),
+            SNAPSHOT_ANY_CELL => (true, false),
+            SNAPSHOT_CLASSIC => (false, false),
             _ => return None,
         };
         let visible_rows = r.u8()?;
@@ -1425,6 +1456,7 @@ impl Game {
             randomizer,
             spins,
             enter_above,
+            whole_lock_out,
         };
 
         let gravity = match (r.u8()?, r.u64()?) {
@@ -1697,10 +1729,10 @@ mod tests {
     #[test]
     fn defaults_are_the_documented_ones() {
         let r = Rules::default();
-        assert_eq!((r.visible_rows, r.kicks, r.half_turns, r.hold), (22, Kicks::Standard, true, true));
+        assert_eq!((r.visible_rows, r.kicks, r.half_turns, r.hold), (20, Kicks::Standard, true, true));
         assert_eq!(
-            (r.initial_rotation, r.initial_hold, r.randomizer, r.spins, r.enter_above),
-            (false, false, Randomizer::Bag7, SpinRule::TPiece, true)
+            (r.initial_rotation, r.initial_hold, r.randomizer, r.spins, r.enter_above, r.whole_lock_out),
+            (false, false, Randomizer::Bag7, SpinRule::TPiece, true, true)
         );
         let t = Timing::default();
         assert_eq!(t.gravity, Gravity::Every(SECOND));
@@ -1729,7 +1761,7 @@ mod tests {
         let a = g.active().unwrap();
         assert_eq!(a.piece, first);
         // (above the field, then a row down at once: the row under it is free)
-        let (x, y) = first.spawn_above(22);
+        let (x, y) = first.spawn_above(VISIBLE_DEFAULT);
         assert_eq!((a.x, a.y), (x, y - 1));
         assert_eq!(g.spawns(), 1);
     }

@@ -6,7 +6,7 @@
 //! A skin is at most six rectangles a block, a ghost style at most eight a cell, so a full board of the busiest
 //! skin stays far under the host's 4,096 commands (`tests::the_worst_board_is_within_budget`).
 
-use game_core::{Piece, Rot, ABOVE_ROWS};
+use game_core::{Piece, Rot, ABOVE_ROWS, VISIBLE_DEFAULT};
 use game_play::settings::{GhostStyle, Grid, Skin};
 
 use crate::abi::Host;
@@ -293,7 +293,7 @@ pub struct BoardShot {
 
 impl Default for BoardShot {
     fn default() -> BoardShot {
-        BoardShot { rows: 22, cells: [[0; 10]; 24], above: [[0; 10]; ABOVE], clearing: 0, end: None }
+        BoardShot { rows: VISIBLE_DEFAULT, cells: [[0; 10]; 24], above: [[0; 10]; ABOVE], clearing: 0, end: None }
     }
 }
 
@@ -422,7 +422,7 @@ impl Curtain {
         // the medallion; a gap; the word; a gap; the medallion; paper)
         let least = gap / 2;
         let need = 2 * least + 2 * medal + 2 * gap + word_h;
-        // (whole rows, an even number of them: the well's middle falls between two rows, its rows being 22 or 24,
+        // (whole rows, an even number of them: the well's middle falls between two rows, its rows being 20, 22 or 24,
         // so the band's edges fall between rows too and no sliver of a block shows along them)
         let pair = 2 * c;
         let h = ((need + pair - 1) / pair * pair).min(l.well.h);
@@ -678,7 +678,7 @@ mod tests {
                 let p = Paint::new(invert);
                 let looks = BoardLooks { skin: Skin::Solid, ghost: GhostStyle::Outline, grid };
                 let mut h = RecHost::new(1920, 2560);
-                well(&mut h, &l, &BoardShot::default(), &looks, p);
+                well(&mut h, &l, &BoardShot { rows: 22, ..BoardShot::default() }, &looks, p);
                 let want = match grid {
                     Grid::Lines => 9 + 21,
                     Grid::Dots => 220,
